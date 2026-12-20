@@ -145,4 +145,21 @@ Error details always show in a selectable box with a "Copy details" action.
      (`StressStateModel`, unit-tested).
    - CO values stay read-only in this slice. A write test, when needed, uses only the volatile SMU path and needs the
      coordinator's OK first; the ACPI/WMI path is not used.
-3. Tuner port with the journal, CO writes, crash recovery and the boot task.
+3. Tuner port with the journal, CO writes, crash recovery and the boot task. Not started; it needs a new go after the
+   owner's baseline read and a full stability run at the BIOS values.
+   - **Ryzen Master (owner's options, 2026-12-20).** While Ryzen Master runs, the status line says why SMU reads and
+     writes are refused ("Ryzen Master is running (...). It uses the same SMU; ZenWatt waits until it is closed.") and
+     the strip offers:
+     - **Open Apps (uninstall):** opens Settings > Apps > Installed apps (`ms-settings:appsfeatures`). ZenWatt never
+       uninstalls anything.
+     - **Open Task Manager:** starts `taskmgr.exe`.
+     - **Close and stop it starting automatically:** after a confirmation dialog that lists each change, closes only
+       Ryzen Master processes whose image lies in Ryzen Master's own install folder, and turns off its autostart: its
+       `Run` key value(s) and startup-folder entry (disabled through `StartupApproved`, not deleted) and the start type of
+       its own services (`AMDRyzenMasterDriverV*` and its app service) set to Manual. Before any change, ZenWatt records
+       every previous value (key, value name, data, service start type) in its own settings file.
+     - **Restore Ryzen Master startup:** shown only when that record exists; puts back exactly the recorded values and
+       nothing else, then clears the record. Reinstalling Ryzen Master also resets its startup.
+     - Each change needs administrator rights where Windows requires them, is logged, and never touches another
+       program's entries. Unit-tested state model: Ryzen Master running, closed but autostart on, autostart off by
+       ZenWatt (restore available), not installed.
