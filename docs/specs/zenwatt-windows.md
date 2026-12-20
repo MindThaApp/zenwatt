@@ -124,5 +124,25 @@ Error details always show in a selectable box with a "Copy details" action.
    (`0xD5` reads), PBO scalar, Fmax and Zen 5 PPT/TDC/EDC limits (PM table), proven core map from the fuse,
    WHEA/bugcheck history, the state model with one status line per state, and a copyable report. The helper accepts
    only read commands; there is no write path in the code.
-2. CoreCycler integration and stress-only testing.
+2. **CoreCycler integration, stress only (done 2026-12-20):** ZenWatt runs the user's own CoreCycler (not bundled; no
+   CoreCycler code in ZenWatt; credit and link in About). The owner chose this route on 2026-12-20; ZenWatt stays free,
+   with no paid features and no ads.
+   - **Work copy:** CoreCycler writes its config, logs and the test program's settings into its own folder, so ZenWatt
+     copies only what a test needs (script, configs, helpers, `tools\APICID.exe`, the chosen test program) into
+     `%LOCALAPPDATA%\ZenWatt\corecycler\` (marked with `.zenwatt-workspace`) and never writes into the user's folder.
+     CoreCycler's Curve Optimizer and voltage tools (`tools\pbocli`, `PBO2Tuner`, `IntelVoltageControl`, ...) are never
+     copied, so the copy cannot change firmware values whatever its config says.
+   - **Forced config:** built from the copy's own `default.config.ini`; Automatic Test Mode, resume-after-crash (its
+     scheduled task), the Windows event log source (admin), the update check, beeps and window flashing are forced off;
+     one pass, skip a core on error, WHEA checks on. The runner refuses to start if any forced value is missing.
+   - **Run:** after an explicit Start; unelevated, hidden console, started through `cmd.exe` so CoreCycler has no ZenWatt
+     window to change. Progress and per-core results come from CoreCycler's log; the System log is checked for WHEA
+     records every 10 s. Stop ends the host and any process started from the work copy, nothing else.
+   - **Crash watch:** each run has a record in `%LOCALAPPDATA%\ZenWatt\stress\`. A record still "Running" whose process is
+     gone is reported on the next start with the bugcheck or unexpected restart that followed and the core under test.
+   - **States:** NotSetUp, FolderInvalid, ProgramMissing, OtherTestRunning, Ready, Preparing, Running, Stopping, Passed,
+     ErrorsFound, StoppedByUser, Failed, CrashedDuringTest; each with one status line and one primary action
+     (`StressStateModel`, unit-tested).
+   - CO values stay read-only in this slice. A write test, when needed, uses only the volatile SMU path and needs the
+     coordinator's OK first; the ACPI/WMI path is not used.
 3. Tuner port with the journal, CO writes, crash recovery and the boot task.

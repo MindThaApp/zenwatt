@@ -26,7 +26,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 860));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1180, 900));
+        InitStress();
         Render();
         _ = CheckAsync();
     }
@@ -54,6 +55,7 @@ public sealed partial class MainWindow : Window
             {
                 _eventsError = e.Message;
             }
+            await Task.Run(() => ProbeStress(_events));
         }
         finally
         {
@@ -144,6 +146,7 @@ public sealed partial class MainWindow : Window
 
         RenderBaseline();
         RenderCards();
+        RenderStress();
     }
 
     private static string PrimaryTip(PrimaryAction action) => action switch
@@ -321,6 +324,41 @@ public sealed partial class MainWindow : Window
             // Prompt cancelled: the state below still reports the stopped service.
         }
         await CheckAsync();
+    }
+
+    private async void OnAbout(object sender, RoutedEventArgs e)
+    {
+        string version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0";
+        var text = new RichTextBlock { IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
+        Microsoft.UI.Xaml.Documents.Paragraph P(params Microsoft.UI.Xaml.Documents.Inline[] inlines)
+        {
+            var p = new Microsoft.UI.Xaml.Documents.Paragraph { Margin = new Thickness(0, 0, 0, 10) };
+            foreach (var i in inlines)
+                p.Inlines.Add(i);
+            text.Blocks.Add(p);
+            return p;
+        }
+        Microsoft.UI.Xaml.Documents.Run R(string s) => new() { Text = s };
+        Microsoft.UI.Xaml.Documents.Hyperlink L(string s, string url)
+        {
+            var h = new Microsoft.UI.Xaml.Documents.Hyperlink { NavigateUri = new Uri(url) };
+            h.Inlines.Add(R(s));
+            return h;
+        }
+        P(R($"ZenWatt {version} for Windows. Free and open source under the GPL-3.0 licence, with no paid features and no ads. "), L("Source code", "https://github.com/MindThaApp/zenwatt"));
+        P(R("Stability tests run "), L("CoreCycler", Core.Stress.CoreCyclerFolder.HomePage),
+          R(" by sp00n, licensed CC BY-NC-SA 4.0. ZenWatt does not include CoreCycler: it runs the copy you downloaded, from a work copy in ZenWatt's own folder, and never changes your CoreCycler folder."));
+        P(R("Reading the SMU uses the signed "), L("PawnIO", "https://pawnio.eu/"), R(" driver modules as shipped in "),
+          L("LibreHardwareMonitor", "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor"), R(" (MPL-2.0; PawnIO modules LGPL-2.1)."));
+        P(R("Tuning logic follows the Linux ZenWatt (GPL-3.0)."));
+        var dialog = new ContentDialog
+        {
+            Title = "About ZenWatt",
+            Content = new ScrollViewer { Content = text },
+            CloseButtonText = "Close",
+            XamlRoot = Content.XamlRoot,
+        };
+        await dialog.ShowAsync();
     }
 
     private void OnCopyReport(object sender, RoutedEventArgs e) => CopyReport();

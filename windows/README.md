@@ -14,6 +14,17 @@ The Windows version of ZenWatt as its own app. Spec: [docs/specs/zenwatt-windows
 
 Supported first: Zen 4 (Raphael) and Zen 5 (Granite Ridge) desktop.
 
+## Slice 2: stability test with CoreCycler
+
+- Runs the user's own CoreCycler (https://github.com/sp00n/corecycler, CC BY-NC-SA 4.0), which ZenWatt does not
+  include. The user chooses its folder once; ZenWatt never writes into it.
+- Each test runs from a work copy in `%LOCALAPPDATA%\ZenWatt\corecycler\` with a config ZenWatt builds from
+  CoreCycler's defaults: Automatic Test Mode, resume-after-crash, update checks and event log changes are forced off.
+  CoreCycler's Curve Optimizer and voltage tools are never copied.
+- Start, Stop and per-core results (passed, error, WHEA) in the "Stability test" panel; a crash during a test is
+  reported on the next start from the run record in `%LOCALAPPDATA%\ZenWatt\stress\`.
+- BIOS Curve Optimizer values are only read; nothing in this slice writes them.
+
 ## Build and test
 
 ```powershell
@@ -22,4 +33,6 @@ dotnet build src/ZenWatt.App -c Release
 ```
 
 The helper is published into `smu\` next to `ZenWatt.exe`. Reports go to `%LOCALAPPDATA%\ZenWatt\baseline\`, one new
-file per read. Debug builds accept `ZENWATT_DEMO=<state>` to show any state without hardware changes.
+file per read. Debug builds accept `ZENWATT_DEMO=<state>` and `ZENWATT_STRESS_DEMO=<state>` to show any state without
+hardware changes, `ZENWATT_DATA_ROOT=<folder>` to keep test data out of the real data folder, and `ZENWATT_OFFSCREEN=1`
+to open the window off-screen without focus.

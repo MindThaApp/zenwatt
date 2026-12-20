@@ -16,10 +16,19 @@
         </Grid.RowDefinitions>
 
         <!-- Header: app name and the processor in one line. -->
-        <StackPanel Grid.Row="0" Spacing="2">
-            <TextBlock Text="ZenWatt" Style="{StaticResource TitleTextBlockStyle}" IsTextSelectionEnabled="True" />
-            <TextBlock x:Name="CpuLine" Text="Checking the processor…" Style="{StaticResource BodyTextBlockStyle}" Opacity="0.8" IsTextSelectionEnabled="True" />
-        </StackPanel>
+        <Grid Grid.Row="0" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="2">
+                <TextBlock Text="ZenWatt" Style="{StaticResource TitleTextBlockStyle}" IsTextSelectionEnabled="True" />
+                <TextBlock x:Name="CpuLine" Text="Checking the processor…" Style="{StaticResource BodyTextBlockStyle}" Opacity="0.8" IsTextSelectionEnabled="True" />
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="AboutButton" Content="About" VerticalAlignment="Top" Click="OnAbout"
+                    ToolTipService.ToolTip="Version, licence and the projects ZenWatt builds on."
+                    AutomationProperties.HelpText="Show the version, licence and credits." />
+        </Grid>
 
         <!-- State strip: one status line, one primary action. -->
         <Border Grid.Row="1" x:Name="StateStrip" CornerRadius="{StaticResource CardRadius}" Padding="16,12" BorderThickness="4,0,0,0"
@@ -57,6 +66,55 @@
                     <TextBlock Text="BIOS Curve Optimizer" Style="{StaticResource SubtitleTextBlockStyle}" IsTextSelectionEnabled="True" />
                     <TextBlock x:Name="BaselineMeta" Opacity="0.8" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     <Grid x:Name="CcdGrid" ColumnSpacing="16" />
+                </StackPanel>
+
+                <!-- Stability test: runs the user's own CoreCycler from a work copy. Never writes BIOS values. -->
+                <StackPanel x:Name="StressPanel" Spacing="8" Visibility="Collapsed">
+                    <TextBlock Text="Stability test" Style="{StaticResource SubtitleTextBlockStyle}" IsTextSelectionEnabled="True" />
+                    <Border x:Name="StressCard" Style="{StaticResource ZenCard}" BorderThickness="4,0,0,0">
+                        <StackPanel Spacing="12">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid ColumnSpacing="12" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ProgressRing x:Name="StressBusy" Width="20" Height="20" IsActive="False" Visibility="Collapsed" />
+                                    <TextBlock x:Name="StressStatus" Grid.Column="1" TextWrapping="Wrap" IsTextSelectionEnabled="True" VerticalAlignment="Center"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                </Grid>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <Button x:Name="StressPrimary" Style="{StaticResource AccentButtonStyle}" MinWidth="140" Click="OnStressPrimary" />
+                                    <Button x:Name="StressGet" MinWidth="120" Content="Get CoreCycler" Click="OnStressGet" Visibility="Collapsed"
+                                            ToolTipService.ToolTip="Open CoreCycler's download page (github.com/sp00n/corecycler). Unpack it, then choose its folder here."
+                                            AutomationProperties.HelpText="Open CoreCycler's download page." />
+                                    <Button x:Name="StressStart" MinWidth="120" Content="Start test" Click="OnStressStart"
+                                            ToolTipService.ToolTip="Run CoreCycler on every core once with the chosen test program and time. BIOS values are only read, never changed."
+                                            AutomationProperties.HelpText="Start a new stability test." />
+                                    <Button x:Name="StressCopy" MinWidth="120" Content="Copy results" Click="OnStressCopy"
+                                            ToolTipService.ToolTip="Copy the test results as text."
+                                            AutomationProperties.HelpText="Copy the test results as text." />
+                                    <Button x:Name="StressFolder" MinWidth="120" Content="Change folder" Click="OnStressFolder"
+                                            ToolTipService.ToolTip="Choose another CoreCycler folder. ZenWatt never changes files in it."
+                                            AutomationProperties.HelpText="Choose another CoreCycler folder." />
+                                </StackPanel>
+                            </Grid>
+                            <StackPanel x:Name="StressOptionsRow" Orientation="Horizontal" Spacing="16">
+                                <ComboBox x:Name="ProgramBox" Header="Test program" MinWidth="160" SelectionChanged="OnStressOptionChanged"
+                                          ToolTipService.ToolTip="Prime95 SSE finds most Curve Optimizer errors; y-cruncher uses other instruction mixes." />
+                                <ComboBox x:Name="MinutesBox" Header="Time per core" MinWidth="140" SelectionChanged="OnStressOptionChanged"
+                                          ToolTipService.ToolTip="1 min is a quick check; 6 min is CoreCycler's default; 20 min finds rarer errors." />
+                                <TextBlock x:Name="CoreCyclerLine" VerticalAlignment="Bottom" Margin="0,0,0,6" Opacity="0.8" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            </StackPanel>
+                            <TextBox x:Name="StressResults" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" MinHeight="120" MaxHeight="320"
+                                     FontFamily="{StaticResource MonoFont}" ScrollViewer.VerticalScrollBarVisibility="Auto" Visibility="Collapsed"
+                                     AutomationProperties.Name="Stability test results by core" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
 
                 <!-- Three equal cards: limits, drivers, crash history. -->

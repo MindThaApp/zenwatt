@@ -71,7 +71,10 @@ public static class PmTableLimits
 /// <summary>Where the app keeps its files: %LOCALAPPDATA%\ZenWatt. Nothing is written anywhere else.</summary>
 public static class DataFolder
 {
-    public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZenWatt");
+    /// <summary>Set only by Debug builds for test runs, so tests never use the real data folder.</summary>
+    public static string? RootOverride { get; set; }
+
+    public static string Root => RootOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZenWatt");
 
     public static string Baselines => Path.Combine(Root, "baseline");
 
