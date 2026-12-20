@@ -116,7 +116,7 @@ public static class AppStateModel
             return View(AppState.BaselineNotRead, Severity.Info, "Ready. The BIOS Curve Optimizer and PBO values have not been read yet.", PrimaryAction.ReadBaseline, canRead: true);
 
         if (!i.Baseline.CoreMapProven)
-            return View(AppState.CoreMapUnproven, Severity.Warning, $"Values were read by SMU slot, but the core layout is unproven: {i.Baseline.CoreMapError ?? "no cores were mapped."}", PrimaryAction.CopyDetails, canRead: true, showsBaseline: true);
+            return View(AppState.CoreMapUnproven, Severity.Warning, $"Values are shown by SMU slot only. {i.Baseline.CoreMapError ?? "No cores were mapped."}", PrimaryAction.CopyDetails, canRead: true, showsBaseline: true);
 
         return View(AppState.BaselineRead, Severity.Success, $"Baseline read {i.Baseline.ReadAt:g}: {i.Baseline.Cores.Count} cores, values as the BIOS set them.", PrimaryAction.CopyReport, canRead: true, showsBaseline: true);
     }

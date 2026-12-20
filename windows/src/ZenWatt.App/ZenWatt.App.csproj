@@ -30,6 +30,6 @@
   </ItemGroup>
   <!-- The elevated read-only helper is published into an "smu" subfolder next to the app. -->
   <Target Name="PublishSmuHelper" AfterTargets="Build">
-    <MSBuild Projects="..\ZenWatt.Smu\ZenWatt.Smu.csproj" Targets="Publish" Properties="Configuration=$(Configuration);Platform=x64;PublishDir=$(OutDir)smu\" RemoveProperties="RuntimeIdentifier;SelfContained;OutputPath;IntermediateOutputPath" />
+    <MSBuild Projects="..\ZenWatt.Smu\ZenWatt.Smu.csproj" Targets="Publish" Properties="Configuration=$(Configuration);Platform=x64;PublishDir=$(MSBuildProjectDirectory)\$(OutDir)smu\" RemoveProperties="RuntimeIdentifier;SelfContained;OutputPath;IntermediateOutputPath" />
   </Target>
 </Project>

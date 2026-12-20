@@ -60,7 +60,10 @@ public static partial class EventHistory
         return m.Success && int.TryParse(m.Groups[1].Value, out int id) ? id : null;
     }
 
-    public static string BugcheckName(uint code) => code switch
+    /// <summary>Bugchecks with bit 28 set are the "_M" variants of the same code (0x1000007E is 0x7E).</summary>
+    public static uint Normalize(uint code) => (code & 0x10000000) != 0 && (code & 0x0FFFF000) == 0 ? code & 0xFFF : code;
+
+    public static string BugcheckName(uint code) => Normalize(code) switch
     {
         0x0A => "IRQL_NOT_LESS_OR_EQUAL",
         0x1A => "MEMORY_MANAGEMENT",
@@ -89,6 +92,26 @@ public static partial class EventHistory
         StabilityEventKind.UnexpectedShutdown => "Unexpected shutdown",
         _ => kind.ToString(),
     };
+
+    /// <summary>
+    /// Counts per kind (WHEA always listed, also when zero) and per bugcheck code. Codes are counted from the bugcheck
+    /// records, falling back to restart records only when no bugcheck record exists, so one crash is never counted twice.
+    /// </summary>
+    public static IReadOnlyList<string> SummaryLines(IReadOnlyList<StabilityEvent> events)
+    {
+        var lines = new List<string>();
+        int whea = events.Count(e => e.Kind is StabilityEventKind.WheaFatal or StabilityEventKind.WheaCorrected or StabilityEventKind.WheaOther);
+        if (whea == 0)
+            lines.Add("WHEA hardware errors: none");
+        foreach (var group in events.GroupBy(e => e.Kind).OrderBy(g => g.Key))
+            lines.Add($"{KindText(group.Key)}: {group.Count()}");
+        bool haveBugcheckRecords = events.Any(e => e.Kind == StabilityEventKind.Bugcheck);
+        StabilityEventKind source = haveBugcheckRecords ? StabilityEventKind.Bugcheck : StabilityEventKind.UnexpectedPowerLoss;
+        foreach (var code in events.Where(e => e.Kind == source && e.BugcheckCode is not null)
+                     .GroupBy(e => Normalize(e.BugcheckCode!.Value)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key))
+            lines.Add($"0x{code.Key:X} {BugcheckName(code.Key)}: {code.Count()}");
+        return lines;
+    }
 
     /// <summary>Newest first, at most <paramref name="max"/> records.</summary>
     public static IReadOnlyList<StabilityEvent> Read(int max = 500)
@@ -134,7 +157,7 @@ public static partial class EventHistory
                 break;
         }
         if (bugcheck is { } b)
-            summary += $": 0x{b:X} {BugcheckName(b)}";
+            summary += Normalize(b) == b ? $": 0x{b:X} {BugcheckName(b)}" : $": 0x{b:X} (0x{Normalize(b):X} {BugcheckName(b)})";
         if (apic is { } a)
             summary += $" (APIC ID {a})";
         return new StabilityEvent(time, kind, record.Id, record.ProviderName, bugcheck, apic, summary);

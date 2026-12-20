@@ -62,10 +62,8 @@ public static class ReportText
         else
         {
             sb.AppendLine($"Crash and WHEA history ({events.Count} records, newest first):");
-            foreach (var group in events.GroupBy(e => e.Kind).OrderBy(g => g.Key))
-                sb.AppendLine($"  {EventHistory.KindText(group.Key)}: {group.Count()}");
-            foreach (var code in events.Where(e => e.BugcheckCode is not null).GroupBy(e => e.BugcheckCode!.Value).OrderByDescending(g => g.Count()))
-                sb.AppendLine($"  Bugcheck 0x{code.Key:X} {EventHistory.BugcheckName(code.Key)}: {code.Count()}");
+            foreach (string line in EventHistory.SummaryLines(events))
+                sb.AppendLine($"  {line}");
             foreach (StabilityEvent e in events.Take(100))
                 sb.AppendLine($"  {e.Time.ToString("yyyy-MM-dd HH:mm:ss", c)}  {e.Summary}");
         }

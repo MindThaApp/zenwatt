@@ -173,3 +173,37 @@ public class BaselineTests
         Assert.Null(BaselineReport.FromJson("{ not json"));
     }
 }
+
+public class EventSummaryTests
+{
+    private static StabilityEvent E(StabilityEventKind k, uint? code) => new(DateTime.Now, k, 0, "p", code, null, "s");
+
+    [Fact]
+    public void MVariantNormalisesToBaseCode()
+    {
+        Assert.Equal(0x7Eu, EventHistory.Normalize(0x1000007E));
+        Assert.Equal(0x133u, EventHistory.Normalize(0x133));
+        Assert.Equal("SYSTEM_THREAD_EXCEPTION_NOT_HANDLED", EventHistory.BugcheckName(0x1000007E));
+    }
+
+    [Fact]
+    public void OneCrashIsCountedOnce()
+    {
+        var events = new List<StabilityEvent>
+        {
+            E(StabilityEventKind.Bugcheck, 0x7E),
+            E(StabilityEventKind.UnexpectedPowerLoss, 0x1000007E),
+            E(StabilityEventKind.UnexpectedShutdown, null),
+        };
+        IReadOnlyList<string> lines = EventHistory.SummaryLines(events);
+        Assert.Contains("0x7E SYSTEM_THREAD_EXCEPTION_NOT_HANDLED: 1", lines);
+        Assert.Contains("WHEA hardware errors: none", lines);
+    }
+
+    [Fact]
+    public void FallsBackToRestartRecordsWithoutDumps()
+    {
+        IReadOnlyList<string> lines = EventHistory.SummaryLines([E(StabilityEventKind.UnexpectedPowerLoss, 0x133)]);
+        Assert.Contains("0x133 DPC_WATCHDOG_VIOLATION: 1", lines);
+    }
+}

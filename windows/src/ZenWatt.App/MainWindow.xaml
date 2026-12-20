@@ -29,11 +29,15 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <Grid ColumnSpacing="12" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <ProgressRing x:Name="Busy" Width="20" Height="20" IsActive="False" Visibility="Collapsed" />
-                    <TextBlock x:Name="StatusText" TextWrapping="Wrap" IsTextSelectionEnabled="True" VerticalAlignment="Center"
+                    <TextBlock x:Name="StatusText" Grid.Column="1" TextWrapping="Wrap" IsTextSelectionEnabled="True" VerticalAlignment="Center"
                                AutomationProperties.LiveSetting="Polite" />
-                </StackPanel>
+                </Grid>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Button x:Name="PrimaryButton" Style="{StaticResource AccentButtonStyle}" MinWidth="160" Click="OnPrimary" />
                     <Button x:Name="CopyButton" MinWidth="120" Click="OnCopyReport" Content="Copy report"

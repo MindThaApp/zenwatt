@@ -40,6 +40,10 @@ public sealed partial class MainWindow : Window
         try
         {
             (_cpu, _driver, _rm, _baseline) = await Task.Run(() => (CpuIdentity.Read(), Probes.PawnIo(), Probes.RyzenMaster(), DataFolder.LatestBaseline()));
+#if DEBUG
+            if (DemoInputs.For(DemoInputs.Requested) is { } demo)
+                (_cpu, _driver, _rm, _baseline, _readError, _reading) = demo;
+#endif
             Render();
             try
             {
@@ -213,7 +217,7 @@ public sealed partial class MainWindow : Window
         });
         stack.Children.Add(new TextBlock
         {
-            Text = core.InRange ? $"slot {core.Slot}" : $"slot {core.Slot} · out of range",
+            Text = (core.OsCore is null ? "unmapped" : $"slot {core.Slot}") + (core.InRange ? string.Empty : " · out of range"),
             Opacity = 0.7,
             FontSize = 12,
             IsTextSelectionEnabled = true,
@@ -268,10 +272,9 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            var lines = _events.GroupBy(e => e.Kind).OrderBy(g => g.Key).Select(g => $"{EventHistory.KindText(g.Key)}: {g.Count()}").ToList();
-            lines.AddRange(_events.Where(e => e.BugcheckCode is not null).GroupBy(e => e.BugcheckCode!.Value).OrderByDescending(g => g.Count())
-                .Select(g => $"0x{g.Key:X} {EventHistory.BugcheckName(g.Key)}: {g.Count()}"));
-            HistorySummary.Text = lines.Count == 0 ? "No crash, bugcheck or WHEA records in the System log." : string.Join("\n", lines);
+            HistorySummary.Text = _events.Count == 0
+                ? "No crash, bugcheck or WHEA records in the System log."
+                : string.Join("\n", EventHistory.SummaryLines(_events));
             HistoryBox.Text = string.Join("\r\n", _events.Select(e => $"{e.Time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}  {e.Summary}"));
         }
     }
