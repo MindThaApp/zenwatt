@@ -37,6 +37,11 @@ Shared code from PPM moves into a small shared library, not a copy.
   CO journal, per-core history. Export to CSV/JSON. Nothing is written outside that folder and the task.
 - **Distribution**: installer/portable build first. A Store build needs the elevated helper and driver access, which
   the Store has refused before; see open questions.
+- **Owner builds use the tidy portable layout**: the folder root holds only the launcher `ZenWatt.exe`, `README.txt`,
+  `WHAT-TO-CHECK-<version>.txt` and one `app\` folder with everything else (the real `ZenWatt.exe`, `smu\`, runtimes).
+  Never hand out the flat build output. Build it with the Portal Apps `New-TidyPortableLayout.ps1` script from a
+  Release build without `.pdb` files, then check the root listing, the leak scan and a launch. The helper path is
+  `AppContext.BaseDirectory\smu\`, so it moves into `app\` with the app.
 
 ## 4. Safety
 
