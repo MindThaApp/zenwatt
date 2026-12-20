@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=.\</PathMap>
+    <Company>MindThaApp</Company>
+    <Product>ZenWatt</Product>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+</Project>

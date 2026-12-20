@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ZenWatt.Core/ZenWatt.Core.csproj" />
+    <Project Path="src/ZenWatt.Smu/ZenWatt.Smu.csproj" />
+    <Project Path="src/ZenWatt.App/ZenWatt.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ZenWatt.Core.Tests/ZenWatt.Core.Tests.csproj" />
+  </Folder>
+</Solution>
