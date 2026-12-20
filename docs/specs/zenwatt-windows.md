@@ -1,6 +1,6 @@
 # ZenWatt for Windows: spec
 
-Status: draft for owner approval. No code until approved. Ledger row 351.
+Status: approved by the owner on 2026-12-20 (answers in section 6). Slice 1 (read-only) is being built. Ledger row 351.
 
 ## 1. What it is
 
@@ -18,7 +18,7 @@ WIFI7, Windows 11 Insider 26300) is the test PC.
 | Per-core stress cycling, stress programs, error detection | **CoreCycler** (sp00n, v0.11.0.3), run as an external tool with a config the app writes per step. Its own Automatic Test Mode stays off; ZenWatt owns CO. | a new stress engine |
 | Tuner logic | **Linux ZenWatt** `tuner/engine.py`, `tuner/state.py`, `docs/tuner-state-spec.md`: coarse/fine search, confirm, back-off, hardening, write-ahead journal, CO=0 floor, resume-crash circuit breaker, crash attribution and isolated crash hunt. Ported to C# with the same transition table and the same invariant tests. | a new search design |
 | SMU command ids, CO encoding, core-slot mapping | ZenWatt `smu/commands.py` (Granite Ridge: RSMU, set CO `0x06`, set all `0x07`, get CO `0xD5`, range -50..+10, fuse `0x304A03DC`) and `smu/driver.py` harvested-core rules | a new command table |
-| Kernel access | **PawnIO 2.2.0** (already installed) through `PawnIOLib.dll` and the signed **RyzenSMU** module (`ioctl_send_smu_command`, `ioctl_get_smu_version`; uses the RSMU mailbox `0x3B10524/570/A40` on Granite Ridge). Take the `\BaseNamedObjects\Access_PCI` mutex around every call. | a new driver, WinRing0, Ryzen Master's driver |
+| Kernel access | **PawnIO 2.2.0** (already installed), opened as the `\\?\GLOBALROOT\Device\PawnIO` device the way LibreHardwareMonitorLib does (`PawnIOLib.dll` is not installed on the test PC), with the signed **RyzenSMU** module (`ioctl_send_smu_command`, `ioctl_get_smu_version`; uses the RSMU mailbox `0x3B10524/570/A40` on Granite Ridge). The signed **AMDFamily17** module gives `ioctl_read_smn` (families 17h-1Ah) for the core-disable fuse. Both modules are taken from LibreHardwareMonitorLib 0.9.6's embedded resources. Take the `Global\Access_PCI` mutex around every call. | a new driver, WinRing0, Ryzen Master's driver |
 | Driver install, checks, helper process | PC Power Portal: `PawnIoInstaller` + `PawnIoVerifier` (pinned hash, signature check), `Win32NativeDriverHealth` (PawnIO service state, `AMDRyzenMasterDriver*` detection), SensorHost pipe pattern (`PipeServer`, `HostCrashLog`), `CrashDiagnostics` | new installer or IPC |
 | Sensors (clock, temp, power) | LibreHardwareMonitorLib 0.9.6, as in PPM's SensorHost | new sensor code |
 | Crash and WHEA evidence | Windows event log: Kernel-Power 41, BugCheck 1001, EventLog 6008, WHEA-Logger 18/19 | |
@@ -61,9 +61,9 @@ Shared code from PPM moves into a small shared library, not a copy.
 7. **Ryzen 9000 can freeze instead of resetting.** The user must power-cycle; the next boot still sees the crash.
    The app says this plainly before a session starts.
 8. **Core mapping must be proven.** The 9900X has 2 CCDs with 6 of 8 cores live. A wrong slot map writes CO to the
-   wrong core. ZenWatt reads the core-disable fuse over SMN for this, but `0x304A03DC` is outside the RyzenSMU
-   module's register allowlist. Until another signed PawnIO module provides that read, or the APIC-ID holes prove the
-   map (ZenWatt rule), per-core writes stay blocked with a reason.
+   wrong core. ZenWatt reads each CCD's core-disable fuse over SMN (`0x304A03DC + (ccd << 25)` on Granite Ridge).
+   The RyzenSMU module cannot read that address, but the AMDFamily17 module's `ioctl_read_smn` can. If the fuse
+   cannot be read, or its live-slot count disagrees with Windows, per-core writes stay blocked with a reason.
 9. **Conflicts.** Writes are blocked while Ryzen Master or its driver is running, or while another tuning tool holds
    the SMU. PPM's sensor helper can stay; the mutex serialises access.
 10. **Limits, stated in the app.** Passing tests lowers risk but does not prove stability. CO interacts with BIOS PBO
@@ -106,16 +106,23 @@ controls; others are hidden or disabled with a reason tooltip.
 
 Error details always show in a selectable box with a "Copy details" action.
 
-## 6. Open questions for the owner
+## 6. Owner decisions (2026-12-20)
 
-1. **License.** CoreCycler is CC BY-NC-SA 4.0 (no commercial use). The Linux ZenWatt is GPL-3.0. Porting its code
-   makes the Windows app GPL-3.0. Is ZenWatt for Windows free and open source (simplest), or do you want a paid app,
-   which needs a clean-room tuner and the user downloading CoreCycler themselves?
-2. **Distribution.** Installer/portable only, or also try the Store?
-3. **Floor.** Default most aggressive value -30 (hardware allows -50 on Zen 5). OK?
-4. **Startup apply.** Scheduled task (simple) or a small Windows service?
-5. **Your current crashes.** Should the first build also report your BIOS CO/PBO baseline and WHEA history, given the
-   0x7E/0x133/0x1E bugchecks since 19/12? Tuning on top of an unstable BIOS baseline will crash.
-6. **Ryzen Master.** Its driver is a suspect for your crashes. Remove it, or keep it and let ZenWatt block writes
-   while it runs?
-7. **Scope.** Zen 4/5 desktop only at first, or also Zen 3 (MP1 mailbox, not covered by the RyzenSMU send call)?
+1. **License:** free and open source, GPL-3.0. Porting the Linux ZenWatt code is fine. CoreCycler (CC BY-NC-SA 4.0)
+   is fetched or pointed to, not sold.
+2. **Distribution:** installer and portable first; a Store attempt later.
+3. **Floor:** -30 by default.
+4. **Startup apply:** a scheduled task.
+5. **First build reports** the BIOS CO/PBO baseline and the WHEA/bugcheck history.
+6. **Ryzen Master:** kept on the PC; ZenWatt blocks SMU access while it runs and recommends removing it. ZenWatt never
+   uninstalls it.
+7. **Scope:** Zen 4 (Raphael) and Zen 5 (Granite Ridge) desktop only at first.
+
+## 7. Slices
+
+1. **Read-only (this slice):** CPU and SMU detection, PawnIO and Ryzen Master detection, BIOS CO baseline per core
+   (`0xD5` reads), PBO scalar, Fmax and Zen 5 PPT/TDC/EDC limits (PM table), proven core map from the fuse,
+   WHEA/bugcheck history, the state model with one status line per state, and a copyable report. The helper accepts
+   only read commands; there is no write path in the code.
+2. CoreCycler integration and stress-only testing.
+3. Tuner port with the journal, CO writes, crash recovery and the boot task.
