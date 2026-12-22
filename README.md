@@ -16,6 +16,12 @@ Per-core CPU stability testing and AMD PBO Curve Optimizer tuning for Linux -- a
 
 > **Status:** actively developed and tested on an **AMD Ryzen 9 9950X3D** (Zen 5, dual-CCD X3D, AM5). Other AMD Ryzen processors (Zen 2-5) should work but are less thoroughly tested; Intel CPUs are supported for stress testing only (no Curve Optimizer). Found a problem on other hardware? [Open an issue](https://github.com/Daaboulex/linux-corecycler/issues) with your CPU model.
 
+## Windows version (beta)
+
+A separate Windows app is in [`windows/`](windows/README.md): it reads the BIOS Curve Optimizer and PBO values per core (read-only) and runs a per-core stability test with your own copy of [CoreCycler](https://github.com/sp00n/corecycler). It never writes Curve Optimizer or other firmware settings.
+
+**Download:** [ZenWatt for Windows 0.1.0 (beta)](https://github.com/MindThaApp/zenwatt/releases/tag/windows-v0.1.0), a portable zip for Windows 10/11 x64. Unzip it and start `ZenWatt.exe`. It needs the [PawnIO](https://pawnio.eu/) driver to read CPU values; CoreCycler is downloaded separately. The exe is not code-signed, so SmartScreen may warn.
+
 ## What's different in this fork
 
 This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-corecycler) adds support for AMD Strix Halo mobile APUs (Ryzen AI Max, e.g. the Ryzen AI Max+ 395) and a number of tuning and usability features. It is developed on a Ryzen AI Max+ 395 mini PC.
