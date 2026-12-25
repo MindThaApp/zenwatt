@@ -322,7 +322,7 @@ class HardwareMonitorTab(QWidget):
         """Put a page in front of the sensor pages. While it is showing, the sensor engine counts as hidden."""
         self._lead_page = page
         self.pages.insertTab(0, page, title)
-        self.pages.setCurrentIndex(0)
+        self.pages.setCurrentWidget(self._sensors_host)
 
     def _sensors_showing(self) -> bool:
         return self.isVisible() and self.pages.currentWidget() is not self._lead_page

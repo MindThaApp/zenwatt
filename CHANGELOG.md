@@ -9,6 +9,19 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Added (2026-12-25 one-command install on Ubuntu and Debian)
+
+- `install.sh` installs the system packages, the ryzen_smu driver and ZenWatt,
+  with an app menu entry and a `zenwatt` command that need no `sudo`.
+- Launching ZenWatt while it runs in the top bar opens its window again.
+
+### Fixed (2026-12-25 missing title bar buttons on GNOME Wayland)
+
+- ZenWatt prefers XWayland when it is available, so the window has minimise and
+  close buttons and the desktop widget can stay on top.
+- The app always opens on Monitor's All sensors page, also after tabs were
+  reordered.
+
 ### Fixed (2026-09-23 Cezanne CO read-back sends the bare slot, issue #18)
 
 - With its cores mapped, the 5600GE then failed every CO write on read-back

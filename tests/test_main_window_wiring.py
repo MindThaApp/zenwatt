@@ -171,7 +171,8 @@ class TestConstruction:
         hw = window._hw_monitor_tab
         window._tabs.setCurrentWidget(hw)
         window.show()
-        assert hw.pages.currentWidget() is window._monitor_tab
+        assert hw.pages.tabText(hw.pages.currentIndex()) == "All sensors"  # the page the app opens on
+        hw.pages.setCurrentWidget(window._monitor_tab)
         assert not hw.controller.tab_visible
         hw.pages.setCurrentWidget(hw.panel)
         assert hw.controller.tab_visible
@@ -663,6 +664,7 @@ class TestTabOrderAndSafetyButtons:
         win = _build(monkeypatch, tmp_path, db=db, settings=settings)
         assert win._tabs.widget(0) is win._zensmu_tab
         assert win._tabs.widget(1) is win._history_tab
+        assert win._tabs.currentWidget() is win._hw_monitor_tab
         win._history_db = None
 
     def test_dragging_a_tab_saves_the_order(self, window, monkeypatch):

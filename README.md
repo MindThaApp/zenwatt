@@ -72,6 +72,35 @@ Read this before using the Curve Optimizer features. Full scope in [SECURITY.md]
 
 ## Installation
 
+### Ubuntu and Debian
+
+Needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later). Run these as your normal user, without `sudo`:
+
+```bash
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+~/zenwatt/install.sh
+```
+
+Then open **ZenWatt** from your app menu. The script asks for your password when it needs it, and runs three
+steps you can also run one at a time:
+
+| Command | Installs |
+|---|---|
+| `~/zenwatt/install.sh deps` | System packages, including the stress tests ZenWatt runs (stress-ng, stressapptest) |
+| `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
+| `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
+
+- **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
+  download is for Windows only.
+- **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
+  Curve Optimizer and power changes.
+- **Secure Boot:** if the kernel refuses to load ryzen_smu, the script prints how to enroll its signing key.
+- **Update:** `git -C ~/zenwatt pull && ~/zenwatt/install.sh app`
+- **Close or quit:** closing the window keeps ZenWatt and its desktop widget running in the top bar. To stop it, choose
+  **Quit** from the top bar icon or press Ctrl+Q.
+
+### NixOS and other distros
+
 <!-- BEGIN generated:installation -->
 Add the flake input and enable the NixOS module:
 
@@ -106,7 +135,7 @@ setup are in [docs/installation.md](docs/installation.md).
 
 ## Usage
 
-Launch with `corecycler`. Full telemetry and Curve Optimizer access need MSR and SMU
+Launch ZenWatt from the app menu, or with `zenwatt` (`corecycler` on NixOS). Full telemetry and Curve Optimizer access need MSR and SMU
 permissions: grant them to your user once (`deviceAccessUser` on NixOS, a udev rule and a
 group elsewhere -- see [docs/installation.md](docs/installation.md#device-access)) and no
 `sudo` is needed. `sudo corecycler` also works and stays supported.

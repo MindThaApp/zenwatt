@@ -1151,13 +1151,13 @@ class MainWindow(QMainWindow):
         }
 
     def _arrange_tabs(self) -> None:
-        """Monitor first by default, then the user's dragged order; tabs can be dragged."""
+        """Monitor first by default, then the user's dragged order; the app always opens on Monitor."""
         keys = self._tab_keys()
         order = [k for k in (self._settings.tab_order or ["monitor"]) if k in keys]
         bar = self._tabs.tabBar()
         for pos, key in enumerate(dict.fromkeys(order)):
             bar.moveTab(self._tabs.indexOf(keys[key]), pos)
-        self._tabs.setCurrentIndex(0)
+        self._tabs.setCurrentWidget(self._hw_monitor_tab)
         bar.setMovable(True)
         bar.tabMoved.connect(self._on_tab_moved)
         self._tabs.currentChanged.connect(lambda _i: self._update_safety_buttons())

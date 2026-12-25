@@ -214,6 +214,49 @@ def _bootstrap_sudo_session() -> None:
         log.debug("session bus %s refuses this user; dropped so nothing tries it", address)
 
 
+def _prefer_x11(env) -> None:
+    """On a Wayland desktop run through XWayland when it is there.
+
+    GNOME draws no title bar for native Wayland windows, so minimise and close
+    can be missing, and Wayland lets no app place its own window or keep it on
+    top, which the desktop widget needs. Wayland stays the fallback when the
+    X11 plugin cannot load. An explicit QT_QPA_PLATFORM wins.
+    """
+    if not env.get("QT_QPA_PLATFORM") and env.get("DISPLAY") and env.get("WAYLAND_DISPLAY"):
+        env["QT_QPA_PLATFORM"] = "xcb;wayland"
+
+
+def _ask_running_instance(socket_path: str) -> bool:
+    """Ask the instance that holds the lock to show its window; False when it does not answer."""
+    from PySide6.QtNetwork import QLocalSocket
+
+    sock = QLocalSocket()
+    sock.connectToServer(socket_path)
+    if not sock.waitForConnected(1000):
+        return False
+    sock.disconnectFromServer()
+    return True
+
+
+def _listen_for_launches(socket_path: str, show):
+    """Call *show* whenever another launch finds this instance running. Needs the instance lock."""
+    from PySide6.QtNetwork import QLocalServer
+
+    QLocalServer.removeServer(socket_path)  # left by a crash; the lock proves nobody listens
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+
+    def _on_connection() -> None:
+        while (conn := server.nextPendingConnection()) is not None:
+            conn.disconnected.connect(conn.deleteLater)
+            show()
+
+    server.newConnection.connect(_on_connection)
+    if not server.listen(socket_path):
+        print(f"corecycler: cannot listen for further launches: {server.errorString()}", file=sys.stderr)
+    return server
+
+
 def _install_exception_hooks(window) -> None:
     """Uncaught exceptions must SURFACE, never vanish: log the full traceback,
     make the hardware safe (stop the tuner, which reverts CO toward baselines),
@@ -358,6 +401,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    _prefer_x11(os.environ)
 
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
@@ -389,7 +433,10 @@ def main() -> int:
     lock_dir = user_home() / ".local" / "share" / "corecycler"
     lock_dir.mkdir(parents=True, exist_ok=True)
     instance_lock = QLockFile(str(lock_dir / "corecycler.lock"))
+    instance_socket = str(lock_dir / "corecycler.sock")
     if not instance_lock.tryLock(0):
+        if _ask_running_instance(instance_socket):
+            return 0
         print("corecycler: another instance is already running.", file=sys.stderr)
         return 1
     app._corecycler_instance_lock = instance_lock
@@ -484,6 +531,7 @@ def main() -> int:
     _install_exception_hooks(window)
 
     window.show()
+    app._corecycler_launch_server = _listen_for_launches(instance_socket, window.show_window)
 
     return app.exec()
 
