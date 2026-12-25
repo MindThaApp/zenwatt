@@ -32,6 +32,9 @@ This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-cor
 - **Power & Clocks tab:** one list of profiles holding APU power (STAPM, Slow/Fast PPT), time constants, temperatures, PBO limits, Fmax, iGPU clock and cores through [ZenSMU](https://github.com/brauliobo/zensmu), applied now, tried without saving, or used at boot, with the value in force beside every setting. Power boxes above the board's ceiling turn red and show the maximum, learned from ZenSMU clamp reports.
 - **Auto-switch:** applies a profile per running program.
 - **Auto-Tuner additions:** mixed workloads, clock-speed steps with per-step time and a run-time estimate, per-session power and clock limits, re-test only what changed, resume after abort or crash (also from the History tab), a background service that keeps tuning across a desktop crash, and Panic / Restore last known good buttons.
+- **LACT tab:** live values, power limit, voltage and clock offsets and fan control for the graphics card, through
+  [LACT](https://github.com/ilya-zlobintsev/LACT) if you have it installed. A change goes back by itself unless you
+  click Keep.
 - **iGPU tuning tab:** searches the iGPU Curve Optimizer offset with a GPU load and kernel-log monitor (floor -15 by default; lower only behind an explicit opt-in).
 - **Usability:** live clock, temperature and power on the core under test, per-core tables in two columns, mouse wheel never changes a value unless the box was clicked, and the app gets a normal window title bar under sudo.
 
@@ -92,6 +95,8 @@ steps you can also run one at a time:
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
   download is for Windows only.
+- **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT or the stress tests; only the pages that
+  need them stop.
 - **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
   Curve Optimizer and power changes.
 - **Secure Boot:** if the kernel refuses to load ryzen_smu, the script prints how to enroll its signing key.

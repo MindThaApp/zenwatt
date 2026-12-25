@@ -106,7 +106,9 @@ def _shutdown_windows():
     """Join the sensor thread of every window a test built, or Qt aborts at exit."""
     yield
     while _built:
-        _built.pop()._hw_monitor_tab.shutdown()
+        win = _built.pop()
+        win._hw_monitor_tab.shutdown()
+        win._lact_tab.shutdown()
 
 
 @pytest.fixture
@@ -114,6 +116,16 @@ def window(monkeypatch, tmp_path, db):
     win = _build(monkeypatch, tmp_path, db=db)
     yield win
     win._history_db = None
+
+
+def _wait(done, ms: int = 5000) -> None:
+    from PySide6.QtCore import QDeadlineTimer
+    from PySide6.QtWidgets import QApplication
+
+    deadline = QDeadlineTimer(ms)
+    while not done():
+        assert not deadline.hasExpired(), "timed out"
+        QApplication.processEvents()
 
 
 def _mock_worker(running: bool = True):
@@ -180,12 +192,32 @@ class TestConstruction:
         assert not hw.controller.tab_visible
 
     def test_the_window_wires_every_tab(self, window):
-        assert window._tabs.count() == 9
+        assert window._tabs.count() == 10
         assert window._tabs.tabText(window._tabs.indexOf(window._igpu_tab)) == "iGPU Tuning"
         assert window._history_db is not None
         assert window._topology.model_name == "Test 8C X3D"
         assert window._start_btn.isEnabled()
         assert not window._stop_btn.isEnabled()
+
+    def test_every_tab_opens_without_lact_the_smu_driver_or_stress_tools(self, monkeypatch, tmp_path, db):
+        from PySide6.QtWidgets import QApplication
+
+        from corecycler.power import lact
+        from corecycler.smu import driver
+
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr(driver.RyzenSMU, "is_available", staticmethod(lambda *_a: False))
+        monkeypatch.setattr(lact, "SOCKET_PATH", str(tmp_path / "no-lact"))
+        win = _build(monkeypatch, tmp_path, db=db)
+        win._lact_tab._client.path = lact.SOCKET_PATH
+        win.show()
+        for i in range(win._tabs.count()):
+            win._tabs.setCurrentIndex(i)
+            QApplication.processEvents()
+        _wait(lambda: win._lact_tab.message.text() == lact.NOT_INSTALLED)
+        assert win._lact_tab.content.isHidden()
+        win.hide()
+        win._history_db = None
 
     def test_a_bios_change_reaches_the_history_tab(self, monkeypatch, tmp_path, db):
         db.create_run(RunRecord(started_at="2026-07-20T10:00:00+00:00", status="running"))
@@ -215,7 +247,7 @@ class TestConstruction:
 
         win = _build(monkeypatch, tmp_path, db_factory=_boom)
         assert win._history_db is None
-        assert win._tabs.count() == 9
+        assert win._tabs.count() == 10
 
     def test_history_recording_can_be_switched_off(self, monkeypatch, tmp_path, db):
         win = _build(monkeypatch, tmp_path, db=db, settings=_settings(tmp_path, record_history=False))

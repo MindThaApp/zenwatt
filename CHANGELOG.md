@@ -14,6 +14,9 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - `install.sh` installs the system packages, the ryzen_smu driver and ZenWatt,
   with an app menu entry and a `zenwatt` command that need no `sudo`.
 - Launching ZenWatt while it runs in the top bar opens its window again.
+- LACT tab: live GPU values, power limit, voltage and clock offsets and fan
+  control through the LACT service. Settings it does not show stay as they are,
+  and LACT reverts a change that is not confirmed. Without LACT the tab says so.
 
 ### Fixed (2026-12-25 missing title bar buttons on GNOME Wayland)
 

@@ -40,6 +40,7 @@ from corecycler.gui.config_tab import ConfigTab
 from corecycler.gui.history_tab import HistoryTab
 from corecycler.gui.hw_monitor_tab import HardwareMonitorTab
 from corecycler.gui.igpu_tab import IgpuTab
+from corecycler.gui.lact_tab import LactTab
 from corecycler.gui.memory_tab import MemoryTab
 from corecycler.gui.monitor_tab import MonitorTab
 from corecycler.gui.results_tab import ResultsTab
@@ -295,6 +296,12 @@ class MainWindow(QMainWindow):
         self._tabs.setTabToolTip(
             self._tabs.indexOf(self._zensmu_tab),
             "Profiles with power limits, PBO, boost and iGPU clocks, applied now or at boot (via ZenSMU)",
+        )
+
+        self._lact_tab = LactTab(is_busy=self._tuning_active)
+        self._tabs.addTab(self._lact_tab, "LACT")
+        self._tabs.setTabToolTip(
+            self._tabs.indexOf(self._lact_tab), "GPU power limit, clocks, voltage and fan, through the LACT service"
         )
 
         self._arrange_tabs()
@@ -1148,6 +1155,7 @@ class MainWindow(QMainWindow):
             "history": self._history_tab,
             "memory": self._memory_tab,
             "power": self._zensmu_tab,
+            "lact": self._lact_tab,
         }
 
     def _arrange_tabs(self) -> None:
@@ -1460,6 +1468,7 @@ class MainWindow(QMainWindow):
 
         self._monitor_tab.stop_monitoring()
         self._hw_monitor_tab.shutdown()
+        self._lact_tab.shutdown()
         if self._msr:
             self._msr.close()
         if self._history_db:
