@@ -376,6 +376,7 @@ class TestLoadToCOEnabledForHardened:
             patch("corecycler.gui.history_tab.tp.load_core_states", return_value=states),
             patch("corecycler.gui.history_tab.tp.get_test_log", return_value=[]),
             patch("corecycler.gui.history_tab.tp.get_events", return_value=[]),
+            patch("corecycler.gui.history_tab.fit_headers"),
         ):
             MethodType(HistoryTab._show_tuner_session_detail, ns)(sess)
         return ns

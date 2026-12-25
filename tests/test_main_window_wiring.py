@@ -848,6 +848,19 @@ class TestCoreListAndChrome:
         assert window._core_grid.isVisibleTo(window)
         assert window._settings.always_show_core_list
 
+    def test_core_list_width_is_dragged_and_remembered(self, window):
+        tabs = window._tabs
+        window._on_always_show_core_list(True)
+        assert not tabs._handle.isHidden()
+        tabs.set_side_width(300)
+        tabs.side_resized.emit(tabs.side_width)
+        assert window._settings.core_list_width == 300
+        assert "306px" in tabs.styleSheet()
+        tabs.set_side_width(5000)
+        assert tabs.side_width == 420
+        tabs._handle.mouseDoubleClickEvent(None)
+        assert window._settings.core_list_width == 200
+
     def test_settings_and_cpu_live_in_the_bottom_bar(self, window):
         bar = window._status_bar
         assert window._settings_btn.window() is window

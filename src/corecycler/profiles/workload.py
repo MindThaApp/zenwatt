@@ -44,13 +44,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 WORKLOADS_NAME = "workloads.json"
-MAX_LIMITS = (140, 140, 160)
-
-DEFAULT_RULES = [
-    {"pattern": "Cities2.exe", "profile": "Game CPU-heavy"},
-    {"pattern": "lm-studio|llama-server", "profile": "AI GPU"},
-]
-
 # Profile field -> ``apu set`` key, for the APU settings beside STAPM/Slow/Fast.
 APU_EXTRA = (
     ("stapm_time_s", "stapm_time"),
@@ -113,32 +106,8 @@ class WorkloadProfile:
         return self.stapm_w, self.slow_w, self.fast_w
 
 
-def _preset(name: str, fmax: int, igpu: int | None, limits: tuple[int, int, int], flat: bool = False, **kw):
-    return WorkloadProfile(
-        name,
-        fmax_mhz=fmax,
-        igpu_max_mhz=igpu,
-        stapm_w=limits[0],
-        slow_w=limits[1],
-        fast_w=limits[2],
-        flat_power=flat,
-        **kw,
-    )
-
-
-def seed_profiles() -> list[WorkloadProfile]:
-    return [
-        _preset("Game GPU-heavy", 4200, 2900, (120, 120, 120), True),
-        _preset("Game CPU-heavy", 4800, 2400, (120, 120, 120), True),
-        _preset("AI GPU", 3500, None, (120, 120, 120), True),
-        _preset("AI CPU", 4800, 1500, (120, 120, 140)),
-        _preset("Quiet", 3800, 1800, (45, 45, 55), mode="power-saving"),
-        _preset("Max", 4800, None, MAX_LIMITS),
-    ]
-
-
 def default_autoswitch() -> dict:
-    return {"enabled": False, "rules": [dict(r) for r in DEFAULT_RULES], "default": "Quiet"}
+    return {"enabled": False, "rules": [], "default": None}
 
 
 # --- the old store (read only, for the one-time copy into profile files) ----------
@@ -194,8 +163,6 @@ def read_legacy(base: Path | None = None) -> tuple[list[WorkloadProfile], dict] 
         raise ValueError(f"{path} is not a JSON object")
     raw = data.get("profiles") if isinstance(data.get("profiles"), list) else []
     profiles = [p for p in (_clean_profile(r) for r in raw) if p]
-    if not data.get("seeded") and not profiles:
-        profiles = seed_profiles()  # the old store seeded these on its first read
     auto = data.get("autoswitch") if isinstance(data.get("autoswitch"), dict) else default_autoswitch()
     return profiles, auto
 

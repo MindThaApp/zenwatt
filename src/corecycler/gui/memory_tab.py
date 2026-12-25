@@ -29,7 +29,7 @@ from corecycler.engine.backends.base import KILLED_BY_US_CODES
 from corecycler.engine.backends.stressapptest import StressapptestBackend
 from corecycler.engine.memory_budget import memory_budget
 from corecycler.gui.style import theme
-from corecycler.gui.widgets.columns import resizable_columns
+from corecycler.gui.widgets.columns import fit_headers, resizable_columns
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.monitor.memory import DIMMInfo, SPD5118Reader, read_dimm_info
 from corecycler.smu.pmtable import PMTableReader, compute_fclk_uclk_ratio
@@ -255,6 +255,7 @@ class MemoryTab(QWidget):
             ]
         )
         resizable_columns(self._dimm_table)
+        fit_headers(self._dimm_table)
         self._dimm_columns_fitted = False
         self._dimm_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         fit_to_contents(self._dimm_table, "memory.dimms")

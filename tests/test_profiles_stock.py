@@ -14,6 +14,7 @@ from corecycler.power import core_limits, fmax_floor, stock_values, zenwatt_prof
 from corecycler.profiles import builtin, store
 from corecycler.profiles import workload as wl
 from corecycler.profiles.results import STOCK_CPU, STOCK_GPU, list_results
+from tests import sample_profiles
 
 Q = "corecycler.gui.profiles_panel.QMessageBox.question"
 YES = QMessageBox.StandardButton.Yes
@@ -52,6 +53,7 @@ def _mk(tmp_path):
     ig = MagicMock()
     ig.read.return_value = MagicMock(range_max=2900, od_max=2900)
     ig.set_max.return_value = (True, "ok")
+    sample_profiles.write(tmp_path / "profiles")
     return ProfilesPanel(
         zen, ig, base=tmp_path, snapshot_rows=lambda: [], is_tuning=lambda: False, async_io=False,
         directory=tmp_path / "profiles", defaults_base=tmp_path / "data",

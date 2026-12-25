@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtGui import QFontMetrics, QGuiApplication, QIcon
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMenu, QTreeWidget, QTreeWidgetItem
 
 from corecycler.vendor.corex.core.model import Device, Kind
@@ -34,6 +34,8 @@ class SensorTree(QTreeWidget):
 
     COLS = ("Sensor", "Value", "Min", "Max", "Chart", "Widget")
     VALUE, MIN, MAX, CHART, WIDGET = 1, 2, 3, 4, 5
+    WIDTH, NARROW, WIDE = 130, 84, 200      # value columns: normal, the least that fits a reading, long texts
+    NAME = 200                              # what the Sensor column keeps before the others give way
 
     def __init__(self, all_devices: bool, charts: bool, pick_device: bool = False, parent=None):
         """pick_device: an Overview row on top, and clicking a row picks its device."""
@@ -44,13 +46,14 @@ class SensorTree(QTreeWidget):
         self.setHeaderLabels(self.COLS)
         self.setAlternatingRowColors(True)
         self.setUniformRowHeights(True)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)      # keeps both ends of a long path
         self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed)
         h = self.header()
         h.setStretchLastSection(False)
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for c in (self.VALUE, self.MIN, self.MAX):
             h.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-            self.setColumnWidth(c, 130)
+            self.setColumnWidth(c, self.WIDTH)
             self.headerItem().setTextAlignment(c, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         for c in (self.CHART, self.WIDGET):
             h.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed)
@@ -67,9 +70,10 @@ class SensorTree(QTreeWidget):
         self.itemCollapsed.connect(lambda it: self._expanded(it, True))
         self.currentItemChanged.connect(self._current)
         self._width_timer = QTimer(self, singleShot=True, interval=400)
-        self._width_timer.timeout.connect(
-            lambda: self.widths_changed.emit([self.columnWidth(c) for c in (self.VALUE, self.MIN, self.MAX)]))
-        h.sectionResized.connect(lambda c, *_: self._width_timer.start() if c in (1, 2, 3) and not self._updating else None)
+        self._width_timer.timeout.connect(lambda: self.widths_changed.emit(list(self._wanted)))
+        self._wanted: list[int] = [self.WIDTH] * 3      # as chosen by the user; shown narrower when space is short
+        self._chosen = False
+        h.sectionResized.connect(self._section_resized)
 
         self._items: dict[str, QTreeWidgetItem] = {}
         self.alert_ids: set[str] = set()      # readings with an alert set
@@ -83,10 +87,53 @@ class SensorTree(QTreeWidget):
     def set_widths(self, widths: list[int] | None) -> None:
         if not widths:
             return
-        self._updating = True
-        for c, w in zip((self.VALUE, self.MIN, self.MAX), widths):
-            self.setColumnWidth(c, max(60, int(w)))
-        self._updating = False
+        self._wanted = [max(60, int(w)) for w in widths[:3]]
+        self._chosen = True
+        self.fit_columns()
+
+    def _section_resized(self, col: int, _old: int, new: int) -> None:
+        if col in (self.VALUE, self.MIN, self.MAX) and not self._updating:
+            self._wanted[col - 1] = new
+            self._chosen = True
+            self._width_timer.start()
+
+    def fit_columns(self) -> None:
+        """Value, Min and Max as wanted, or narrower so that the sensor names stay readable."""
+        was, self._updating = self._updating, True
+        head = self.header()
+        fixed = 0
+        for c in (self.CHART, self.WIDGET):
+            if not self.isColumnHidden(c):
+                self.setColumnWidth(c, max(64, head.sectionSizeHint(c)))
+                fixed += self.columnWidth(c)
+        room = self.viewport().width() - fixed - self.NAME
+        over = max(0, sum(self._wanted) - room)
+        for c in (self.MAX, self.MIN, self.VALUE):      # the current value gives way last
+            w = self._wanted[c - 1]
+            cut = min(over, max(0, w - self.NARROW))
+            self.setColumnWidth(c, w - cut)
+            over -= cut
+        self._updating = was
+
+    def _fit_long_values(self, devices: list[Device]) -> None:
+        """A text such as "Connected · 1 Gbit/s" needs more than a number does."""
+        if self._chosen:
+            return
+        fm = QFontMetrics(self._mono)
+        longest = max((fm.horizontalAdvance(self._items[r.id].text(self.VALUE)) for d in devices for g in d.groups
+                       for r in g.readings if r.kind == Kind.INFO and r.id in self._items), default=0)
+        want = max(self.WIDTH, min(self.WIDE, longest + 14))
+        if want != self._wanted[0]:
+            self._wanted[0] = want
+            self.fit_columns()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit_columns()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.fit_columns()
 
     def invalidate(self) -> None:
         self._signature = ()
@@ -111,6 +158,8 @@ class SensorTree(QTreeWidget):
                     if not editing and item.text(0) != r.label:
                         item.setText(0, r.label)
                     item.setText(self.VALUE, format_value(r.kind, r.value, r.text))
+                    if r.kind == Kind.INFO:
+                        item.setToolTip(self.VALUE, item.text(self.VALUE))
                     if r.id not in hidden:
                         item.setForeground(self.VALUE, theme.qcolor(theme.level_color(r.kind, r.value, r.id)))
                     if r.kind != Kind.INFO:
@@ -127,6 +176,7 @@ class SensorTree(QTreeWidget):
                             item.setData(self.CHART, _ID, on)
                             item.setIcon(self.CHART, self._chart_on if on else self._chart_off)
         self._updating = False
+        self._fit_long_values(devices)
 
     @staticmethod
     def _all_ids(devices: list[Device]):
@@ -182,7 +232,8 @@ class SensorTree(QTreeWidget):
     def _reading_item(self, parent: QTreeWidgetItem, r, is_hidden: bool) -> QTreeWidgetItem:
         item = QTreeWidgetItem(parent, [r.label])
         item.setData(0, _ID, r.id)
-        item.setToolTip(0, "Hidden · right-click › Show this sensor" if is_hidden else "Double-click to rename")
+        item.setToolTip(0, f"{r.label}\n" + ("Hidden · right-click › Show this sensor" if is_hidden
+                                              else "Double-click to rename"))
         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEditable
         if r.kind != Kind.INFO:
             flags |= Qt.ItemFlag.ItemIsUserCheckable

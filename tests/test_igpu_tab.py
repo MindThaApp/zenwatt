@@ -16,6 +16,7 @@ from corecycler import service as svc
 from corecycler.engine.backends import gpu_load as gl
 from corecycler.gui import igpu_tab as it
 from corecycler.tuner import igpu_tuner as igt
+from tests import sample_profiles
 from tests.test_igpu_tuning import Monitor, Zen
 
 
@@ -476,6 +477,8 @@ class TestSessionBox:
 
         tab, _, _ = _tab()
         combo = tab.session_profile_combo
+        if wl.get_profile("Quiet") is None:
+            sample_profiles.write()
         tab._reload_session_profiles()
         idx = combo.findText("Quiet")
         assert idx > 0

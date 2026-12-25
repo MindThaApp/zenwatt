@@ -541,8 +541,8 @@ def migrate(
     results: Iterable[TuningResult] | None = None,
     target: dict | None = None,
 ) -> str | None:
-    """Copy every profile of the old ``workloads.json`` (or, on a fresh
-    install, the preset profiles) into profile files, once.
+    """Copy every profile of the old ``workloads.json`` into profile files,
+    once. A fresh install starts with no files: Stock is built in.
 
     Only new files are created (unique names, exclusive create); workloads.json
     and every existing profile file stay byte for byte as they are. Each copy
@@ -630,8 +630,8 @@ def _migrate(
     except ValueError as e:
         log.warning("old workload profiles not copied: %s", e)
         return f"Old workload profiles not copied: {e}"
-    source = "presets" if old is None else str(legacy / wl.WORKLOADS_NAME)
-    profiles, auto = old if old is not None else (wl.seed_profiles(), wl.default_autoswitch())
+    source = "a fresh install" if old is None else str(legacy / wl.WORKLOADS_NAME)
+    profiles, auto = old if old is not None else ([], wl.default_autoswitch())
     if results is None:
         try:
             from corecycler.profiles.results import list_results

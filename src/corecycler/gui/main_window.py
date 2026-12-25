@@ -100,41 +100,117 @@ class TestWorker(QThread):
             self.crashed.emit(str(exc))
 
 
+TAB_PADDING = 16  # as in style.py
+TAB_PADDING_MIN = 5
+SIDE_WIDTH, SIDE_WIDTH_MAX = 200, 420  # the core list: normal (also the least its text needs) and widest
+SIDE_GAP = 6
+
+
+class _SideHandle(QWidget):
+    """The gap between the side column and the page: drag to resize, double-click for the default width."""
+
+    def __init__(self, tabs: _SideTabWidget) -> None:
+        super().__init__(tabs)
+        self._tabs = tabs
+        self._grab: int | None = None
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.setToolTip("Drag to resize the core list; double-click for its normal size")
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._grab = round(event.globalPosition().x()) - self._tabs.side_width
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._grab is not None:
+            self._tabs.set_side_width(round(event.globalPosition().x()) - self._grab)
+
+    def mouseReleaseEvent(self, _event) -> None:
+        if self._grab is not None:
+            self._grab = None
+            self._tabs.side_resized.emit(self._tabs.side_width)
+
+    def mouseDoubleClickEvent(self, _event) -> None:
+        self._grab = None
+        self._tabs.set_side_width(SIDE_WIDTH)
+        self._tabs.side_resized.emit(self._tabs.side_width)
+
+
 class _SideTabWidget(QTabWidget):
     """Tab widget whose tab bar spans the full width, with an optional column under it, left of the page."""
+
+    side_resized = Signal(int)
 
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("mainTabs")
         self._side: QWidget | None = None
         self._side_width = 0
+        self._handle = _SideHandle(self)
+        self._handle.hide()
+        self._tab_padding = TAB_PADDING
+
+    def _fit_tabs(self) -> None:
+        """Tighten the space around the tab titles before any tab has to scroll out of view."""
+        bar = self.tabBar()
+        shown = [bar.tabRect(i).width() for i in range(bar.count()) if bar.isTabVisible(i)]
+        if not shown:
+            return
+        corner = self.cornerWidget(Qt.Corner.TopRightCorner)
+        room = self.width() - (corner.sizeHint().width() if corner is not None and corner.isVisibleTo(self) else 0)
+        text = sum(shown) - 2 * self._tab_padding * len(shown)
+        padding = max(TAB_PADDING_MIN, min(TAB_PADDING, (room - text) // (2 * len(shown))))
+        if padding != self._tab_padding:
+            self._tab_padding = padding
+            bar.setStyleSheet(f"QTabBar::tab {{ padding-left: {padding}px; padding-right: {padding}px; }}")
 
     def set_side(self, widget: QWidget, width: int) -> None:
         widget.setParent(self)
         self._side = widget
-        self._side_width = width
+        self._side_width = max(SIDE_WIDTH, min(SIDE_WIDTH_MAX, width))
         widget.hide()
+
+    @property
+    def side_width(self) -> int:
+        return self._side_width
+
+    def set_side_width(self, width: int) -> None:
+        width = max(SIDE_WIDTH, min(SIDE_WIDTH_MAX, width))
+        if width == self._side_width:
+            return
+        self._side_width = width
+        if self._side is not None and self._side.isVisibleTo(self):
+            self._make_room(True)
+            self._place()
+
+    def _make_room(self, on: bool) -> None:
+        self.setStyleSheet(f"#mainTabs::pane {{ margin-left: {self._side_width + SIDE_GAP}px; }}" if on else "")
 
     def set_side_visible(self, on: bool) -> None:
         if self._side is None or self._side.isVisibleTo(self) == on:
             return
         self._side.setVisible(on)
-        self.setStyleSheet(f"#mainTabs::pane {{ margin-left: {self._side_width + 6}px; }}" if on else "")
+        self._handle.setVisible(on)
+        self._make_room(on)
         self._place()
 
     def _place(self) -> None:
         if self._side is None or not self._side.isVisibleTo(self):
             return
         top = self.tabBar().geometry().bottom() + 4
-        self._side.setGeometry(0, top, self._side_width, max(0, self.height() - top))
+        height = max(0, self.height() - top)
+        self._side.setGeometry(0, top, self._side_width, height)
+        self._handle.setGeometry(self._side_width, top, SIDE_GAP, height)
+        self._handle.raise_()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._fit_tabs()
         self._place()
 
     def event(self, event) -> bool:
         handled = super().event(event)
         if event.type() == QEvent.Type.LayoutRequest:
+            self._fit_tabs()
             self._place()
         return handled
 
@@ -232,7 +308,8 @@ class MainWindow(QMainWindow):
         self._core_grid = CoreGridWidget(self._topology, tested_only=self._settings.core_panel_tested_only)
         self._core_grid.tested_only_changed.connect(self._on_core_panel_mode_changed)
         self._core_grid.status_changed.connect(self._refresh_core_list)
-        self._tabs.set_side(self._core_grid, 200)
+        self._tabs.set_side(self._core_grid, self._settings.core_list_width)
+        self._tabs.side_resized.connect(self._on_core_list_resized)
         self._refresh_core_list()
 
         self._config_tab = ConfigTab(self._topology)
@@ -332,6 +409,12 @@ class MainWindow(QMainWindow):
     def _refresh_core_list_soon(self) -> None:
         """Run state flips just after the signal that announces it."""
         QTimer.singleShot(0, self._refresh_core_list)
+
+    def _on_core_list_resized(self, width: int) -> None:
+        self._settings.core_list_width = width
+        current = load_settings()
+        current.core_list_width = width
+        save_settings(current)
 
     def _on_always_show_core_list(self, on: bool) -> None:
         self._settings.always_show_core_list = on

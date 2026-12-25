@@ -519,6 +519,7 @@ class ProfilesPanel(QGroupBox):
         self._rules.setProperty("copyable_keep_selection", True)
         self._rules.setHorizontalHeaderLabels(["Process pattern", "Profile"])
         self._rules.horizontalHeader().setStretchLastSection(True)
+        self._rules.setColumnWidth(0, 220)
         fit_to_contents(self._rules, "power.auto_rules")
         v.addWidget(self._rules)
         drow = QHBoxLayout()

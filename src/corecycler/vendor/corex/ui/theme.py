@@ -104,7 +104,7 @@ QLabel#muted {{ color: {MUTED}; }}
 QLabel#h1 {{ font-size: 17pt; font-weight: 600; }}
 QLabel#h2 {{ font-size: 11pt; font-weight: 600; color: {MUTED}; }}
 QListWidget#sidebar {{ background: {PANEL}; border: none; border-right: 1px solid {BORDER}; outline: 0; }}
-QListWidget#sidebar::item {{ border-radius: 8px; margin: 2px 8px; }}
+QListWidget#sidebar::item {{ border-radius: 8px; margin: 2px 8px; padding: 0; }}
 QListWidget#sidebar::item:selected {{ background: {ACCENT_SOFT}; }}
 QListWidget#sidebar::item:hover:!selected {{ background: {PANEL_HI}; }}
 QTreeWidget {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; outline: 0;

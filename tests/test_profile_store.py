@@ -210,10 +210,12 @@ def test_unreadable_workloads_file_is_left_alone_and_retried(tmp_path):
     assert not (legacy / store.MARKER_NAME).exists()
 
 
-def test_fresh_install_gets_the_presets(tmp_path):
+def test_fresh_install_ships_no_profiles_or_rules(tmp_path):
+    """Limits that suit one processor are wrong for another: only the built-in Stock is offered."""
     pdir = tmp_path / "p"
-    store.migrate(pdir, tmp_path / "legacy", RESULTS, TARGET)
-    assert [p.name for p in store.list_profiles(pdir)] == sorted(p.name for p in wl.seed_profiles())
+    assert store.migrate(pdir, tmp_path / "legacy", RESULTS, TARGET) is None
+    assert store.list_profiles(pdir) == []
+    assert store.load_autoswitch(pdir) == {"enabled": False, "rules": [], "default": None}
     assert not (tmp_path / "legacy" / wl.WORKLOADS_NAME).exists()
 
 

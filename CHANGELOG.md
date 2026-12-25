@@ -18,6 +18,24 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   control through the LACT service. Settings it does not show stay as they are,
   and LACT reverts a change that is not confirmed. Without LACT the tab says so.
 
+### Changed (2026-12-25 only Stock ships as a profile)
+
+- The six preset profiles and the two auto-switch rules are gone: their limits
+  were made for one processor. A new install has the built-in Stock only;
+  profiles that already exist are left alone.
+- The core list on the left can be made wider by dragging its edge; its text
+  grows with it and the width is remembered. Double-click resets it.
+- The animated background keeps moving while another app is in use. It still
+  stops during tests and while the window is minimised or closed to the tray.
+
+### Fixed (2026-12-25 text cut off)
+
+- Monitor: the device names in the sidebar, long chart titles and the toolbar
+  buttons are shown whole at every window size, and sensor names keep their room.
+- Pop-ups grow with their text, and message boxes fit their title.
+- Table columns are never narrower than their heading, and the main tabs tighten
+  before one scrolls out of view.
+
 ### Fixed (2026-12-25 missing title bar buttons on GNOME Wayland)
 
 - ZenWatt prefers XWayland when it is available, so the window has minimise and

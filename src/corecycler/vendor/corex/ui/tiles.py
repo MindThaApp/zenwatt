@@ -15,6 +15,9 @@ from corecycler.vendor.corex.ui.plot import Sparkline
 _SECOND_COLOR = "#f0a35e"
 
 
+TILE_MIN_WIDTH = 205
+
+
 class Tile(QFrame):
     clicked = Signal(str)            # device id
     closed = Signal(str)             # first reading id (closable tiles only)
@@ -35,11 +38,13 @@ class Tile(QFrame):
         lay.setSpacing(2)
         self.title = QLabel()
         self.title.setObjectName("muted")
+        self.title.setWordWrap(True)              # long device names take a second line
         self.value = QLabel("—")
         self.value.setFont(theme.mono_font(19, bold=True))
         self.sub = QLabel()
         self.sub.setObjectName("muted")
         self.sub.setFont(theme.mono_font(9))
+        self.sub.setWordWrap(True)
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.addWidget(self.title, 1)
@@ -63,7 +68,7 @@ class Tile(QFrame):
         lay.addWidget(self.sub)
         self.chart = Sparkline()
         lay.addWidget(self.chart, 1)
-        self.setMinimumWidth(230)
+        self.setMinimumWidth(TILE_MIN_WIDTH)
         self.setFixedHeight(196)
 
     def enterEvent(self, e):
@@ -145,10 +150,11 @@ class SidebarEntry(QWidget):
         self.detail = QLabel(detail)
         self.detail.setObjectName("muted")
         self.detail.setStyleSheet("font-size: 8.5pt;")
-        self.summary = QLabel()
+        self.summary = QLabel("—")                # holds its line until the first reading
         self.summary.setFont(theme.mono_font(9))
         for w in (self.name, self.detail, self.summary):
             w.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
             col.addWidget(w)
         lay.addLayout(col, 1)
         self.detail.setVisible(bool(detail))
+        self.setToolTip(f"{name}\n{detail}" if detail else name)

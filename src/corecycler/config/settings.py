@@ -97,6 +97,8 @@ class AppSettings:
     core_panel_tested_only: bool = False
     # Left core list: normally shown only while a run is active or results are on it; True keeps it always
     always_show_core_list: bool = False
+    # Its width in pixels, dragged by the user (the text grows with it)
+    core_list_width: int = 200
     # Main tab order as tab keys (dragged by the user; empty = default order)
     tab_order: list[str] = field(default_factory=list)
     # Closing the window keeps ZenWatt running in the top bar (tray) with the desktop widget

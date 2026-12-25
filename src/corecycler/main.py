@@ -424,6 +424,9 @@ def main() -> int:
     from corecycler.gui.widgets import copyable
 
     app._copyable = copyable.install(app)
+    from corecycler.gui.widgets import dialog_fit
+
+    app._dialog_fit = dialog_fit.install(app)
 
     # One instance only — two engines would fight over the SMU.
     from PySide6.QtCore import QLockFile

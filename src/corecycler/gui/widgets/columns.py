@@ -19,6 +19,16 @@ def resizable_columns(table: QTableWidget, widths: dict[int, int] | None = None)
         table.setColumnWidth(col, width)
 
 
+def fit_headers(table: QTableWidget) -> None:
+    """Widen any column that is too narrow for its own title (the last one fills the row anyway)."""
+    header = table.horizontalHeader()
+    header.ensurePolished()
+    for col in range(table.columnCount() - 1):
+        need = header.sectionSizeHint(col)
+        if table.columnWidth(col) < need:
+            table.setColumnWidth(col, need)
+
+
 def valid_widths(saved: object, count: int) -> list[int] | None:
     """Saved widths for a table with ``count`` columns, or None when unusable."""
     if not isinstance(saved, list) or len(saved) != count:

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -253,7 +254,7 @@ class _Spin(QDoubleSpinBox):
 def _fill_button(label: str, spin: QAbstractSpinBox) -> QPushButton:
     btn = QPushButton(label)
     btn.setFlat(True)
-    btn.setMaximumWidth(56)
+    btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)  # as wide as its word
     btn.setEnabled(False)
     btn.clicked.connect(lambda: _fill(btn, spin))
     return btn

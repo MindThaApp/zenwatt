@@ -164,7 +164,10 @@ def test_migration_clamps_out_of_range_and_tolerates_bad_values():
 
 def test_use_profile_fills_spins_and_edit_reverts_to_manual(qapp):
     from corecycler.profiles import workload as wl
+    from tests import sample_profiles
 
+    if wl.get_profile("Quiet") is None:
+        sample_profiles.write()
     tab = _tuner_tab()
     combo = tab._session_profile_combo
     assert combo.count() == 1 and combo.itemText(0) == "(manual)"
