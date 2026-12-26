@@ -164,6 +164,13 @@ class IgpuBoot(SystemdManaged):
         """Remove the startup cap, its re-check and target: one helper run (one password)."""
         return self._batched(self._disable)
 
+    def still_set(self) -> str:
+        """What this still sets at boot, in words; '' when nothing."""
+        if not self._any_on((_SVC, _RESUME, _TIMER), _UNIT_DIR):
+            return ""
+        mhz = self.status().mhz
+        return "the iGPU clock" + (f" ({mhz} MHz)" if mhz else "")
+
     def _enable(self, mhz: object, check_minutes: object) -> tuple[bool, str]:
         if isinstance(mhz, bool) or not isinstance(mhz, int) or not (MIN_MHZ <= mhz <= MAX_MHZ):
             return False, f"Clock must be a whole number between {MIN_MHZ} and {MAX_MHZ} MHz"

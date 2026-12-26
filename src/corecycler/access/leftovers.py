@@ -19,12 +19,16 @@ LIVE = (
 )
 
 
-def _on(unit: str, run: Callable[..., subprocess.CompletedProcess]) -> bool:
+def unit_on(unit: str, run: Callable[..., subprocess.CompletedProcess]) -> bool | None:
+    """Whether systemd starts ``unit`` by itself; None when it cannot be asked."""
     try:
         proc = run(["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return (proc.stdout or "").strip() in ("enabled", "enabled-runtime")
+        return None
+    state = (proc.stdout or "").strip()
+    if not state and "No such file" not in (proc.stderr or ""):
+        return None
+    return state in ("enabled", "enabled-runtime")
 
 
 def lines(
@@ -32,16 +36,16 @@ def lines(
 ) -> list[str]:
     run, which = run or subprocess.run, which or shutil.which
     out = [LIVE]
-    units = [u for u in ZENSMU_UNITS if _on(u, run)]
+    units = [u for u in ZENSMU_UNITS if unit_on(u, run)]
     if units:
         out.append(
             "ZenSMU is a separate program and still sets its saved voltage, power and clock settings at every "
             "start. ZenWatt's own limits no longer go with them. To stop that: "
             f"sudo systemctl disable {' '.join(units)}"
         )
-    if _on("lactd.service", run):
+    if unit_on("lactd.service", run):
         out.append("LACT still sets the graphics card settings you kept, after every start. Change them in LACT.")
-    if _on("coolercontrold.service", run):
+    if unit_on("coolercontrold.service", run):
         out.append(
             "CoolerControl still sets the fan speeds you applied, after every start. Change them in CoolerControl."
         )

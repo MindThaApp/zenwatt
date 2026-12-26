@@ -124,6 +124,12 @@ class SystemdManaged:
             return False, (getattr(r, "stderr", "") or "").strip() or f"exit {r.returncode}"
         return True, ""
 
+    def _any_on(self, units: tuple[str, ...], folder: str) -> bool:
+        """One of our ``units`` is still there and starts by itself, or systemd cannot say that it does not."""
+        from corecycler.access.leftovers import unit_on
+
+        return any(self._ours(self._root / folder / u) and unit_on(u, self._run) is not False for u in units)
+
     def _batched(self, fn: Callable[[], tuple[bool, str]]) -> tuple[bool, str]:
         """``fn`` with its admin-helper commands sent in one run (see batched)."""
         if not self._via_helper():

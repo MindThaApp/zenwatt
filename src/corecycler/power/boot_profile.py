@@ -440,6 +440,18 @@ class BootProfile(SystemdManaged):
         """Remove the boot profile record and units: one helper run (one password)."""
         return self._batched(self._disable)
 
+    def still_set(self) -> str:
+        """What this still sets at boot, in words; '' when nothing."""
+        if not self._any_on(_ENABLED, _UNIT_DIR):
+            return ""
+        st = self.status()
+        bits = [f"the CPU clock limit ({st.cpu_mhz} MHz)"] if st.cpu_mhz else []
+        if st.core_mhz or st.core_invalid:
+            bits.append("the clock limits per core")
+        if st.core_co or st.co_invalid:
+            bits.append("the Curve Optimizer values")
+        return ", ".join(bits) or "the CPU clock limits and Curve Optimizer values"
+
     def _disable(self) -> tuple[bool, str]:
         self._systemctl("disable", *_ENABLED)  # absent when no limit was set
         try:

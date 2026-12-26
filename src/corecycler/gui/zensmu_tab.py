@@ -608,8 +608,8 @@ class ZenSmuTab(QWidget):
         )
         self._prof_noboot_btn = self._button(
             "Stop at boot",
-            "Apply nothing at boot: disables zensmu-apply.service, the iGPU startup cap and the CPU clock limit "
-            "service. The profile files stay.",
+            "Apply nothing at boot: disables zensmu-apply.service, the iGPU startup cap and the service that sets "
+            "CPU clock limits and Curve Optimizer values. The profile files stay.",
             self._stop_at_boot,
             row,
         )
@@ -1230,20 +1230,19 @@ class ZenSmuTab(QWidget):
             return
         text = (
             "Apply nothing at boot?\n\nDisables zensmu-apply.service and removes the iGPU startup cap and the "
-            "CPU clock limit service. The profile files and the live settings stay."
+            "service that sets CPU clock limits and Curve Optimizer values. The profile files and the live "
+            "settings stay."
         )
         if QMessageBox.question(self, "Stop at boot", text) != QMessageBox.StandardButton.Yes:
             return
-        res = zenwatt_profile.run_steps_batched(
-            [
-                ("ZenSMU boot service off", lambda: self._zen.run_write(list(PERSIST_ACTIONS["disable"]))),
-                ("iGPU startup cap off", self._igpu_boot.disable),
-                ("CPU clock limit at boot off", self._boot_profile.disable),
-            ],
-            unbatched=("ZenSMU boot service off",),
-        )
-        self._say(res.message())
-        self._boot = self._igpu_boot.status()
+        ok, text = zenwatt_profile.stop_boot(self._zen, self._igpu_boot, self._boot_profile)
+        self._say(text)
+        self._boot, self._boot_prof = self._igpu_boot.status(), self._boot_profile.status()
+        if ok:
+            self._zensmu_on = False
+        self._show_boot_summary()
+        if not ok:
+            QMessageBox.warning(self, "Stop at boot", text)
         self._refresh_slow()
 
     def _boot_source(self) -> str | None:

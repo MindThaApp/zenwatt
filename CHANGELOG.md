@@ -52,6 +52,10 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - A settings file that cannot be read, the logs of a failed mprime test and an adopted
   root history are set aside under a new name. Before, an older copy was replaced.
 
+- **Stop at boot** switches off the iGPU clock, the CPU clock limits and the Curve
+  Optimizer values also when ZenSMU was removed or one part fails. It then checks what
+  is still set at boot and names it. Before, the first failure left the rest on.
+
 ### Documentation (2026-12-26 what is set, and when)
 
 - The README says what writes Curve Optimizer values, what sets values again after a
