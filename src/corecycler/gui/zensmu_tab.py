@@ -52,7 +52,7 @@ from corecycler.power.boot_profile import (
     co_skip_note,
     summary_text,
 )
-from corecycler.power.igpu_boot import BootStatus, IgpuBoot, enforced_text
+from corecycler.power.igpu_boot import WRONG_CARD, BootStatus, IgpuBoot, enforced_text
 from corecycler.power.igpu_clock import IgpuClock, IgpuClockState
 from corecycler.power.limits_ranges import FMAX_MAX_MHZ, FMAX_MIN_MHZ, WATTS_MAX, WATTS_MIN
 from corecycler.power.zensmu import (
@@ -775,6 +775,8 @@ class ZenSmuTab(QWidget):
             return
         ok, msg = self._igpu_boot.enable(boot.mhz, 0)
         self._say(msg)
+        if msg == WRONG_CARD:
+            access_dialog.offer_update(self, "Stop re-applying", msg, "change a boot service")
         if ok:
             self._boot = boot._replace(check_minutes=0)
             self._igpu_check.setValue(0)
@@ -1241,9 +1243,9 @@ class ZenSmuTab(QWidget):
                 smu=smu,
                 allow_extreme=past is not None,
             )
-            if res.failed and res.failed[1] == HELPER_TOO_OLD:
-                self._say(HELPER_TOO_OLD)
-                access_dialog.offer_update(self, "Use at boot", HELPER_TOO_OLD, "use limits per core at boot")
+            if res.failed and res.failed[1] in (HELPER_TOO_OLD, WRONG_CARD):
+                self._say(res.failed[1])
+                access_dialog.offer_update(self, "Use at boot", res.failed[1], "use this profile at boot")
                 return False
             self._say(res.message())
             self._boot = self._igpu_boot.status()

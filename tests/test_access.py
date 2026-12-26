@@ -1241,6 +1241,9 @@ class TestDialog:
         text = ad.update_intro(_state(**{**READY, "helper_current": False, "installed_version": installed}))
         assert says in text and "can be refused" in text
         assert ("separate graphics cards" in text) is cards
+        assert ("used at boot" in text) is cards
+        text = ad.update_intro(_state(**{**READY, "helper_current": False, "installed_version": 7}))
+        assert "separate graphics cards" in text and "used at boot" not in text
 
     def test_an_older_helper_is_not_offered_over_a_newer_one(self, app):
         newer = h.HELPER_VERSION + 1

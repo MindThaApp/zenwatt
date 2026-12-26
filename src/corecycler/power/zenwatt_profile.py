@@ -411,6 +411,13 @@ def set_boot(
         res.failed = ("Hardware access", HELPER_TOO_OLD)
         res.skipped = steps
         return res
+    if extras.igpu_set and extras.igpu_max_mhz is not None:
+        from corecycler.power.igpu_boot import WRONG_CARD
+
+        if getattr(igpu_boot, "helper_takes_any_card", lambda: False)() is True:
+            res.failed = ("Hardware access", WRONG_CARD)
+            res.skipped = steps
+            return res
     if co:
         with tempfile.TemporaryDirectory(prefix="zenwatt-boot-") as tmp:
             copy = zensmu_boot_copy(toml, Path(tmp))

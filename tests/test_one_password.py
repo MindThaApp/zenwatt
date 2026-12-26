@@ -104,6 +104,23 @@ def test_stop_reapplying_is_one_privileged_call(tmp_path, as_user, qapp):
     assert tab._boot.check_minutes == 0 and tab._igpu_check.value() == 0
 
 
+def test_stop_reapplying_through_an_old_helper_offers_the_update(tmp_path, as_user, qapp):
+    from corecycler.power.igpu_boot import WRONG_CARD
+
+    boot = MagicMock()
+    boot.enable.return_value = (False, WRONG_CARD)
+    tab = _tab(boot)
+    tab._igpu_clock.read.return_value = None
+    tab._boot = BootStatus(True, 2650, 5)
+    with (
+        patch("corecycler.gui.zensmu_tab.access_dialog.ensure_access", return_value=True),
+        patch("corecycler.gui.zensmu_tab.access_dialog.offer_update") as offer,
+        patch("corecycler.gui.zensmu_tab.QMessageBox.question", return_value=tab_yes()),
+    ):
+        tab._stop_igpu_recheck()
+    assert offer.call_args.args[2] == WRONG_CARD and tab._boot.check_minutes == 5
+
+
 def tab_yes():
     from PySide6.QtWidgets import QMessageBox
 

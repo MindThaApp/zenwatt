@@ -31,6 +31,7 @@ from corecycler import access
 from corecycler.access import leftovers
 from corecycler.access import setup as access_setup
 from corecycler.access import zenwatt_helper as helper
+from corecycler.power.igpu_boot import OWN_GRAPHICS_ONLY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -92,6 +93,11 @@ def update_intro(state: access.AccessState) -> str:
         what += (
             " The installed one also lets your programs change the clocks of separate graphics cards; the update "
             "takes that back."
+        )
+    if installed and installed < OWN_GRAPHICS_ONLY:
+        what += (
+            " If an iGPU clock limit is used at boot, it can land on a separate graphics card instead; the update "
+            "corrects that too."
         )
     return (
         f"{what} {UPDATE_LIMITS}\n\nInstall this version only if you trust where this copy of ZenWatt came from "

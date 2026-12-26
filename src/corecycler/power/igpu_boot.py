@@ -46,6 +46,11 @@ timer_unit = templates.igpu_timer_text
 # Tests point this at a temp dir (conftest).
 ROOT = Path("/")
 HELPER_TOO_OLD = "update hardware access so the iGPU re-check can follow applied profiles"
+OWN_GRAPHICS_ONLY = 7  # the first helper version whose boot script never takes a separate graphics card
+WRONG_CARD = (
+    "Not set: the installed hardware access helper is an older version, which can limit a separate graphics card "
+    "at boot instead of the processor's graphics. Install the hardware access update first."
+)
 _TARGET_LINE = re.compile(r"^TARGET=(auto|[1-9][0-9]{0,4})$", re.M)
 
 
@@ -156,6 +161,20 @@ class IgpuBoot(SystemdManaged):
         except (OSError, ValueError) as e:
             return False, str(e)
 
+    def helper_takes_any_card(self) -> bool:
+        """True when the installed helper would write a boot script that takes the first AMD card it
+        finds. A helper whose version cannot be read counts as one."""
+        if not self._via_helper():
+            return False
+        from corecycler import access
+
+        try:
+            st = access.detect()
+        except Exception as e:
+            log.info("hardware access state unreadable: %s", e)
+            return True
+        return not st.helper_current and (st.installed_version or 0) < OWN_GRAPHICS_ONLY
+
     def enable(self, mhz: object, check_minutes: object = 5) -> tuple[bool, str]:
         """Install the startup cap and its re-check: one helper run (one password)."""
         return self._batched(lambda: self._enable(mhz, check_minutes))
@@ -184,6 +203,8 @@ class IgpuBoot(SystemdManaged):
             or not (0 <= check_minutes <= MAX_CHECK_MIN)
         ):
             return False, f"Check interval must be 0 to {MAX_CHECK_MIN} minutes"
+        if self.helper_takes_any_card():
+            return False, WRONG_CARD
         for p in self._all_paths():
             if (p.exists() or p.is_symlink()) and not self._ours(p):
                 return False, f"{p} exists and is not managed by ZenWatt; not overwriting"
