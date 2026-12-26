@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 import socket
 from dataclasses import dataclass
@@ -47,6 +48,14 @@ class Setting:
     maximum: int
     value: int
     is_set: bool
+
+
+def card_label(device: dict) -> str:
+    """Name of a card with what tells it from the others: ``RX 9070 (separate card, 05:00.0)``."""
+    kind = {"Dedicated": "separate card", "Integrated": "built into the processor"}.get(device.get("device_type"))
+    slot = re.search(r"[0-9a-f]{4}:([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$", device["id"], re.IGNORECASE)
+    more = ", ".join(x for x in (kind, slot and slot[1]) if x)
+    return (device.get("name") or device["id"]) + (f" ({more})" if more else "")
 
 
 class LactClient:

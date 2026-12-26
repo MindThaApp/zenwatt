@@ -86,6 +86,41 @@ def test_the_load_is_told_which_card_to_use(tmp_path):
     assert seen["env"]["MESA_VK_DEVICE_SELECT"] == "1002:164e!"  # and no other card is offered
 
 
+def test_no_other_way_to_a_graphics_card_is_offered(tmp_path, monkeypatch):
+    """ROCm and CUDA do not listen to Mesa's choice, and the user's own settings can undo it."""
+    monkeypatch.setenv("NODEVICE_SELECT", "1")
+    monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "1")
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("KEPT", "yes")
+    monkeypatch.setenv("__NV_PRIME_RENDER_OFFLOAD", "1")
+    monkeypatch.setenv("__GLX_VENDOR_LIBRARY_NAME", "nvidia")
+    monkeypatch.setenv("VK_DRIVER_FILES", "/other.json")
+    env = _run(tmp_path, own=0.9, other=0)[1]["env"]
+    assert env["HIP_VISIBLE_DEVICES"] == env["CUDA_VISIBLE_DEVICES"] == "-1" and env["KEPT"] == "yes"
+    assert "NODEVICE_SELECT" not in env and "GGML_VK_VISIBLE_DEVICES" not in env
+    assert "__NV_PRIME_RENDER_OFFLOAD" not in env and "VK_DRIVER_FILES" not in env
+    assert env["__GLX_VENDOR_LIBRARY_NAME"] == "mesa"
+
+
+def test_work_on_a_card_of_another_make_is_seen(tmp_path):
+    base = tmp_path / "7" / "fdinfo"
+    base.mkdir(parents=True)
+    text = f"drm-pdev:\t{OTHER}\ndrm-client-id:\t3\ndrm-engine-render:\t9000000000 ns\ndrm-engine-capacity-video:\t2\n"
+    (base / "4").write_text(text)
+    assert gl.seconds_per_card(7, tmp_path) == {OTHER: 9}
+
+
+def test_a_load_on_another_card_ends_within_seconds(tmp_path):
+    load, _, ran = _run(tmp_path, own=0, other=0.9)
+    assert ran <= 5 and load.done.is_set()
+    assert "another graphics card" in load.result().not_tested
+
+
+def test_a_little_work_on_another_card_is_no_reason_to_stop(tmp_path):
+    load, _, ran = _run(tmp_path, own=0.9, other=0.1)  # the picture goes to a screen on that card
+    assert load.result().not_tested == "" and ran >= 100
+
+
 def test_a_load_on_the_right_card_counts(tmp_path):
     load, _, ran = _run(tmp_path, own=0.9, other=0)
     assert load.result().not_tested == "" and ran >= 100

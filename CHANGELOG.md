@@ -25,6 +25,18 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-26 iGPU tests and the LACT page with two graphics cards)
+
+- An iGPU test load that turns out to run on another graphics card is stopped within
+  seconds, or after half a minute when that card's driver does not report its work.
+  ROCm and CUDA are not offered to it.
+- iGPU tuning no longer opens a 4K window over the desktop when vkmark cannot run
+  without one. It uses glmark2, or says what is missing.
+- A model for llama-bench that does not fit in the free memory is refused.
+- A crash or a graphics error before an iGPU value is set no longer counts against it.
+- The LACT page says for each card whether it is a separate card or built into the
+  processor, and its place in the PC.
+
 ### Fixed (2026-12-26 your last choice holds after sleep, and plainer texts)
 
 - After Reset to stock, Reset to boot or Rollback, sleep no longer brings back the

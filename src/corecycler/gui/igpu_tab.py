@@ -75,6 +75,7 @@ _LOAD_LABELS = (
     (gl.GLMARK2, "glmark2 (OpenGL)"),
     (gl.LLAMA, "llama-bench (AI-like load)"),
 )
+_INSTALLABLE = (gl.NOT_INSTALLED, gl.NEEDS_VULKAN)
 _PROBLEM_TIPS = {
     gl.NOT_INSTALLED: "Not installed. Install adds it from your distribution's packages (asks first).",
     gl.NEEDS_VULKAN: (
@@ -82,6 +83,11 @@ _PROBLEM_TIPS = {
         "Install adds that support (asks first)."
     ),
     gl.NEEDS_MODEL: "Needs a GGUF model file: Browse for one, or Download model.",
+    gl.NEEDS_HEADLESS: (
+        "This vkmark cannot run without a window: it would cover the desktop during the whole test.\n"
+        "Use glmark2, or a vkmark package that has the headless part."
+    ),
+    gl.NEEDS_MEMORY: "The model does not fit in the free memory. Close programs, or choose a smaller model.",
 }
 
 
@@ -534,6 +540,7 @@ class IgpuTab(QWidget):
         if self.is_running or st is None or st.status not in igt.RESUMABLE:
             return
         service = self._use_service()
+        line = igt.load_without_window(st)  # the background service does the same for itself
         problems = self._problems(st.config, service)
         if problems:
             QMessageBox.warning(self, "iGPU tuning", "iGPU tuning cannot resume:\n\n" + "\n".join(problems))
@@ -543,6 +550,8 @@ class IgpuTab(QWidget):
             return
         if not self._take_lock():
             return
+        if line:
+            self._append(line)
         self._run(st)
 
     def pause(self) -> None:
@@ -672,6 +681,7 @@ class IgpuTab(QWidget):
 
     def showEvent(self, event) -> None:
         self.desktop_label.setVisible(igt.draws_desktop())  # a cable or the BIOS setting can change it
+        self._refresh_load_choices()  # a tool was installed, or memory came free
         super().showEvent(event)
 
     def _clear_leftover(self) -> None:
@@ -878,12 +888,14 @@ class IgpuTab(QWidget):
         problems = self._problems_now()
         for i, (key, label) in enumerate(_LOAD_LABELS):
             why = problems.get(key, "")
-            if key == gl.AUTO and why:
+            if key == gl.AUTO and why == gl.NEEDS_HEADLESS:
+                text, tip = f"{label} (needs glmark2)", _PROBLEM_TIPS[why] + "\nInstall adds glmark2."
+            elif key == gl.AUTO and why:
                 text, tip = f"{label} (no tool installed)", "No GPU load tool is installed. Install adds vkmark."
             elif why:
                 pkgs = " ".join(gl.INSTALL_PACKAGES.get(key, ()))
                 text = f"{label} ({why})"
-                tip = _PROBLEM_TIPS.get(why, why) + (f"\nPackages: {pkgs}" if why != gl.NEEDS_MODEL else "")
+                tip = _PROBLEM_TIPS.get(why, why) + (f"\nPackages: {pkgs}" if why in _INSTALLABLE else "")
             else:
                 text, tip = label, "Installed and ready."
             self.load_combo.setItemText(i, text)
@@ -898,8 +910,9 @@ class IgpuTab(QWidget):
             problems = self._problems_now()
         key = self.load_combo.currentData()
         if key == gl.AUTO:
-            return gl.VKMARK if problems.get(gl.AUTO) else None
-        return key if problems.get(key) in (gl.NOT_INSTALLED, gl.NEEDS_VULKAN) else None
+            why = problems.get(gl.AUTO)
+            return (gl.GLMARK2 if why == gl.NEEDS_HEADLESS else gl.VKMARK) if why else None
+        return key if problems.get(key) in _INSTALLABLE else None
 
     def _refresh_install_btn(self) -> None:
         key = self._install_key()

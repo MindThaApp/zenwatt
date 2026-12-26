@@ -118,7 +118,8 @@ class Hw:
         self.pause_flag = False
         self.t = 0.0
         self.boot = "boot-1"
-        self.scan_hit = None
+        self.scan_hit = None  # what the log shows once a value is on record
+        self.early_hit = None  # and before that
         self.results = tmp_path / "profiles"
         self.cap = None
         self.cap_writes: list[object] = []  # every cap the tuner set (None = reset to automatic)
@@ -162,6 +163,10 @@ class Hw:
         self.power.append(watts)
         return True, [f"Session power limits set to {'/'.join(map(str, watts))} W"]
 
+    def scan(self, _since, after=None):
+        st = igt.load_state(self.path)
+        return self.scan_hit if st is not None and st.inflight else self.early_hit
+
     def tuner_for(self, st):
         self.tuner = igt.IgpuTuner(
             st,
@@ -173,7 +178,7 @@ class Hw:
             wall=lambda: 1_000_000.0,
             sleep=lambda _s: None,
             boot_id=lambda: self.boot,
-            scan=lambda _since, after=None: self.scan_hit,
+            scan=self.scan,
             mark=lambda: 1.0,
             read_cap=lambda: self.cap,
             set_cap=self.set_cap,
@@ -362,7 +367,8 @@ def test_find_tools_order_and_flags(tmp_path):
     assert gl.LLAMA not in gl.find_tools(have.get, llama_model="", headless=lambda _b: False)
     assert gl.pick_tool(gl.AUTO, gl.find_tools(lambda _n: None)) is None
     lines = gl.doctor_lines(lambda _n: None)
-    assert "--winsys" not in gl.find_tools(have.get, headless=lambda _b: False)[gl.VKMARK].argv
+    # without its headless part vkmark would open a 4K window on the desktop: not offered
+    assert list(gl.find_tools(have.get, headless=lambda _b: False)) == [gl.GLMARK2]
     assert any("disabled" in line for line in lines)
 
 
@@ -685,6 +691,143 @@ def test_tool_problems_name_what_each_load_needs(tmp_path):
     ok = gl.tool_problems(llama, llama_model=str(model), llama_gpu=lambda _b: True)
     assert ok[gl.LLAMA] == "" and ok[gl.AUTO] == ""
     assert gl.tool_problems({"glmark2": "/usr/bin/glmark2"}.get)[gl.GLMARK2] == ""
+    vk = {"vkmark": "/usr/bin/vkmark"}.get
+    window = gl.tool_problems(vk, headless=lambda _b: False)
+    assert window[gl.VKMARK] == window[gl.AUTO] == gl.NEEDS_HEADLESS
+    assert gl.tool_problems(vk, headless=lambda _b: True)[gl.AUTO] == ""
+
+
+def test_a_model_that_does_not_fit_in_free_memory_is_refused(tmp_path):
+    """It is loaded into the PC's own memory: the desktop would stall or crash, and the value would fail for it."""
+    model, info = tmp_path / "m.gguf", tmp_path / "meminfo"
+    with model.open("wb") as f:
+        f.truncate(6 * 1024**3)  # takes no room on the disk
+    llama = {"llama-bench": "/usr/bin/llama-bench"}.get
+    args = {"llama_model": str(model), "llama_gpu": lambda _b: True, "meminfo": info}
+    info.write_text(f"MemTotal: {32 * 1024**2} kB\nMemAvailable: {7 * 1024**2} kB\n")
+    assert gl.tool_problems(llama, **args)[gl.LLAMA] == gl.NEEDS_MEMORY and not gl.find_tools(llama, **args)
+    info.write_text(f"MemTotal: {32 * 1024**2} kB\nMemAvailable: {20 * 1024**2} kB\n")
+    assert gl.tool_problems(llama, **args)[gl.LLAMA] == "" and list(gl.find_tools(llama, **args)) == [gl.LLAMA]
+
+
+@pytest.mark.parametrize("where", ["clock step", "monitor"])
+def test_a_crash_before_the_value_is_set_does_not_fail_it(tmp_path, where):
+    hw = Hw(tmp_path, clock_steps=[100, 50])
+    tuner = hw.tuner_for(hw.new())
+    journal = []
+
+    def look(*_a):
+        journal.append(igt.load_state(hw.path).inflight)
+        return True, ""
+
+    if where == "monitor":
+        make = tuner._monitor_factory
+
+        def factory(*a):
+            m = make(*a)
+            m.start = look
+            return m
+
+        tuner._monitor_factory = factory
+    else:
+        step = tuner._clock_step
+        tuner._clock_step = lambda i, steps: (look() if i == 0 else None) and "" or step(i, steps)
+    tuner._save()
+    tuner.run_slot(-10, igt.SOAK, 60)
+    assert journal and journal[0] is None
+    assert hw.zen.journal_at_write[0] == -10  # and it is on record when it is set
+
+
+@pytest.mark.parametrize("hit", [gm.GpuWarning(gm.KERNEL, "GPU reset", "amdgpu: GPU reset begin!"), False])
+def test_an_error_before_the_watch_starts_does_not_fail_the_value(tmp_path, hit):
+    """The watch only sees lines from its start on; the scan at the end saw older ones too."""
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    hw.early_hit = hit
+    out = tuner.run_slot(-10, igt.SOAK, 60)
+    assert out.verdict == igt.PAUSE and "Nothing was tested" in out.reason
+    assert -10 not in hw.zen.values and not hw.loads
+
+
+def test_the_scan_at_the_end_starts_where_the_watch_did(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    marks, seen = iter([1.0, 2.0, 3.0]), []
+    tuner._mark = lambda: next(marks)
+    tuner._scan = lambda _since, after=None: seen.append(after)
+    assert tuner.run_slot(-10, igt.SOAK, 60).verdict == igt.PASS
+    assert seen == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("kind", [gm.TEMPERATURE, gm.KERNEL])
+def test_no_value_is_set_after_a_warning_set_0(tmp_path, kind):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    save = tuner._save
+
+    def late():
+        save()
+        if tuner.state.inflight:
+            hw.monitor.on_warning(gm.GpuWarning(kind, "GPU temperature 97 °C", ""))
+
+    tuner._save = late
+    assert tuner.run_slot(-10, igt.SOAK, 60).verdict == igt.PAUSE
+    assert -10 not in hw.zen.values and not hw.loads
+
+
+def test_a_saved_run_with_a_vkmark_that_needs_a_window_goes_on_with_glmark2(tmp_path, monkeypatch):
+    st = Hw(tmp_path, load=gl.VKMARK).new()
+    have = {"vkmark": "/usr/bin/vkmark", "glmark2": "/usr/bin/glmark2"}
+    monkeypatch.setattr(gl, "_vkmark_headless", lambda *_a: True)
+    assert igt.load_without_window(st, have.get) == "" and st.config.load == gl.VKMARK
+    find, problems = gl.find_tools, gl.tool_problems
+    monkeypatch.setattr(gl, "find_tools", lambda *a, **k: find(*a, **{**k, "headless": lambda _b: False}))
+    monkeypatch.setattr(gl, "tool_problems", lambda *a, **k: problems(*a, **{**k, "headless": lambda _b: False}))
+    source = {"zen": Zen(), "source_picker": lambda: "x"}
+    only = {"vkmark": "/usr/bin/vkmark"}.get
+    assert igt.load_without_window(st, only) == "" and st.config.load == gl.VKMARK
+    assert any("glmark2" in p for p in igt.preflight(st.config, which=only, **source))
+    auto = igt.IgpuTuneConfig()
+    assert any("window" in p and "glmark2" in p for p in igt.preflight(auto, which=only, **source))
+    assert "glmark2" in igt.load_without_window(st, have.get) and st.config.load == gl.GLMARK2
+
+
+def test_all_parts_of_a_split_model_count(tmp_path):
+    for n in (1, 2):
+        with (tmp_path / f"m-0000{n}-of-00002.gguf").open("wb") as f:
+            f.truncate(5 * 1024**3)
+    info = tmp_path / "meminfo"
+    info.write_text(f"MemTotal: {32 * 1024**2} kB\nMemAvailable: {9 * 1024**2} kB\n")
+    assert not gl._model_fits(str(tmp_path / "m-00001-of-00002.gguf"), info)
+
+
+def test_a_self_built_vkmark_with_its_headless_part_is_found():
+    for folder in ("/opt/v/lib/x86_64-linux-gnu/vkmark", "/opt/v/lib64/vkmark"):
+        import fnmatch
+
+        assert gl._vkmark_headless("/opt/v/bin/vkmark", lambda p, d=folder: fnmatch.filter([f"{d}/headless.so"], p))
+
+
+def test_doctor_says_that_a_vkmark_with_a_window_is_not_enough(monkeypatch):
+    monkeypatch.setattr(gl, "_vkmark_headless", lambda *_a: False)
+    text = "\n".join(gl.doctor_lines({"vkmark": "/usr/bin/vkmark"}.get))
+    assert "disabled" in text and "install glmark2" in text
+
+
+def test_an_error_before_the_value_is_set_does_not_fail_it(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    make = tuner._monitor_factory
+
+    def factory(on_warning, limit):
+        m = make(on_warning, limit)
+        m.start = lambda: on_warning(gm.GpuWarning(gm.KERNEL, "ring timeout", "amdgpu: ring gfx timeout"))
+        return m
+
+    tuner._monitor_factory = factory
+    out = tuner.run_slot(-10, igt.SOAK, 60)
+    assert out.verdict == igt.PAUSE and "ring timeout" in out.reason
+    assert -10 not in hw.zen.values and not hw.loads
 
 
 def test_llama_vulkan_backend_found_in_package_or_beside_the_binary(tmp_path):

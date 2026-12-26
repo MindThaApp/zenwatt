@@ -251,7 +251,7 @@ class LactTab(ServicePage):
         with QSignalBlocker(self.gpu_combo):
             self.gpu_combo.clear()
             for d in devices:
-                self.gpu_combo.addItem(d.get("name") or d["id"], d["id"])
+                self.gpu_combo.addItem(lact.card_label(d), d["id"])
             self.gpu_combo.setCurrentIndex(self.gpu_combo.findData(gpu))
         self.open_btn.setVisible(shutil.which("lact") is not None)
         self.live_box.setVisible(readable)

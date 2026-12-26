@@ -865,6 +865,8 @@ def run_igpu(
         if state.status not in igt.RESUMABLE:
             print(f"corecycler igpu-tune: the iGPU session is {state.status}; nothing to resume", file=sys.stderr)
             return EXIT_REFUSED
+        if line := igt.load_without_window(state):
+            print(line, flush=True)
         config = state.config
     problems = (preflight or igt.preflight)(config, zen=zen)
     if problems:

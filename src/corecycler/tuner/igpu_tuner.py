@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import shutil
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
@@ -504,10 +505,24 @@ def scan_own(since_epoch: float, after: float | None = None):
     )
 
 
+def _early_text(w: gm.GpuWarning) -> str:
+    return f"The kernel reported a graphics error before the value was set ({w.text()}). Nothing was tested."
+
+
+def load_without_window(st: IgpuState, which=None) -> str:
+    """A saved run can ask for a vkmark that needs a window over the desktop: it goes on with glmark2
+    where that is installed. What to say about it, '' when nothing changed."""
+    which = which or shutil.which
+    if st.config.load != gl.VKMARK or gl.tool_problems(which)[gl.VKMARK] != gl.NEEDS_HEADLESS:
+        return ""
+    if gl.GLMARK2 not in gl.find_tools(which):
+        return ""
+    st.config.load = gl.GLMARK2
+    return "This vkmark cannot run without a window, so the tests go on with glmark2."
+
+
 def preflight(config: IgpuTuneConfig, zen=None, which=None, source_picker=None) -> list[str]:
     """What stops iGPU tuning on this machine; empty when it can run."""
-    import shutil
-
     from corecycler.power import zensmu as zs
 
     problems = list(config.validate())
@@ -519,10 +534,15 @@ def preflight(config: IgpuTuneConfig, zen=None, which=None, source_picker=None) 
     tools = gl.find_tools(which or shutil.which, llama_model=config.llama_model)
     if gl.pick_tool(config.load, tools) is None:
         if config.load == gl.AUTO:
-            problems.append("no GPU load tool found (install vkmark or glmark2)")
+            why = gl.tool_problems(which or shutil.which, llama_model=config.llama_model).get(gl.AUTO)
+            if why in ("", gl.NOT_INSTALLED):
+                problems.append("no GPU load tool found (install vkmark or glmark2)")
+            else:
+                problems.append(f"no GPU load tool can run: vkmark {why} (install glmark2)")
         else:
             why = gl.tool_problems(which or shutil.which, llama_model=config.llama_model).get(config.load)
-            problems.append(f"the load {config.load!r} is not available" + (f" ({why})" if why else ""))
+            more = "; install glmark2" if why == gl.NEEDS_HEADLESS else ""
+            problems.append(f"the load {config.load!r} is not available" + (f" ({why}{more})" if why else ""))
     if (source_picker or gm.pick_source)() is None:
         problems.append("the kernel log cannot be read, so GPU failures could not be seen (run as root)")
     if wrong := card_problem():
@@ -790,8 +810,6 @@ class IgpuTuner:
             return SlotOutcome(PAUSE, f"The session's iGPU clock ({_clock_text(st.igpu_cap_mhz)}) is not set: {msg}")
         if msg:
             self._log(f"Session iGPU max clock set again: {_clock_text(st.igpu_cap_mhz)}")
-        st.inflight = {"value": value, "kind": kind, "started": started_wall, "boot_id": self._boot_id(), "mark": mark}
-        self._save()  # the journal entry lands BEFORE the value is written
         self._log(f"{kind} at iGPU CO {value} for {seconds / 60:g} min")
         tripped = threading.Event()
         hits: list[gm.GpuWarning] = []
@@ -821,6 +839,26 @@ class IgpuTuner:
                 if bad:
                     return SlotOutcome(PAUSE, bad)
             monitor.start()
+            # The watch sees lines from its start on; an older one is not this value's fault either.
+            before, mark = mark, self._mark()
+            early = self._scan(started_wall, after=before)
+            if mark is None or early is False:
+                return SlotOutcome(PAUSE, "The kernel log cannot be read. Nothing was tested.")
+            if early:
+                return SlotOutcome(PAUSE, _early_text(early))
+            # On record right BEFORE the value is written, not earlier: a crash until here says nothing about it.
+            st.inflight = {
+                "value": value,
+                "kind": kind,
+                "started": started_wall,
+                "boot_id": self._boot_id(),
+                "mark": mark,
+            }
+            self._save()
+            if tripped.is_set():  # the iGPU was just set to 0 for a reason
+                if hits[0].kind in (gm.KERNEL, gm.UNCLEAR):
+                    return SlotOutcome(PAUSE, _early_text(hits[0]))
+                return self._verdict(hits, None, None, started_wall, mark, 0.0)
             ok, msg = self._zen.run_write(co_args(value))
             if not ok:
                 return SlotOutcome(PAUSE, f"iGPU CO {value} could not be written: {msg}")

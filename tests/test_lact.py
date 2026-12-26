@@ -149,7 +149,7 @@ def _value(tab, key):
 
 
 def test_shows_the_dedicated_card_with_its_limits(tab):
-    assert tab.gpu_combo.currentText() == "RX 9070"
+    assert tab.gpu_combo.currentText().startswith("RX 9070")
     assert [_value(tab, k) for k in ("power_cap", "voltage_offset", "core_offset", "max_memory_clock")] == [
         300,
         -29,
@@ -298,7 +298,7 @@ def test_a_card_that_comes_back_shows_its_own_values(tab, daemon):
     _read_again(tab)
     daemon.gone = set()
     _read_again(tab)
-    assert tab.gpu_combo.currentText() == "RX 9070" and tab.message.isHidden()
+    assert tab.gpu_combo.currentText().startswith("RX 9070") and tab.message.isHidden()
     assert _value(tab, "voltage_offset") == -29 and not tab.settings_box.isHidden()
     assert "dropped" in tab.status.text()  # still said: the user may not have been looking
 
@@ -378,7 +378,8 @@ def test_a_card_that_cannot_be_read_leaves_the_others_to_choose(tab, daemon):
     tab._rows["voltage_offset"][1].setValue(-60)
     daemon.unreadable = {CARD}
     _read_again(tab)
-    assert "RX 9070 cannot be read: no answer from the card" in tab.message.text() and not tab.message.isHidden()
+    assert "RX 9070 (separate card) cannot be read: no answer from the card" in tab.message.text()
+    assert not tab.message.isHidden()
     assert "dropped" in tab.status.text() and tab._changes == {} and tab.settings_box.isHidden()
     assert not tab.content.isHidden() and tab.gpu_combo.isEnabled() and tab._gpu == CARD
     tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
@@ -402,3 +403,27 @@ def test_the_status_does_not_promise_a_dropped_change(tab):
     assert "on Apply" in tab.status.text()
     tab._on_finished("read", None, lact.LactUnavailable("stopped"))
     assert "on Apply" not in tab.status.text() and "dropped" in tab.status.text()
+
+
+@pytest.mark.parametrize(
+    ("device", "label"),
+    [
+        (
+            {"id": "1002:7550-1DA2:E490-0000:05:00.0", "name": "RX 9070", "device_type": "Dedicated"},
+            "RX 9070 (separate card, 05:00.0)",
+        ),
+        (
+            {"id": "1002:164E-1002:164E-0000:10:00.0", "name": "Radeon Graphics", "device_type": "Integrated"},
+            "Radeon Graphics (built into the processor, 10:00.0)",
+        ),
+        ({"id": "odd", "name": None}, "odd"),
+    ],
+)
+def test_a_card_says_which_one_it_is(device, label):
+    assert lact.card_label(device) == label
+
+
+def test_the_page_says_which_card_it_shows(tab):
+    assert tab.gpu_combo.currentText() == "RX 9070 (separate card)"
+    tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
+    assert tab.gpu_combo.currentText() == "Integrated (built into the processor)"

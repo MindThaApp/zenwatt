@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from corecycler.engine import memory_budget
 from corecycler.engine.execution import make_preexec
 
 if TYPE_CHECKING:
@@ -57,6 +59,9 @@ INSTALL_PACKAGES = {
 NOT_INSTALLED = "not installed"
 NEEDS_VULKAN = "needs the Vulkan backend"
 NEEDS_MODEL = "needs a model file"
+NEEDS_HEADLESS = "would open a 4K window on the desktop"
+NEEDS_MEMORY = "the model is too big for the free memory"
+_KEPT_FREE_MIB = 2048  # for the desktop and what the model needs beside its file
 
 MIXED_HEAVY_S = 45.0
 MIXED_GAPS_S = (2.0, 5.0, 15.0, 30.0)
@@ -65,7 +70,19 @@ STOP_WAIT_S = 3.0
 MIN_BUSY = 0.5
 BUSY_LOOK_S = 1.0
 FIRST_VERDICT_S = 30.0  # tools need a few seconds to start
+ELSEWHERE_S = 2.0  # so much more work on another card: the load runs there
+# What the user may have set for other programs, and would undo the choice of the card.
+_CARD_VARS = (
+    "NODEVICE_SELECT",
+    "GGML_VK_VISIBLE_DEVICES",
+    "VK_LOADER_LAYERS_DISABLE",
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "__NV_PRIME_RENDER_OFFLOAD",
+    "__EGL_VENDOR_LIBRARY_FILENAMES",
+)
 _STDERR_TAIL = 600
+_ENGINE_TIME = re.compile(r"drm-engine-(?!capacity)")
 _DEVICE_LOST = ("device_lost", "device lost", "gpu hang", "ring timeout")
 
 
@@ -85,10 +102,14 @@ class Card:
     device: str  # 164e
 
     def env(self) -> dict[str, str]:
-        """What makes Mesa's OpenGL and Vulkan use this card, and offer no other."""
-        return {
+        """What makes Mesa's OpenGL and Vulkan use this card, and offer no other. ROCm and CUDA do not
+        listen to that: they get no card at all."""
+        return {k: v for k, v in os.environ.items() if k not in _CARD_VARS} | {
             "DRI_PRIME": "pci-" + self.pci.replace(":", "_").replace(".", "_"),
             "MESA_VK_DEVICE_SELECT": f"{self.vendor}:{self.device}!",
+            "__GLX_VENDOR_LIBRARY_NAME": "mesa",
+            "HIP_VISIBLE_DEVICES": "-1",
+            "CUDA_VISIBLE_DEVICES": "-1",
         }
 
 
@@ -104,8 +125,13 @@ def _with_children(pid: int, proc_root: Path) -> list[int]:
 def card_seconds(pid: int, pci: str, proc_root: Path = Path("/proc")) -> float | None:
     """How long the card worked for this process so far, from the kernel's own
     count; None when the kernel gives none."""
-    clients: dict[str, int] = {}  # one client can be open through several handles
-    seen = False
+    cards = seconds_per_card(pid, proc_root)
+    return cards.get(pci.lower(), 0) if cards else None
+
+
+def seconds_per_card(pid: int, proc_root: Path = Path("/proc")) -> dict[str, float]:
+    """The same for every card the process has open, by PCI address."""
+    clients: dict[tuple[str, str], int] = {}  # one client can be open through several handles
     files: list[Path] = []
     for p in _with_children(pid, proc_root):
         with contextlib.suppress(OSError):
@@ -117,11 +143,16 @@ def card_seconds(pid: int, pci: str, proc_root: Path = Path("/proc")) -> float |
             continue  # closed meanwhile
         if "drm-pdev" not in info:
             continue
-        seen = True
-        if info["drm-pdev"].strip().lower() == pci.lower():
-            work = [info.get(k, "0").split()[0] for k in ("drm-engine-gfx", "drm-engine-compute")]
-            clients[info.get("drm-client-id", f.name).strip()] = sum(int(w) for w in work if w.isdigit())
-    return sum(clients.values()) / 1e9 if seen else None
+        card = info["drm-pdev"].strip().lower()
+        # Other makes name their engines differently: there every kind of work counts.
+        amd = info.get("drm-driver", "").strip() == "amdgpu"
+        engines = ("drm-engine-gfx", "drm-engine-compute") if amd else [k for k in info if _ENGINE_TIME.match(k)]
+        work = [info[k].split()[0] for k in engines if info.get(k, "").strip()]
+        clients[card, info.get("drm-client-id", f.name).strip()] = sum(int(w) for w in work if w.isdigit())
+    out: dict[str, float] = {}
+    for (card, _), work in clients.items():
+        out[card] = out.get(card, 0) + work / 1e9
+    return out
 
 
 @dataclass(frozen=True)
@@ -147,7 +178,8 @@ def _vkmark_headless(binary: str, globber: Callable[[str], list[str]] | None = N
     import glob
 
     globber = globber or glob.glob
-    dirs = [*_VKMARK_WINSYS_DIRS, str(Path(binary).resolve().parent.parent / "lib" / "vkmark")]
+    own = Path(binary).resolve().parent.parent
+    dirs = [*_VKMARK_WINSYS_DIRS, *(f"{own}/{lib}/vkmark" for lib in ("lib", "lib64", "lib/*"))]
     return any(globber(f"{d}/headless.so") for d in dirs)
 
 
@@ -161,23 +193,38 @@ def _llama_vulkan(binary: str, globber: Callable[[str], list[str]] | None = None
     return any(globber(p) for p in patterns)
 
 
+def _model_fits(model: str, meminfo: Path) -> bool:
+    """The processor's graphics load a model into the PC's own memory. Too big, and the desktop stalls
+    or crashes: that would count against the value under test."""
+    try:
+        _total, free = memory_budget._read_meminfo(meminfo)
+        file = Path(model)
+        parts = [file]
+        if m := re.fullmatch(r"(.*-)\d{5}(-of-(\d{5})\.gguf)", file.name):  # all of them are loaded
+            parts = [file.with_name(f"{m[1]}{n:05}{m[2]}") for n in range(1, int(m[3]) + 1)]
+        size = sum(p.stat().st_size for p in parts if p.exists())
+        return size // 1024**2 + _KEPT_FREE_MIB <= free
+    except (OSError, memory_budget.MemoryBudgetUnavailable):
+        return True  # not known: the tool itself says when it does not fit
+
+
 def find_tools(
     which: Callable[[str], str | None] = shutil.which,
     llama_model: str = "",
     headless: Callable[[str], bool] = _vkmark_headless,
     llama_gpu: Callable[[str], bool] = _llama_vulkan,
+    meminfo: Path = Path("/proc/meminfo"),
 ) -> dict[str, LoadTool]:
     """Every usable load tool, keyed by name, in preference order."""
     found: dict[str, LoadTool] = {}
     vk = which(VKMARK)
-    if vk:
+    if vk and headless(vk):  # without it, vkmark opens a window over the desktop
         # Mailbox renders flat out without waiting for vsync and, unlike immediate,
         # is offered by every driver tried (RADV headless lacks immediate). Phong
         # shading and the edge filter at 4K keep the iGPU fully busy at full power.
         argv = [vk, "--present-mode", "mailbox", "--run-forever", "--size", "3840x2160"]
         argv += ["-b", "shading:shading=phong:duration=30", "-b", "effect2d:kernel=edge:duration=30"]
-        if headless(vk):
-            argv += ["--winsys", "headless"]
+        argv += ["--winsys", "headless"]
         found[VKMARK] = LoadTool(VKMARK, vk, tuple(argv))
     for name in _GLMARK2_NAMES:
         gl = which(name)
@@ -185,7 +232,8 @@ def find_tools(
             found[GLMARK2] = LoadTool(GLMARK2, gl, (gl, "--off-screen", "--size", "3840x2160", "--run-forever"))
             break
     llama = which(LLAMA)
-    if llama and llama_model and Path(llama_model).is_file() and llama_gpu(llama):
+    usable = llama and llama_model and Path(llama_model).is_file() and llama_gpu(llama)
+    if usable and _model_fits(llama_model, meminfo):
         # -ngl 99 offloads every layer to the GPU backend ggml loads at start.
         found[LLAMA] = LoadTool(LLAMA, llama, (llama, "-m", llama_model, "-ngl", "99", "-p", "512", "-n", "128"))
     return found
@@ -195,11 +243,14 @@ def tool_problems(
     which: Callable[[str], str | None] = shutil.which,
     llama_model: str = "",
     llama_gpu: Callable[[str], bool] = _llama_vulkan,
+    headless: Callable[[str], bool] = _vkmark_headless,
+    meminfo: Path = Path("/proc/meminfo"),
 ) -> dict[str, str]:
-    """Why each load choice cannot run: '' when it can, else NOT_INSTALLED,
-    NEEDS_VULKAN or NEEDS_MODEL (auto: '' when any tool can run)."""
+    """Why each load choice cannot run: '' when it can, else NOT_INSTALLED or one
+    of the NEEDS_ reasons (auto: '' when any tool can run)."""
+    vk = which(VKMARK)
     out = {
-        VKMARK: "" if which(VKMARK) else NOT_INSTALLED,
+        VKMARK: NOT_INSTALLED if not vk else "" if headless(vk) else NEEDS_HEADLESS,
         GLMARK2: "" if any(which(n) for n in _GLMARK2_NAMES) else NOT_INSTALLED,
     }
     llama = which(LLAMA)
@@ -209,9 +260,11 @@ def tool_problems(
         out[LLAMA] = NEEDS_VULKAN
     elif not (llama_model and Path(llama_model).is_file()):
         out[LLAMA] = NEEDS_MODEL
+    elif not _model_fits(llama_model, meminfo):
+        out[LLAMA] = NEEDS_MEMORY
     else:
         out[LLAMA] = ""
-    out[AUTO] = "" if not all(out[k] for k in (VKMARK, GLMARK2, LLAMA)) else NOT_INSTALLED
+    out[AUTO] = "" if not all(out[k] for k in (VKMARK, GLMARK2, LLAMA)) else out[VKMARK]
     return out
 
 
@@ -226,7 +279,8 @@ def doctor_lines(which: Callable[[str], str | None] = shutil.which) -> list[str]
     """GPU load tools for iGPU tuning: found or missing."""
     lines = ["iGPU tuning load"]
     vk = which(VKMARK)
-    lines.append(f"  {VKMARK:<12} {vk or 'missing'}")
+    window = bool(vk) and not _vkmark_headless(vk)
+    lines.append(f"  {VKMARK:<12} {vk or 'missing'}" + (f" ({NEEDS_HEADLESS}: not used)" if window else ""))
     gl = next((p for p in (which(n) for n in _GLMARK2_NAMES) if p), None)
     lines.append(f"  {GLMARK2:<12} {gl or 'missing'}")
     llama = which(LLAMA)
@@ -236,8 +290,10 @@ def doctor_lines(which: Callable[[str], str | None] = shutil.which) -> list[str]
         )
     else:
         lines.append(f"  {LLAMA:<12} missing (optional AI-like load)")
-    if not (vk or gl or llama):
-        lines.append("  no GPU load tool found: iGPU tuning is disabled (install vkmark or glmark2)")
+    if not ((vk and not window) or gl or llama):
+        what = "can be used" if window else "found"
+        add = "glmark2" if window else "vkmark or glmark2"
+        lines.append(f"  no GPU load tool {what}: iGPU tuning is disabled (install {add})")
     return lines
 
 
@@ -265,6 +321,7 @@ class GpuLoad:
         self._ran = 0.0  # time the tool ran, and the card worked for it
         self._worked = 0.0
         self._work_known = False
+        self._elsewhere = False  # the tool works on another card
         self.argv = tuple(argv)
         self.mixed = mixed
         self._popen = popen
@@ -329,11 +386,13 @@ class GpuLoad:
             self.done.set()
 
     def _idle_card(self) -> bool:
-        return self._ran >= FIRST_VERDICT_S and bool(self._not_tested())
+        return self._elsewhere or (self._ran >= FIRST_VERDICT_S and bool(self._not_tested()))
 
     def _not_tested(self) -> str:
         if self._card is None or self._ran <= 0:
             return ""
+        if self._elsewhere:
+            return "The load ran on another graphics card and was stopped, so this value is not tested."
         if not self._work_known:
             return "It cannot be seen which graphics card the load ran on, so this value is not tested."
         share = self._worked / self._ran
@@ -358,7 +417,7 @@ class GpuLoad:
                     stdout=subprocess.DEVNULL,
                     stderr=err,
                     stdin=subprocess.DEVNULL,
-                    env={**os.environ, **self._card.env()} if self._card else None,
+                    env=self._card.env() if self._card else None,
                     preexec_fn=make_preexec(),  # it must not outlive a crash of the app
                 )
                 with self._lock:
@@ -386,10 +445,12 @@ class GpuLoad:
             if self._card is not None and took >= look:
                 look = took + BUSY_LOOK_S
                 self._ran = ran + took
-                work = card_seconds(proc.pid, self._card.pci, self._proc_root)
-                if work is not None:
+                cards = seconds_per_card(proc.pid, self._proc_root)
+                if cards:
+                    work = cards.pop(self._card.pci.lower(), 0)
                     self._work_known = True
                     self._worked = max(self._worked, worked + work)
+                    self._elsewhere = max(cards.values(), default=0) - work >= ELSEWHERE_S
                 if self._idle_card():
                     _end(proc)
                     return None

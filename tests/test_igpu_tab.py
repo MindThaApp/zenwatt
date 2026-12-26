@@ -443,6 +443,25 @@ class TestLoadChoices:
         assert "no tool installed" in tab.load_combo.itemText(0)
         assert not tab.install_btn.isHidden() and "vkmark" in tab.install_btn.toolTip()
 
+    def test_a_load_that_would_open_a_window_is_named_and_glmark2_offered(self):
+        tab, _, _ = _tab()
+        no = {gl.AUTO: gl.NEEDS_HEADLESS, gl.VKMARK: gl.NEEDS_HEADLESS, gl.GLMARK2: gl.NOT_INSTALLED}
+        tab._tool_problems = lambda _m: _problems(**no)
+        tab._refresh_load_choices()
+        assert "no tool installed" not in tab.load_combo.itemText(0)
+        assert "window" in tab.load_combo.itemData(0, it.Qt.ItemDataRole.ToolTipRole)
+        assert not tab.install_btn.isHidden() and "glmark2" in tab.install_btn.toolTip()
+
+    def test_the_reasons_are_looked_at_again_when_the_page_opens(self):
+        tab, _, _ = _tab()
+        tab._tool_problems = lambda _m: _problems(**{gl.LLAMA: gl.NEEDS_MEMORY})
+        tab._refresh_load_choices()
+        assert "free memory" in tab.load_combo.itemText(3)
+        tab._tool_problems = lambda _m: _problems()
+        tab.show()
+        tab.hide()
+        assert "free memory" not in tab.load_combo.itemText(3)
+
     def test_install_shows_only_while_the_selected_tool_is_missing(self):
         tab, _, _ = _tab()
         tab._tool_problems = lambda _m: _problems(**{gl.LLAMA: gl.NEEDS_VULKAN})

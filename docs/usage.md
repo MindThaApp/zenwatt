@@ -545,10 +545,11 @@ close. The search is therefore small and careful, and Start first shows a cautio
 needs **I understand** ticked.
 
 **What it needs.** zensmu with iGPU Curve Optimizer support, a GPU load tool and a
-readable kernel log. Loads, in this order for **Automatic**: `vkmark` (Vulkan, immediate
-present mode, headless when its headless window system is installed), `glmark2`
-(off-screen). `llama-bench` can be chosen as an AI-like load when it is on PATH and a
-model file is set. **Install** adds a missing load tool from your distribution's packages and
+readable kernel log. Loads, in this order for **Automatic**: `vkmark` (Vulkan, only
+when it can run without a window), `glmark2` (off-screen). `llama-bench` can be chosen as an AI-like load when it is on PATH and a
+model file is set that fits in the free memory. A load that turns out to run on another
+graphics card is stopped within seconds, or after half a minute when that card does not
+report its work. **Install** adds a missing load tool from your distribution's packages and
 **Download model** fetches a model file; both ask first. `corecycler doctor` lists the
 load tools it found and the kernel-log source (`journalctl -k`, else `/dev/kmsg`); with
 no load tool or no readable kernel log the mode is disabled.
