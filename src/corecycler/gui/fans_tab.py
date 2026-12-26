@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QGuiApplication
@@ -52,6 +53,7 @@ class FanBox(QGroupBox):
         super().__init__(parent)
         self.fan = fan
         self.edited = False
+        self._temps: list[cc.Temp] = []
         grid = QGridLayout(self)
         grid.setColumnStretch(3, 1)
         self.now = QLabel()
@@ -72,7 +74,7 @@ class FanBox(QGroupBox):
             self.mode.setItemData(self.mode.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
         self.mode.currentIndexChanged.connect(self._edit)
         grid.addWidget(self.mode, 1, 0)
-        low = max(cc.MIN_SPEED, fan.lowest)
+        low = cc.lowest(fan)
         self.speed = QSpinBox()
         self.speed.setRange(low, fan.highest)
         self.speed.setSuffix(" %")
@@ -82,6 +84,7 @@ class FanBox(QGroupBox):
         self.source = QComboBox()
         self.source.setAccessibleName("Temperature the curve follows")
         self.source.setToolTip("The temperature this curve follows")
+        self.source.setPlaceholderText("Choose a temperature")
         self.source.currentIndexChanged.connect(self._edit)
         grid.addWidget(self.source, 1, 2)
         self.points_host = QWidget()
@@ -102,6 +105,11 @@ class FanBox(QGroupBox):
             row.addWidget(spin, 1, column)
             self.points[temp] = spin
         grid.addWidget(self.points_host, 2, 0, 1, 5)
+        self.notice = QLabel()
+        self.notice.setWordWrap(True)
+        self.notice.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.notice.setStyleSheet(f"color: {theme.COLOR_WARN};")
+        grid.addWidget(self.notice, 3, 0, 1, 5)
         self.show_fan(fan)
 
     def show_fan(self, fan: cc.Fan, temps: list[cc.Temp] | None = None) -> None:
@@ -119,10 +127,17 @@ class FanBox(QGroupBox):
         self.now.setText(text)
         self.now.setToolTip(f"{fan.device_name}, {fan.channel}")
         if temps is not None:
+            self._temps = temps
             self._show_temps(temps)
-        if not self.edited:
+        self._show_other(fan.plan)
+        self.edited = self.edited and self.plan() != fan.plan
+        if not self.edited and not self._typing():
             self._show_plan(fan.plan)
         self._show_mode()
+
+    def _typing(self) -> bool:
+        """A number is half typed, such as the 7 of 75: too low to count as a change yet."""
+        return any(s.hasFocus() and not s.hasAcceptableInput() for s in (self.speed, *self.points.values()))
 
     def _show_temps(self, temps: list[cc.Temp]) -> None:
         with QSignalBlocker(self.source):
@@ -131,30 +146,43 @@ class FanBox(QGroupBox):
                 self.source.clear()
                 for t in temps:
                     self.source.addItem(t.label, t.key)
-                self.source.setCurrentIndex(max(0, self._find_source(chosen)) if temps else -1)
+                # A sensor that went away is never swapped for another one: the user chooses again.
+                self.source.setCurrentIndex(self._find_source(chosen))
             for i, t in enumerate(temps):
-                self.source.setItemText(i, t.label if t.celsius is None else f"{t.label} ({t.celsius:.0f} °C)")
+                now = "no reading" if t.celsius is None else f"{t.celsius:.0f} °C"
+                self.source.setItemText(i, f"{t.label} ({now})")
+
+    def _first_choice(self) -> int:
+        """The processor's sensor, which sorts first; without one that works the user has to choose."""
+        return 0 if self._temps and self._temps[0].cpu and self._temps[0].celsius is not None else -1
 
     def _find_source(self, key) -> int:
         return next((i for i in range(self.source.count()) if self.source.itemData(i) == key), -1)
 
-    def _show_plan(self, plan: cc.Plan) -> None:
-        widgets = (self.mode, self.speed, self.source, *self.points.values())
-        blockers = [QSignalBlocker(w) for w in widgets]
-        other = self.mode.findData(cc.OTHER)
-        if plan.mode == cc.OTHER:
+    def _show_other(self, plan: cc.Plan) -> None:
+        """A list entry for a CoolerControl profile, only while the fan really runs on it."""
+        with QSignalBlocker(self.mode):
+            other = self.mode.findData(cc.OTHER)
+            if plan.mode != cc.OTHER:
+                if other >= 0:
+                    self.mode.removeItem(other)
+                return
             if other < 0:
                 self.mode.addItem("", cc.OTHER)
                 other = self.mode.count() - 1
             self.mode.setItemText(other, f"CoolerControl: {plan.other}")
-        elif other >= 0:
-            self.mode.removeItem(other)
+
+    def _show_plan(self, plan: cc.Plan) -> None:
+        widgets = (self.mode, self.speed, self.source, *self.points.values())
+        blockers = [QSignalBlocker(w) for w in widgets]
         self.mode.setCurrentIndex(self.mode.findData(plan.mode))
+        # Wide enough for the speed it really has: a box would show another number instead.
+        speeds = [cc.lowest(self.fan), self.fan.highest] + [plan.speed] * (plan.mode == cc.FIXED)
+        self.speed.setRange(min(speeds), max(speeds))
         self.speed.setValue(plan.speed)
         for temp, spin in self.points.items():
             spin.setValue(plan.curve[temp])
-        if plan.source is not None:
-            self.source.setCurrentIndex(self._find_source(plan.source))
+        self.source.setCurrentIndex(self._first_choice() if plan.source is None else self._find_source(plan.source))
         del blockers
 
     def _show_mode(self) -> None:
@@ -164,6 +192,41 @@ class FanBox(QGroupBox):
         self.source.setVisible(self.fan.controllable and mode == cc.CURVE)
         self.points_host.setVisible(self.fan.controllable and mode == cc.CURVE)
         self.mode.setToolTip(self.mode.currentData(Qt.ItemDataRole.ToolTipRole) or "")
+        notice = self._notice(mode) if self.fan.controllable else ""
+        self.notice.setText(notice)
+        self.notice.setVisible(bool(notice))
+
+    def _notice(self, mode: str) -> str:
+        """What the user has to know about the settings shown now."""
+        if mode == cc.OTHER and self.fan.plan.changed:
+            return (
+                "This curve was changed outside ZenWatt and may be too slow when it gets hot. "
+                "Choose Curve and Apply to replace it."
+            )
+        if mode == cc.FIXED:
+            text = "The fan keeps this speed however hot it gets, also after ZenWatt is closed."
+            low = cc.lowest(self.fan)
+            return f"This speed is below {low}%, so the fan may stop. {text}" if self.speed.value() < low else text
+        if mode == cc.CURVE:
+            if self._has_reading():
+                return ""
+            if self.source.currentIndex() >= 0:
+                return "The chosen temperature gives no reading, so the curve cannot work."
+            if self.edited or self.fan.plan.mode != cc.CURVE:
+                return "Choose which temperature this curve follows."
+            return "The temperature this curve follows is missing. Choose another one and Apply."
+        return ""
+
+    def _has_reading(self) -> bool:
+        return any(t.key == self.source.currentData() and t.celsius is not None for t in self._temps)
+
+    def problem(self) -> str:
+        """Why these settings cannot be applied, or an empty string."""
+        plan = self.plan()
+        text = cc.problem(plan, self.fan)
+        if not text and plan.mode == cc.CURVE and not self._has_reading():
+            return f"{self.fan.name}: the chosen temperature gives no reading."
+        return text
 
     def _edit(self, *_args) -> None:
         self.edited = self.plan() != self.fan.plan
@@ -190,6 +253,7 @@ class FansTab(ServicePage):
         self._reading = False
         self._applying = False
         self._state = ""
+        self._new_token = False  # the user is putting in another token while the fans are shown
         self._boxes: dict[tuple[str, str], FanBox] = {}
         self._build()
 
@@ -256,9 +320,13 @@ class FansTab(ServicePage):
         self.open_btn = QPushButton("Open CoolerControl")
         self.open_btn.setToolTip("Every other fan setting, in CoolerControl's own window")
         self.open_btn.clicked.connect(self._open)
+        self.token_btn = QPushButton("Change token")
+        self.token_btn.setToolTip("Connect with another CoolerControl access token, such as one with write access")
+        self.token_btn.clicked.connect(lambda: self._ask_token(not self._new_token))
         for button in (self.apply_btn, self.undo_btn, self.auto_btn):
             foot.addWidget(button)
         foot.addStretch(1)
+        foot.addWidget(self.token_btn)
         foot.addWidget(self.open_btn)
         box.addLayout(foot)
         self._fans = QVBoxLayout()
@@ -284,22 +352,31 @@ class FansTab(ServicePage):
         elif what == "connect":
             self._applying = False
             if error is not None:
-                self._show_problem(error)
+                self._say(f"Not connected: {error}", bad=True)
+                self.refresh()
             else:
+                fans, unsaved = result
                 self.token.clear()
-                self._say("Connected.")
-                self._show(*result)
+                self._new_token = False
+                self._show(*fans)
+                self._say(unsaved or "Connected.", bad=bool(unsaved))
         elif what == "apply":
             self._applying = False
-            done, failed = result
-            for key in done:
-                self._boxes[key].edited = False
+            done, failed, read_only = result or ([], [f"{error}."], False)
+            for key, plan in done:
+                if box := self._boxes.get(key):  # it may be gone by now
+                    box.fan = replace(box.fan, plan=plan)  # known already, before the next reading
+                    box.edited = False
             self._say("Not applied: " + " ".join(failed) if failed else "Applied.", bad=bool(failed))
+            if read_only:
+                self._ask_token(True)
             self.refresh()
         elif what == "rename":
             self._applying = False
             if error is not None:
                 self._say(f"Not renamed: {error}", bad=True)
+                if isinstance(error, cc.FansReadOnly):
+                    self._ask_token(True)
             self.refresh()
         self._sync_buttons()
 
@@ -325,18 +402,21 @@ class FansTab(ServicePage):
         if not fans:
             self._show_problem("CoolerControl found no case or CPU fans. The board's fan driver may be missing.")
             return
+        if self._state:  # what was said about the earlier trouble is over
+            self._say("")
         self._state = ""
         self._poll_every(POLL_MS)
-        for part in (self.message, self.command_row, self.connect_box):
+        for part in (self.message, self.command_row):
             part.hide()
+        self.connect_box.setVisible(self._new_token)
         self.content.show()
         self.open_btn.setVisible(shutil.which("coolercontrol") is not None)
-        if set(self._boxes) != {f.key for f in fans}:
-            for old in self._boxes.values():
-                self._fans.removeWidget(old)
-                old.deleteLater()
-            self._boxes = {}
-            for fan in fans:
+        for key in set(self._boxes) - {f.key for f in fans}:
+            old = self._boxes.pop(key)
+            self._fans.removeWidget(old)
+            old.deleteLater()
+        for fan in fans:  # the ones already shown stay, with what the user has not applied yet
+            if fan.key not in self._boxes:
                 box = FanBox(fan)
                 box.changed.connect(self._on_edit)
                 box.rename.connect(self._rename)
@@ -360,30 +440,35 @@ class FansTab(ServicePage):
         self._on_edit()
 
     def apply(self) -> None:
-        self._apply([(b.fan, b.plan()) for b in self._changed()])
+        boxes = self._changed()
+        self._apply([(b.fan, b.plan()) for b in boxes], [text for b in boxes if (text := b.problem())])
 
     def _all_auto(self) -> None:
         boxes = [b for b in self._boxes.values() if b.fan.controllable]
         for box in boxes:
             box.drop_changes()
-        self._apply([(b.fan, cc.Plan()) for b in boxes if b.fan.plan.mode != cc.AUTO])
+        self._apply([(b.fan, cc.Plan()) for b in boxes if b.fan.plan.mode != cc.AUTO], [])
 
-    def _apply(self, work: list[tuple[cc.Fan, cc.Plan]]) -> None:
+    def _apply(self, work: list[tuple[cc.Fan, cc.Plan]], wrong: list[str]) -> None:
         if not work or self._applying:
             return
-        if wrong := [text for fan, plan in work if (text := cc.problem(plan, fan))]:
+        if wrong:
             self._say("Not applied: " + " ".join(wrong), bad=True)
             return
 
         def job():
             done, failed = [], []
-            for fan, plan in work:
+            for i, (fan, plan) in enumerate(work):
                 try:
                     self._client.apply(fan, plan)
-                    done.append(fan.key)
+                    done.append((fan.key, plan))
                 except cc.FansError as e:
                     failed.append(f"{fan.name}: {e}.".replace("..", "."))
-            return done, failed
+                    if isinstance(e, cc.FansUnavailable | cc.FansReadOnly):  # the next ones would fail the same way
+                        if rest := [f.name for f, _ in work[i + 1 :]]:
+                            failed.append(f"Not tried: {', '.join(rest)}.")
+                        return done, failed, isinstance(e, cc.FansReadOnly)
+            return done, failed, False
 
         self._applying = True
         self._say("Applying...")
@@ -391,10 +476,20 @@ class FansTab(ServicePage):
         self._run("apply", job)
 
     def _rename(self, fan: cc.Fan) -> None:
+        if self._applying:
+            return
         name, ok = QInputDialog.getText(self, "Rename fan", "Name (empty brings back the original):", text=fan.name)
         if ok and name.strip() != fan.name:
             self._applying = True
+            self._sync_buttons()
             self._run("rename", lambda: self._client.rename(fan, name))
+
+    def _ask_token(self, show: bool) -> None:
+        self._new_token = show
+        self.connect_box.setVisible(show or self._state == cc.NO_TOKEN)
+        self.connect_open_btn.setVisible(shutil.which("coolercontrol") is not None)
+        if show:
+            self.token.setFocus()
 
     def _connect(self) -> None:
         token = self.token.text().strip()
@@ -402,10 +497,12 @@ class FansTab(ServicePage):
             return
 
         def job():
-            self._client.set_token(token)
-            result = self._client.read()
-            cc.save_token(token)  # only one that works
-            return result
+            result = self._client.connect(token)
+            try:
+                cc.save_token(token)  # only one that works
+            except OSError as e:
+                return result, f"Connected, but the token could not be saved: {e}. ZenWatt will ask for it again."
+            return result, ""
 
         self._applying = True
         self._sync_buttons()
@@ -420,7 +517,8 @@ class FansTab(ServicePage):
         changed, free = bool(self._changed()), not self._applying
         self.apply_btn.setEnabled(changed and free)
         self.undo_btn.setEnabled(changed and free)
-        self.auto_btn.setEnabled(free and any(b.fan.plan.mode != cc.AUTO for b in self._boxes.values()))
+        driven = [b for b in self._boxes.values() if b.fan.controllable and b.fan.plan.mode != cc.AUTO]
+        self.auto_btn.setEnabled(free and bool(driven))
         self.connect_btn.setEnabled(bool(self.token.text().strip()) and free)
         for box in self._boxes.values():
             box.setEnabled(free)

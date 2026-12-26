@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parents[1] / "install.sh"
+FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrold")
 REPO = "https://github.com/amkillam/ryzen_smu.git"
 pytestmark = pytest.mark.skipif(
     not (SCRIPT.exists() and shutil.which("bash") and shutil.which("git") and shutil.which("make")),
@@ -30,11 +31,11 @@ class Pc:
             d.mkdir()
         self.log.touch()
         text = SCRIPT.read_text()
-        for real in ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d"):
+        for real in ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d", *FANS):
             text = text.replace(real, str(self.system) + real)
         text = text.replace("/proc/cpuinfo", str(tmp / "cpuinfo"))
         (tmp / "cpuinfo").write_text("AuthenticAMD\n")
-        for d in ("etc/modules-load.d", "etc/systemd/system", "etc/sudoers.d"):
+        for d in ("etc/modules-load.d", "etc/systemd/system", "etc/sudoers.d", "usr/share/keyrings", "etc/apt/sources.list.d"):
             (self.system / d).mkdir(parents=True)
         (self.app / "install.sh").write_text(text)
         note = f'echo "$(basename "$0") $*" >> {self.log}\n'
@@ -177,3 +178,45 @@ def test_a_cut_short_app_install_is_repaired(pc):
     assert f'Exec="{pc.home}/.local/bin/zenwatt"' in (menu / "corecycler.desktop").read_text()
     assert not list(menu.glob("*.new"))
     assert os.access(pc.home / ".local/bin/zenwatt", os.X_OK)
+
+
+def _fans_pc(pc, fault: str) -> None:
+    """Everything the fans step runs, with one part that fails; the other steps do nothing."""
+    script = pc.app / "install.sh"
+    steps = "".join(f"install_{s}() {{ :; }}\n" for s in ("deps", "smu", "app", "cores"))
+    text = script.read_text()
+    assert text.count('case "${1:-all}" in') == 1
+    script.write_text(text.replace('case "${1:-all}" in', steps + 'case "${1:-all}" in'))
+    note = f'echo "$(basename "$0") $*" >> {pc.log}\n'
+    pc.tool("curl", note + ("exit 22" if fault == "key" else "echo key"))
+    pc.tool("dpkg", "echo amd64")
+    bad = {"update": '"$1" = update', "install": '"$*" = "install -y coolercontrol"'}.get(fault, "a = b")
+    pc.tool("apt-get", note + f"if [ {bad} ]; then exit 100; fi")
+    pc.tool("systemctl", note + f'[ "$1" != "{fault}" ] || exit 1')
+
+
+@pytest.mark.parametrize("fault", ["key", "update", "install", "enable", "is-active"])
+def test_a_failed_fans_step_is_never_called_running(pc, fault):
+    _fans_pc(pc, fault)
+    alone = pc.run("fans")
+    assert alone.returncode != 0 and "is running" not in alone.stdout
+    every = pc.run("all")  # the other steps are done, so only a warning
+    assert every.returncode == 0 and "is running" not in every.stdout
+    assert "CoolerControl was not set up" in every.stderr
+    keys, sources = pc.system / "usr/share/keyrings", pc.system / "etc/apt/sources.list.d"
+    left = [f.name for d in (keys, sources) for f in d.iterdir()]
+    assert left == [] or fault in ("enable", "is-active") and not any(n.endswith(".new") for n in left)
+
+
+def test_a_failed_fans_step_keeps_a_package_source_that_was_there(pc):
+    _fans_pc(pc, "update")
+    source = pc.system / "etc/apt/sources.list.d/coolercontrol.sources"
+    source.write_text("mine")
+    assert pc.run("fans").returncode != 0 and source.exists()
+
+
+def test_the_fans_step_says_running_when_it_is(pc):
+    _fans_pc(pc, "nothing")
+    r = pc.run("all")
+    assert r.returncode == 0 and "CoolerControl is running" in r.stdout and "warning" not in r.stderr
+    assert (pc.system / "usr/share/keyrings/coolercontrol-archive-keyring.gpg").read_text() == "key\n"

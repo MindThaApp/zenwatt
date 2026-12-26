@@ -7,16 +7,17 @@ the user makes an access token there and pastes it here once.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
 import shlex
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import quote
 
-from corecycler.config import settings
+from corecycler.config import paths, settings
 
 HOST, PORT = "127.0.0.1", 11987
 TIMEOUT_S = 8.0
@@ -40,11 +41,22 @@ TEXT = {
     NO_TOKEN: "CoolerControl needs your permission once before ZenWatt can use the fans.",
 }
 REJECTED = "CoolerControl no longer accepts ZenWatt's access token. Make a new one."
+NOT_ACCEPTED = "CoolerControl did not accept this token. Copy it again, or make a new one."
+TOO_FEW_RIGHTS = "This access token has too few rights. Make one with write access in CoolerControl."
+BAD_TOKEN = "This is not a CoolerControl token: a token has only plain letters, digits and signs, without spaces."
 READ_ONLY = "This access token may only read. Make one with write access in CoolerControl."
+UNKNOWN = "CoolerControl sent an answer ZenWatt does not understand"
 
 
 class FansError(Exception):
     """CoolerControl refused or failed a request."""
+
+
+class FansReadOnly(FansError):
+    """The token may look but not change anything."""
+
+    def __init__(self) -> None:
+        super().__init__(READ_ONLY)
 
 
 class FansUnavailable(FansError):
@@ -63,7 +75,8 @@ class Plan:
     speed: int = 50
     curve: dict[int, int] = field(default_factory=lambda: dict(DEFAULT_CURVE))
     source: tuple[str, str] | None = None
-    other: str = ""  # name of a CoolerControl profile ZenWatt did not make
+    other: str = ""  # name of a CoolerControl profile that is not this fan's own ZenWatt curve
+    changed: bool = False  # it was, until something else made it one ZenWatt would refuse
 
 
 @dataclass(frozen=True)
@@ -94,6 +107,7 @@ class Temp:
     name: str
     label: str
     celsius: float | None
+    cpu: bool = False
 
     @property
     def key(self) -> tuple[str, str]:
@@ -120,28 +134,59 @@ def load_token() -> str:
 def save_token(token: str) -> None:
     """Keep the token where only this user can read it."""
     path = token_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    new = path.with_suffix(".new")
-    new.unlink(missing_ok=True)  # never write into a file someone else made readable
-    with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-        f.write(token + "\n")
-    new.replace(path)
+    paths.hand_back_tree(path)
+    with paths.as_user():  # under sudo it still belongs to the user who started ZenWatt
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new = path.with_suffix(".new")
+        new.unlink(missing_ok=True)  # never write into a file someone else made readable
+        with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(token + "\n")
+        new.replace(path)
+
+
+def _usable(token: str) -> bool:
+    """Whether it can be sent at all: anything else breaks the request itself."""
+    return bool(token) and token.isascii() and token.isprintable() and " " not in token
+
+
+def lowest(fan: Fan) -> int:
+    return max(MIN_SPEED, fan.lowest)
 
 
 def problem(plan: Plan, fan: Fan) -> str:
     """Why *plan* would not be safe for *fan*, or an empty string."""
-    low = max(MIN_SPEED, fan.lowest)
-    if plan.mode == FIXED and plan.speed < low:
-        return f"{fan.name}: the speed must be at least {low}%."
-    if plan.mode == CURVE:
-        speeds = [s for _, s in sorted(plan.curve.items())]
-        if speeds[0] < low:
-            return f"{fan.name}: the speed must be at least {low}%."
-        if speeds != sorted(speeds):
-            return f"{fan.name}: the fan must not slow down as it gets hotter."
-        if plan.source is None:
-            return f"{fan.name}: choose which temperature the curve follows."
+    if not fan.controllable:
+        return f"{fan.name}: this fan cannot be controlled."
+    if plan.mode == AUTO:
+        return ""
+    if plan.mode == FIXED:
+        speeds = [plan.speed]
+    elif plan.mode == CURVE:
+        if not plan.curve:
+            return f"{fan.name}: the curve has no points."
+        if max(plan.curve) > FULL_AT:
+            return f"{fan.name}: the curve has a point above {FULL_AT} °C."
+        speeds = [speed for temp, speed in sorted(plan.curve.items()) if temp != FULL_AT]  # always 100% there
+    else:
+        return f"{fan.name}: choose how it should run."
+    if any(speed < lowest(fan) for speed in speeds):
+        return f"{fan.name}: the speed must be at least {lowest(fan)}%."
+    if any(speed > fan.highest for speed in speeds):
+        return f"{fan.name}: the speed must be at most {fan.highest}%."
+    if speeds != sorted(speeds):
+        return f"{fan.name}: the fan must not slow down as it gets hotter."
+    if plan.mode == CURVE and plan.source is None:
+        return f"{fan.name}: choose which temperature the curve follows."
     return ""
+
+
+@contextlib.contextmanager
+def _understood():
+    """An answer that is not what was asked for becomes a plain error."""
+    try:
+        yield
+    except (KeyError, TypeError, IndexError, AttributeError, ValueError):
+        raise FansError(UNKNOWN) from None
 
 
 class CoolerControl:
@@ -149,14 +194,35 @@ class CoolerControl:
         self.host, self.port = host, port or PORT
         self.token = load_token()
         self._refused = False  # wrong tokens make the service lock out everyone for a while
+        self._wrong = ""  # the last new one it refused: never sent a second time
 
     def set_token(self, token: str) -> None:
         self.token, self._refused = token.strip(), False
+
+    def connect(self, token: str) -> tuple[list[Fan], list[Temp]]:
+        """Read with a new token; one that does not work leaves the token in use as it was."""
+        if not _usable(token.strip()):
+            raise FansUnavailable(NO_TOKEN, BAD_TOKEN)
+        if token.strip() == self._wrong:
+            raise FansUnavailable(NO_TOKEN, NOT_ACCEPTED)
+        before = self.token, self._refused
+        self.set_token(token)
+        try:
+            return self.read()
+        except BaseException as e:
+            refused = self._refused
+            self.token, self._refused = before
+            if refused:
+                self._wrong = token.strip()
+                raise FansUnavailable(NO_TOKEN, NOT_ACCEPTED) from e
+            raise
 
     # -- requests -------------------------------------------------------
     def request(self, method: str, path: str, body: dict | None = None, *, auth: bool = True):
         headers = {"Accept": "application/json"}
         if auth:
+            if self._refused or not _usable(self.token):
+                raise FansUnavailable(NO_TOKEN, REJECTED if self._refused else "")
             headers["Authorization"] = f"Bearer {self.token}"
         data = None
         if body is not None:
@@ -176,13 +242,15 @@ class CoolerControl:
             self._refused = True
             raise FansUnavailable(NO_TOKEN, REJECTED)
         if status == 403:
-            raise FansError(READ_ONLY)
+            if method == "GET":
+                raise FansUnavailable(NO_TOKEN, TOO_FEW_RIGHTS)
+            raise FansReadOnly
         if status >= 300:
             raise FansError(_error_text(raw) or f"CoolerControl answered with error {status}")
         try:
             return json.loads(raw) if raw.strip() else None
         except ValueError:
-            raise FansError("CoolerControl sent an answer ZenWatt does not understand") from None
+            raise FansError(UNKNOWN) from None
 
     @staticmethod
     def _installed() -> bool:
@@ -191,12 +259,17 @@ class CoolerControl:
     # -- reading --------------------------------------------------------
     def read(self) -> tuple[list[Fan], list[Temp]]:
         """Every case and CPU fan, and every temperature a curve can follow."""
-        if not self.token or self._refused:
+        if self._refused or not _usable(self.token):
             self.request("GET", "/handshake", auth=False)  # says when it is missing or stopped
             raise FansUnavailable(NO_TOKEN, REJECTED if self._refused else "")
-        try:
+        with _understood():
             devices = self.request("GET", "/devices")["devices"]
-            status = {d["uid"]: d["status_history"][-1] for d in self.request("GET", "/status")["devices"]}
+            # A device that just appeared has no values yet; the others still count.
+            status = {
+                d["uid"]: d["status_history"][-1]
+                for d in self.request("GET", "/status")["devices"]
+                if d.get("status_history")
+            }
             profiles = {p["uid"]: p for p in self.request("GET", "/profiles")["profiles"]}
             fans, temps = [], []
             for device in devices:
@@ -210,9 +283,7 @@ class CoolerControl:
                 if channels:
                     held = {s["channel_name"]: s for s in self._settings(device["uid"])}
                     fans += [_fan(device, n, i, now, held.get(n, {}), profiles) for n, i in channels.items()]
-        except (KeyError, TypeError, IndexError, AttributeError):
-            raise FansError("CoolerControl sent an answer ZenWatt does not understand") from None
-        temps.sort(key=lambda t: "tctl" not in f"{t.name} {t.label}".lower())
+            temps.sort(key=_order)
         return sorted(fans, key=lambda f: (not f.rpm, f.device_name, f.channel)), temps
 
     def _settings(self, device: str) -> list[dict]:
@@ -224,23 +295,24 @@ class CoolerControl:
         if text := problem(plan, fan):
             raise FansError(text)
         base = f"/devices/{quote(fan.device, safe='')}/settings/{quote(fan.channel, safe='')}"
-        if plan.mode == AUTO:
-            self.request("PUT", f"{base}/reset")
-            want = None
-        elif plan.mode == FIXED:
-            self.request("PUT", f"{base}/manual", {"speed_fixed": plan.speed})
-            want = ("speed_fixed", plan.speed)
-        else:
-            self._save_profile(fan, plan)
-            self.request("PUT", f"{base}/profile", {"profile_uid": fan.profile_uid})
-            want = ("profile_uid", fan.profile_uid)
-        held = next((s for s in self._settings(fan.device) if s.get("channel_name") == fan.channel), {})
-        kept = held.get(want[0]) == want[1] if want else _is_auto(held)
+        with _understood():
+            if plan.mode == AUTO:
+                self.request("PUT", f"{base}/reset")
+                want = None
+            elif plan.mode == FIXED:
+                self.request("PUT", f"{base}/manual", {"speed_fixed": plan.speed})
+                want = ("speed_fixed", plan.speed)
+            else:  # a curve: problem() lets nothing else through
+                self._save_profile(fan, plan)
+                self.request("PUT", f"{base}/profile", {"profile_uid": fan.profile_uid})
+                want = ("profile_uid", fan.profile_uid)
+            held = next((s for s in self._settings(fan.device) if s["channel_name"] == fan.channel), {})
+            kept = held.get(want[0]) == want[1] if want else _is_auto(held)
         if not kept:
             raise FansError(f"CoolerControl did not keep the setting for {fan.name}")
 
     def _save_profile(self, fan: Fan, plan: Plan) -> None:
-        device, temp = plan.source or ("", "")
+        device, temp = plan.source
         functions = [f["uid"] for f in self.request("GET", "/functions")["functions"]]
         body = {
             "uid": fan.profile_uid,
@@ -271,10 +343,29 @@ def _is_auto(held: dict) -> bool:
     return held.get("speed_fixed") is None and held.get("profile_uid") in (None, "0")
 
 
+CPU_NAMES = ("tctl", "tdie", "package")  # what a processor's own whole-chip sensor is called, best first
+
+
+def _rank(name: str) -> int:
+    return next((i for i, part in enumerate(CPU_NAMES) if part in name.lower()), len(CPU_NAMES))
+
+
+def _order(temp: Temp) -> tuple[bool, int]:
+    """The processor's sensors first, and of those the one for the whole chip."""
+    return not temp.cpu, _rank(f"{temp.name} {temp.label}")
+
+
 def _temps(device: dict, now: dict) -> list[Temp]:
     values = {t["name"]: t["temp"] for t in now.get("temps", [])}
+    cpu = device["type"] == "CPU"
     return [
-        Temp(device["uid"], name, f"{device['name']}: {info.get('label') or name}", values.get(name))
+        Temp(
+            device["uid"],
+            name,
+            f"{device['name']}: {info.get('label') or name}",
+            values.get(name),
+            cpu or _rank(f"{name} {info.get('label')}") < len(CPU_NAMES),
+        )
         for name, info in device["info"].get("temps", {}).items()
     ]
 
@@ -285,7 +376,7 @@ def _fan(device: dict, channel: str, info: dict, now: dict, held: dict, profiles
     label = info.get("label") or channel
     if label == channel and channel.startswith("fan") and channel[3:].isdigit():
         label = f"Fan {channel[3:]}"
-    return Fan(
+    fan = Fan(
         device["uid"],
         channel,
         label,
@@ -295,19 +386,30 @@ def _fan(device: dict, channel: str, info: dict, now: dict, held: dict, profiles
         speed["min_duty"],
         speed["max_duty"],
         bool(speed["fixed_enabled"]),
-        _plan(held, profiles),
+        Plan(),
     )
+    return replace(fan, plan=_plan(held, profiles, fan))
 
 
-def _plan(held: dict, profiles: dict) -> Plan:
+def _plan(held: dict, profiles: dict, fan: Fan) -> Plan:
+    """What drives the fan now. Only a curve ZenWatt could have made is called one:
+    the page has no way to show another truthfully."""
     if _is_auto(held):
         return Plan()
     if held.get("speed_fixed") is not None:
         return Plan(FIXED, speed=held["speed_fixed"])
-    profile = profiles.get(held["profile_uid"], {})
-    points = {round(t): s for t, s in profile.get("speed_profile") or []}
-    source = profile.get("temp_source") or {}
-    ours = held["profile_uid"].startswith(PROFILE_PREFIX) and tuple(sorted(points)) == CURVE_TEMPS and source
-    if not ours:
-        return Plan(OTHER, other=profile.get("name") or held["profile_uid"])
-    return Plan(CURVE, curve=points, source=(source["device_uid"], source["temp_name"]))
+    uid = held["profile_uid"]
+    profile = profiles.get(uid, {})
+    other = Plan(OTHER, other=profile.get("name") or uid)
+    if uid != fan.profile_uid:
+        return other
+    if profile.get("p_type") != "Graph":
+        return replace(other, changed=True)
+    pairs, source = profile.get("speed_profile") or [], profile.get("temp_source")
+    points = dict(pairs)
+    if tuple(sorted(t for t, _ in pairs)) == CURVE_TEMPS and points[FULL_AT] == 100 and source:
+        curve = {int(temp): speed for temp, speed in points.items()}
+        plan = Plan(CURVE, curve=curve, source=(source["device_uid"], source["temp_name"]))
+        if not problem(plan, fan):
+            return plan
+    return replace(other, changed=True)

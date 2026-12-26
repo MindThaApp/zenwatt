@@ -14,6 +14,7 @@ if not hasattr(_sys.modules.get("PySide6", None), "__path__"):
     pytest.skip("GUI tests require real PySide6", allow_module_level=True)
 
 from PySide6.QtCore import QDeadlineTimer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QInputDialog
 
 from corecycler.config import settings
@@ -282,7 +283,7 @@ def test_missing_stopped_and_silent_services_are_told_apart(client, monkeypatch)
 @pytest.mark.parametrize(
     ("reply", "words"),
     [
-        ((403, b""), "only read"),
+        ((403, b""), "too few rights"),
         ((500, b'{"error": "disk full"}'), "disk full"),
         ((502, b"<html>"), "error 502"),
         ((200, b"<html>"), "does not understand"),
@@ -379,7 +380,7 @@ def test_a_failed_fan_is_named_and_keeps_its_change(tab, service):
     assert not box["fan1"].edited and box["fan2"].edited
 
 
-def test_connecting_with_a_wrong_then_a_right_token(tab, client):
+def test_connecting_with_a_wrong_then_a_right_token(tab, client, service):
     client.set_token("")
     tab.show()
     wait(lambda: not tab.connect_box.isHidden())
@@ -387,11 +388,17 @@ def test_connecting_with_a_wrong_then_a_right_token(tab, client):
     tab._connect()  # nothing typed: nothing happens
     tab.token.setText("cc_wrong")
     tab.connect_btn.click()
-    wait(lambda: tab.message.text() == cc.REJECTED)
-    assert not cc.token_path().exists()
+    wait(lambda: cc.NOT_ACCEPTED in tab.status.text() and not tab._applying)
+    before = tab._client._refused, len(tab.token.text())
+    for _ in range(3):  # sent once only: repeated bad logins lock everyone out
+        tab.connect_btn.click()
+        wait(lambda: not tab._applying)
+    assert before == (False, 8) and tab._client.token == ""
+    assert not cc.token_path().exists() and not tab.connect_box.isHidden()
     tab.token.setText(GOOD)
     tab.connect_btn.click()
     wait(lambda: tab._boxes)
+    assert service.logins == 5  # the wrong one once, then one full reading
     assert real_load_token() == GOOD and tab.token.text() == "" and tab.connect_box.isHidden()
 
 
@@ -449,3 +456,351 @@ def test_open_starts_coolercontrol_or_says_why_not(tab, monkeypatch):
     monkeypatch.setattr(fans_tab.subprocess, "Popen", gone)
     tab._open()
     assert "Could not open CoolerControl" in tab.status.text()
+
+
+# -- settings made outside ZenWatt, and sensors that go away ------------------
+
+
+def zenwatt_profile(service, points, channel="fan1", source=(CPU, "Tctl")):
+    uid = f"{cc.PROFILE_PREFIX}{BOARD[:16]}-{channel}"
+    service.profiles[uid] = {
+        "uid": uid,
+        "name": "ZenWatt Fan 1",
+        "p_type": points.get("p_type", "Graph"),
+        "speed_profile": [[float(x), y] for x, y in points.items() if x != "p_type"],
+        "temp_source": {"device_uid": source[0], "temp_name": source[1]},
+    }
+    return uid
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        {40: 0, 50: 10, 60: 20, 70: 30, 80: 40, 90: 40},
+        {**cc.DEFAULT_CURVE, 90: 40},
+        {**cc.DEFAULT_CURVE, 40: 0},
+        {**cc.DEFAULT_CURVE, 50: 90},
+        {**cc.DEFAULT_CURVE, "p_type": "Fixed"},
+        {40.4: 30, 50: 40, 60: 55, 70: 75, 80: 100, 90: 100},
+    ],
+)
+def test_a_curve_changed_outside_is_not_shown_as_a_safe_one(tab, client, service, points):
+    service.settings = {"fan1": {"profile_uid": zenwatt_profile(service, points)}}
+    assert by_name(client)["fan1"].plan.mode == cc.OTHER
+    fan1 = opened(tab)["fan1"]
+    assert fan1.mode.currentText() == "CoolerControl: ZenWatt Fan 1" and fan1.points_host.isHidden()
+    assert "changed outside ZenWatt" in fan1.notice.text() and not fan1.notice.isHidden()
+
+
+def test_a_curve_borrowed_from_another_fan_is_not_shown_as_its_own(client, service):
+    service.settings = {"fan2": {"profile_uid": zenwatt_profile(service, cc.DEFAULT_CURVE)}}
+    assert by_name(client)["fan2"].plan == cc.Plan(cc.OTHER, other="ZenWatt Fan 1")
+
+
+def test_a_stopped_fan_shows_its_real_speed(tab, service):
+    service.settings = {"fan1": {"speed_fixed": 0}}
+    fan1 = opened(tab)["fan1"]
+    assert fan1.speed.value() == 0 and not fan1.edited
+    assert "below 20%" in fan1.notice.text()
+    fan1.speed.setValue(10)
+    tab.apply_btn.click()
+    assert "at least 20%" in tab.status.text() and service.writes == []
+    fan1.speed.setValue(60)
+    tab.apply_btn.click()
+    wait(lambda: tab.status.text() == "Applied." and not tab._reading)
+    assert fan1.speed.minimum() == 20
+    assert "below" not in fan1.notice.text() and "however hot" in fan1.notice.text()
+
+
+def test_a_fan_with_a_high_minimum_starts_at_a_speed_it_allows(tab, monkeypatch):
+    more = json.loads(json.dumps(DEVICES))
+    more[0]["info"]["channels"]["fan1"]["speed_options"]["min_duty"] = 60
+    monkeypatch.setitem(globals(), "DEVICES", more)
+    fan1 = opened(tab)["fan1"]
+    pick(fan1, cc.FIXED)
+    assert fan1.speed.value() == 60 and "below" not in fan1.notice.text() and fan1.problem() == ""
+
+
+def test_all_automatic_right_after_apply_leaves_no_fan_out(tab, service, monkeypatch):
+    service.settings = {"fan2": {"speed_fixed": 60}}
+    box = opened(tab)
+    pick(box["fan1"], cc.FIXED)
+    monkeypatch.setattr(tab, "refresh", lambda: None)  # the next read is still on its way
+    tab.apply_btn.click()
+    wait(lambda: tab.status.text() == "Applied.")
+    pick(box["fan1"], cc.AUTO)
+    assert box["fan1"].edited
+    tab.auto_btn.click()
+    wait(lambda: not tab._applying)
+    assert service.settings == {}
+
+
+def test_a_half_typed_speed_survives_the_next_reading(tab, service):
+    service.settings = {"fan1": {"speed_fixed": 50}}
+    fan1 = opened(tab)["fan1"]
+    QTest.qWait(50)  # the window has settled, so the focus stays
+    fan1.speed.setFocus()
+    assert fan1.speed.hasFocus()
+    fan1.speed.lineEdit().setText("7 %")
+    tab.refresh()
+    wait(lambda: not tab._reading)
+    assert fan1.speed.lineEdit().text() == "7 %"
+
+
+@pytest.mark.parametrize(
+    ("plan", "words"),
+    [
+        (cc.Plan(cc.OTHER, other="Quiet"), "how it should run"),
+        (cc.Plan(cc.CURVE, curve={}, source=(CPU, "Tctl")), "no points"),
+        (cc.Plan(cc.CURVE, curve={40: 30, 95: 100}, source=(CPU, "Tctl")), "above 90"),
+        (cc.Plan(cc.CURVE, curve={40: 30, 60: 120}, source=(CPU, "Tctl")), "at most 100%"),
+        (cc.Plan(cc.FIXED, speed=101), "at most 100%"),
+    ],
+)
+def test_plans_that_make_no_sense_are_never_sent(client, service, plan, words):
+    with pytest.raises(cc.FansError, match=words):
+        client.apply(by_name(client)["fan1"], plan)
+    assert service.writes == [] and list(service.profiles) == ["0"]
+
+
+def test_a_fan_that_cannot_be_controlled_is_never_written(client, service):
+    for plan in (cc.Plan(), cc.Plan(cc.FIXED, speed=60)):
+        with pytest.raises(cc.FansError, match="cannot be controlled"):
+            client.apply(by_name(client)["fan3"], plan)
+    assert service.writes == []
+
+
+def test_a_profile_that_is_gone_leaves_the_list(tab, service):
+    service.profiles["mine"] = {"uid": "mine", "name": "Quiet"}
+    service.settings = {"fan1": {"profile_uid": "mine"}}
+    fan1 = opened(tab)["fan1"]
+    pick(fan1, cc.FIXED)
+    service.settings.clear()
+    tab.refresh()
+    wait(lambda: not tab._reading)
+    assert fan1.mode.findData(cc.OTHER) < 0 and fan1.mode.currentData() == cc.FIXED and fan1.edited
+
+
+def with_cpu(monkeypatch, *names, type_="CPU", chip="Intel"):
+    """The board first, then a processor with these sensors."""
+    cpu = {"uid": CPU, "type": type_, "name": chip, "info": {"temps": {n: {"label": n, "number": 1} for n in names}}}
+    monkeypatch.setitem(globals(), "DEVICES", [DEVICES[0], cpu])
+    now = {"uid": CPU, "status_history": [{"temps": [{"name": n, "temp": 70.0} for n in names]}]}
+    monkeypatch.setitem(globals(), "STATUS", [STATUS[0], now])
+
+
+@pytest.mark.parametrize(
+    ("names", "type_", "first"),
+    [
+        (("Core 0", "Package id 0"), "CPU", "Package id 0"),
+        (("Tccd1", "Tdie"), "CPU", "Tdie"),
+        (("temp1",), "CPU", "temp1"),
+        (("Tdie",), "Hwmon", "Tdie"),
+    ],
+)
+def test_the_processor_temperature_comes_first(client, monkeypatch, names, type_, first):
+    with_cpu(monkeypatch, *names, type_=type_)
+    temps = client.read()[1]
+    assert (temps[0].device, temps[0].name) == (CPU, first)
+
+
+def test_without_a_processor_sensor_the_user_has_to_choose(tab, service, monkeypatch):
+    monkeypatch.setitem(globals(), "DEVICES", [DEVICES[0]])
+    fan1 = opened(tab)["fan1"]
+    pick(fan1, cc.CURVE)
+    assert fan1.source.currentIndex() == -1 and "Choose which temperature" in fan1.notice.text()
+    tab.apply_btn.click()
+    assert "choose which temperature" in tab.status.text() and service.writes == []
+
+
+def test_a_sensor_that_goes_away_is_not_swapped_for_another(tab, client, service, monkeypatch):
+    fan1 = opened(tab)["fan1"]
+    pick(fan1, cc.CURVE)
+    fan1.source.setCurrentIndex(fan1._find_source((BOARD, "temp1")))
+    board = json.loads(json.dumps(DEVICES[0]))
+    board["info"]["temps"] = {}
+    monkeypatch.setitem(globals(), "DEVICES", [board, *DEVICES[1:]])
+    for _ in range(2):  # a second poll must not pick one either
+        tab.refresh()
+        wait(lambda: not tab._reading)
+        assert fan1.source.currentIndex() == -1 and "Choose which temperature" in fan1.notice.text()
+    tab.apply_btn.click()
+    assert "choose which temperature" in tab.status.text() and service.writes == []
+
+
+def test_a_running_curve_without_its_sensor_says_so(tab, service):
+    uid = zenwatt_profile(service, cc.DEFAULT_CURVE, source=("gone", "temp9"))
+    service.settings = {"fan1": {"profile_uid": uid}}
+    fan1 = opened(tab)["fan1"]
+    assert fan1.source.currentIndex() == -1 and "is missing" in fan1.notice.text()
+
+
+def test_a_sensor_without_a_reading_cannot_drive_a_curve(tab, service, monkeypatch):
+    monkeypatch.setitem(globals(), "STATUS", [STATUS[0]])
+    fan1 = opened(tab)["fan1"]
+    pick(fan1, cc.CURVE)
+    assert fan1.source.currentIndex() == -1
+    fan1.source.setCurrentIndex(fan1._find_source((CPU, "Tctl")))
+    assert fan1.source.currentText() == "Ryzen: Tctl (no reading)" and "no reading" in fan1.notice.text()
+    tab.apply_btn.click()
+    assert "no reading" in tab.status.text() and service.writes == []
+
+
+# -- tokens, answers and page states ------------------------------------------
+
+
+def test_a_token_that_may_only_read_can_be_replaced(tab, service):
+    fan1 = opened(tab)["fan1"]
+    assert tab.connect_box.isHidden()
+    tab.token_btn.click()
+    assert not tab.connect_box.isHidden() and not tab.content.isHidden()
+    tab.token_btn.click()
+    assert tab.connect_box.isHidden()
+    service.fail["fan1/manual"] = (403, b"")
+    pick(fan1, cc.FIXED)
+    tab.apply_btn.click()
+    wait(lambda: "only read" in tab.status.text() and not tab._reading)
+    assert not tab.connect_box.isHidden() and not tab.content.isHidden()
+    service.fail.clear()
+    tab.token.setText(GOOD)
+    tab.connect_btn.click()
+    wait(lambda: tab.status.text() == "Connected.")
+    assert tab.connect_box.isHidden() and fan1.edited  # the change is still there to apply
+
+
+def test_a_wrong_new_token_leaves_the_working_one(tab, client, service):
+    opened(tab)
+    tab.token_btn.click()
+    tab.token.setText("cc_wrong")
+    tab.connect_btn.click()
+    wait(lambda: cc.NOT_ACCEPTED in tab.status.text() and not tab._reading)
+    assert client.token == GOOD and not tab.content.isHidden()
+
+
+@pytest.mark.parametrize("token", ["\u201ccc_good\u201d", "cc\u2014good", "cc good", "cc\ngood"])
+def test_a_token_with_odd_characters_can_be_corrected(tab, client, service, token):
+    client.set_token("")
+    tab.show()
+    wait(lambda: not tab.connect_box.isHidden())
+    monkey = client.connect
+    with pytest.raises(cc.FansUnavailable, match="not a CoolerControl token"):
+        monkey(token)
+    assert service.logins == 0 and client.token == ""
+    client.set_token(token)  # as a damaged file would give it
+    with pytest.raises(cc.FansUnavailable) as e:
+        client.read()
+    assert e.value.state == cc.NO_TOKEN
+    tab.token.setText(token.replace("\n", " "))
+    tab.connect_btn.click()
+    wait(lambda: "not a CoolerControl token" in tab.status.text() and not tab._reading)
+    assert not tab.connect_box.isHidden() and service.logins == 0
+
+
+def test_a_token_that_cannot_be_saved_still_works_and_says_so(tab, client, monkeypatch):
+    client.set_token("")
+    tab.show()
+    wait(lambda: not tab.connect_box.isHidden())
+
+    def full(_token):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(cc, "save_token", full)
+    tab.token.setText(GOOD)
+    tab.connect_btn.click()
+    wait(lambda: tab._boxes)
+    assert "could not be saved: No space left" in tab.status.text() and not tab.content.isHidden()
+
+
+@pytest.mark.parametrize("path", ["GET /functions", "GET /profiles", "GET /devices/board"])
+@pytest.mark.parametrize("reply", [b"{}", b"", b"[1]", b'{"functions": [1], "profiles": [1], "settings": [1]}'])
+def test_an_odd_answer_while_applying_is_a_plain_error(client, service, path, reply):
+    fan = by_name(client)["fan1"]
+    service.fail[path] = (200, reply)
+    with pytest.raises(cc.FansError, match="does not understand"):
+        client.apply(fan, cc.Plan(cc.CURVE, source=(CPU, "Tctl")))
+
+
+def test_a_crash_while_applying_is_told_and_frees_the_page(tab, client, monkeypatch):
+    fan1 = opened(tab)["fan1"]
+
+    def broken(*_a):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(client, "apply", broken)
+    pick(fan1, cc.FIXED)
+    tab.apply_btn.click()
+    wait(lambda: "boom" in tab.status.text() and not tab._applying)
+    assert fan1.edited
+
+
+def test_a_refused_token_stops_the_rest_of_the_work(tab, client, service):
+    box = opened(tab)
+    for b in (box["fan1"], box["fan2"]):
+        pick(b, cc.FIXED)
+    wait(lambda: not tab._reading)
+    client.token, before = "cc_revoked", service.logins
+    tab.apply_btn.click()
+    wait(lambda: not tab.connect_box.isHidden() and not tab._applying and not tab._reading)
+    assert service.logins == before + 1  # more would lock everyone out for a while
+    assert "Fan 1" in tab.status.text() and "Not tried: Rear" in tab.status.text()
+    fan = box["fan1"].fan
+    with pytest.raises(cc.FansUnavailable):
+        client.rename(fan, "x")
+    assert service.logins == before + 1
+
+
+def test_a_fan_that_goes_away_while_applying_is_no_error(tab):
+    opened(tab)
+    tab._on_finished("apply", ([(("gone", "fan9"), cc.Plan())], [], False), None)
+    assert tab.status.text() == "Applied."
+
+
+def test_another_fan_appearing_keeps_unsaved_changes(tab, monkeypatch):
+    fan1 = opened(tab)["fan1"]
+    pick(fan1, cc.FIXED)
+    fan1.speed.setValue(70)
+    more = json.loads(json.dumps(DEVICES))
+    more[0]["info"]["channels"]["fan6"] = channel()
+    del more[0]["info"]["channels"]["fan2"]
+    monkeypatch.setitem(globals(), "DEVICES", more)
+    tab.refresh()
+    wait(lambda: any(k[1] == "fan6" for k in tab._boxes))
+    boxes = {k[1]: b for k, b in tab._boxes.items()}
+    assert set(boxes) == {"fan1", "fan3", "fan6"} and boxes["fan1"] is fan1 and fan1.speed.value() == 70
+
+
+def test_a_token_that_may_not_read_can_be_replaced(tab, service):
+    service.fail["GET /devices"] = (403, b"")
+    tab.show()
+    wait(lambda: "too few rights" in tab.message.text())
+    assert not tab.connect_box.isHidden()
+
+
+def test_a_device_without_values_yet_does_not_hide_the_rest(client, monkeypatch):
+    monkeypatch.setitem(globals(), "STATUS", [STATUS[0], {"uid": CPU, "status_history": []}, {"uid": CARD}])
+    fans, temps = client.read()
+    assert len(fans) == 3 and temps[0].name == "Tctl" and temps[0].celsius is None
+
+
+def test_an_old_notice_goes_when_the_service_is_back(tab, client, service, monkeypatch):
+    port, client.port = client.port, 1
+    monkeypatch.setattr(client, "_installed", lambda: True)
+    tab.show()
+    wait(lambda: not tab.command_row.isHidden())
+    tab.copy_btn.click()
+    client.port = port
+    tab.refresh()
+    wait(lambda: tab._boxes)
+    assert tab.status.text() == ""
+
+
+def test_buttons_wait_for_a_rename_and_skip_fans_only_shown(tab, service, monkeypatch):
+    service.settings = {"fan3": {"speed_fixed": 60}}
+    fan1 = opened(tab)["fan1"]
+    assert not tab.auto_btn.isEnabled()  # it cannot change the only fan that is not automatic
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_a, **_k: ("CPU", True))
+    pick(fan1, cc.FIXED)
+    fan1.rename_btn.click()
+    assert not tab.apply_btn.isEnabled() and not fan1.isEnabled()
+    wait(lambda: not tab._applying)
+    assert tab.apply_btn.isEnabled()

@@ -93,6 +93,15 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   temperature curve for each, through the CoolerControl service. Curves reach
   full speed at 90 °C. All fans automatic gives them back to the BIOS.
 - `install.sh fans` installs CoolerControl, and is part of the full install.
+- The page shows a speed or curve as its own only when it is exactly that. Any
+  other plan, such as one made in CoolerControl, is shown with its name and stays
+  as it is until you choose something else.
+- A curve follows the processor's own sensor first, and one whose sensor is
+  missing says so instead of moving to another.
+- When a plan is not accepted, the page says why and which fans were not tried.
+  Change token replaces a wrong access token.
+- If installing CoolerControl fails, `install.sh` takes back the package source it
+  added and finishes the rest.
 
 ### Added (2026-12-26 zoom)
 

@@ -157,19 +157,27 @@ install_fans() {
     say "CoolerControl for the CPU and case fans (asks for your password)"
     command -v apt-get >/dev/null || die "this step needs apt. See https://docs.coolercontrol.org/installation/"
     # Its own package source, so it is updated with the rest of the system.
-    local tree=debian
+    local tree=debian known=""
+    [ ! -e "$FANS_LIST" ] || known=yes
     if (. /etc/os-release && [[ " ${ID:-} ${ID_LIKE:-} " == *" ubuntu "* ]]); then tree=ubuntu; fi
     sudo apt-get install -y curl ca-certificates
-    curl -fsSL "$FANS_REPO/coolercontrol-archive-keyring.gpg" | sudo tee "$FANS_KEY.new" >/dev/null
-    [ -s "$FANS_KEY.new" ] || die "CoolerControl's signing key could not be downloaded"
+    if ! curl -fsSL "$FANS_REPO/coolercontrol-archive-keyring.gpg" | sudo tee "$FANS_KEY.new" >/dev/null ||
+      [ ! -s "$FANS_KEY.new" ]; then
+      sudo rm -f "$FANS_KEY.new"
+      die "CoolerControl's signing key could not be downloaded"
+    fi
     sudo chmod 644 "$FANS_KEY.new"
     sudo mv "$FANS_KEY.new" "$FANS_KEY"
     printf '%s\n' 'Types: deb' "URIs: $FANS_REPO/$tree" 'Suites: stable' 'Components: main' \
       "Architectures: $(dpkg --print-architecture)" "Signed-By: $FANS_KEY" | sudo tee "$FANS_LIST" >/dev/null
-    sudo apt-get update
-    sudo apt-get install -y coolercontrol
+    if ! { sudo apt-get update && sudo apt-get install -y coolercontrol; }; then
+      # A source that does not work would make every later update of the system complain.
+      [ -n "$known" ] || sudo rm -f "$FANS_LIST" "$FANS_KEY"
+      die "CoolerControl could not be installed; see the messages above"
+    fi
   fi
   sudo systemctl enable --now coolercontrold
+  systemctl is-active --quiet coolercontrold || die "CoolerControl is installed but does not run. See: systemctl status coolercontrold"
   say "CoolerControl is running. It changes no fan until you set one. Open ZenWatt's Fans tab to connect it."
 }
 
@@ -214,7 +222,8 @@ case "${1:-all}" in
     install_smu
     install_app
     install_cores
-    install_fans || warn "CoolerControl was not installed. ZenWatt works without it, apart from the Fans tab."
+    # On its own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
+    bash "$APP_DIR/install.sh" fans || warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
     ;;
   deps) install_deps ;;
   smu) install_smu ;;

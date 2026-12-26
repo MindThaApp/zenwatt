@@ -156,6 +156,7 @@ it on Ubuntu and Debian; for other systems see
 [its own guide](https://docs.coolercontrol.org/installation/). Then connect once: in CoolerControl
 open Access > Access Tokens, make a token with write access and paste it into the Fans tab. ZenWatt
 keeps it in `~/.config/corecycler/coolercontrol-token`, readable only by you.
+**Change token** on the Fans tab replaces it.
 
 If no fans show up, the board's sensor chip needs a driver. Many Gigabyte boards need the
 out-of-tree [it87](https://github.com/frankcrawford/it87) module. Graphics card fans are on the
