@@ -236,7 +236,7 @@ class AccessSetupDialog(QDialog):
                 "crash-resume services run as your user in group zenwatt: set up hardware access "
                 "to use them."
             )
-        if s.ready and s.update_available:
+        if (s.ready and s.update_available) or (s.installed_newer and not s.needs_restart):
             return update_intro(s)
         if s.ready:
             return DONE_INTRO

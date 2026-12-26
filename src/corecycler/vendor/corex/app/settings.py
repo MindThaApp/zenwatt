@@ -38,7 +38,7 @@ class Settings:
     history_days: int = 30
     alerts: dict[str, dict] = field(default_factory=dict)         # reading id -> {"above": x, "below": y}
 
-    cards_not_moved: bool = False                                 # card_ids: old names left; new ones are the later choice
+    cards_not_moved: dict | None = None                           # card_ids: these settings when it could not move them
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
@@ -55,6 +55,8 @@ class Settings:
         s = cls(**known)
         if type(s.history_days) is not int or s.history_days < 1:
             s.history_days = KEEP_LONGEST
+        if not isinstance(s.cards_not_moved, dict):
+            s.cards_not_moved = None
         if s.interval_s not in INTERVALS_S:
             s.interval_s = 1.0
         if s.view_mode not in VIEW_MODES:

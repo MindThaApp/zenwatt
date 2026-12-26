@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import re
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from corecycler.config import user_db
 from corecycler.history import db as history
 from corecycler.history.db import HistoryDB, RunRecord
 from tests.test_history_db import _V1_SCHEMA
@@ -135,13 +138,82 @@ class TestAdopt:
             history.adopt_legacy_root_db(dst, root)
         assert (tmp_path / "root.db.adopted-wal").read_text() == "rows"
 
-    def test_only_the_reading_of_the_source_has_root_rights(self, tmp_path, dst):
-        """/root is closed to the user: reading there needs root's own rights, all the rest the user's."""
+    def test_the_users_folder_is_only_touched_with_the_users_rights(self, tmp_path, dst, monkeypatch):
+        """Root would follow a link, or a planted journal, that the user put next to the copy."""
         fill(tmp_path / "root.db")
-        asked = []
-        with patch.object(history, "rights_for", side_effect=lambda p: asked.append(p) or history.as_user()):
-            dst.merge_from(tmp_path / "root.db")
-        assert asked == [tmp_path / "root.db"]
+        inside, opened = [], []
+
+        @contextlib.contextmanager
+        def as_user():
+            inside.append(1)
+            try:
+                yield
+            finally:
+                inside.pop()
+
+        def connect(path, *a, _real=sqlite3.connect, **k):
+            opened.append((str(path), bool(inside)))
+            return _real(path, *a, **k)
+
+        def open_file(self, *a, _real=Path.open, **k):
+            opened.append((str(self), bool(inside)))
+            return _real(self, *a, **k)
+
+        for module in (history, user_db):
+            monkeypatch.setattr(module, "as_user", as_user)
+        monkeypatch.setattr(history, "rights_for", lambda _p: contextlib.nullcontext())
+        monkeypatch.setattr(sqlite3, "connect", connect)
+        monkeypatch.setattr(Path, "open", open_file)
+        dst.merge_from(tmp_path / "root.db")
+        assert {p for p, users in opened if not users} == {":memory:", f"{(tmp_path / 'root.db').as_uri()}?mode=rw"}
+        assert any(users and "zenwatt-history-" in p for p, users in opened)
+
+    def test_it_is_on_the_disk_before_the_old_file_is_renamed(self, tmp_path, dst):
+        fill(tmp_path / "root.db")
+        said = []
+        db_conn(dst).set_trace_callback(said.append)
+        dst.merge_from(tmp_path / "root.db")
+        db_conn(dst).set_trace_callback(None)
+        full = said.index("PRAGMA main.synchronous=FULL")
+        assert full < said.index("BEGIN IMMEDIATE") < said.index("COMMIT")
+        assert said.index("COMMIT") < said.index("PRAGMA main.synchronous=NORMAL")
+        assert dst._execute_raw("PRAGMA synchronous").fetchone()[0] == 1
+
+    def test_a_rename_that_fails_is_told_apart(self, tmp_path, dst):
+        fill(tmp_path / "root.db")
+        with patch.object(Path, "replace", side_effect=OSError("read-only")), pytest.raises(history.OldFileStaysError):
+            history.adopt_legacy_root_db(dst, tmp_path / "root.db")
+        assert len(dst.list_runs()) == 1
+
+    def test_a_damaged_source_is_named_itself(self, tmp_path, dst):
+        with (
+            patch.object(history, "HistoryDB", side_effect=RuntimeError("the copy")),
+            pytest.raises(RuntimeError, match="src.db is damaged"),
+        ):
+            sqlite3.connect(tmp_path / "src.db").close()
+            dst.merge_from(tmp_path / "src.db")
+
+
+V18_TABLES = [
+    t for t in re.findall(r"CREATE TABLE IF NOT EXISTS \w+ \(.*?\n\);", HistoryDB._DDL_FRESH, re.S)
+    if "tuner_stretch_refs" not in t and "adopted_histories" not in t
+]
+
+
+@pytest.mark.parametrize("made", range(1, len(V18_TABLES) + 1))
+def test_a_first_start_of_version_18_cut_off_at_any_table_is_completed(tmp_path, dst, made):
+    path = tmp_path / "cut.db"
+    conn = sqlite3.connect(path)
+    for ddl in V18_TABLES[:made]:
+        conn.execute(re.sub(r"\n    stretch_pending .*", "", ddl))
+    conn.execute("INSERT INTO schema_version VALUES (18)")
+    conn.commit()
+    conn.close()
+    db = HistoryDB(path)
+    try:
+        assert layout(db) == layout(dst)
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("version_written", [False, True])

@@ -299,8 +299,25 @@ def test_a_choice_made_while_the_history_was_in_use_stays(tmp_path, controller, 
     settings.save(tmp_path / "settings.json")
     s = controller(roots).settings
     assert s.alerts == {f"gpu/{CARD}/load": {"above": 70}}
-    assert s.labels == {f"gpu/{OWN}/load": "Small one"} and not s.cards_not_moved
+    assert s.labels == {f"gpu/{OWN}/load": "Small one"} and s.cards_not_moved is None
     assert not json.loads((tmp_path / "settings.json").read_text())["cards_not_moved"]
+
+
+def test_the_older_versions_later_choice_still_wins_after_such_a_start(tmp_path, controller, monkeypatch):
+    monkeypatch.setattr(card_ids, "WAIT_S", 0.0)
+    old_files(tmp_path)
+    path = tmp_path / "settings.json"
+    s = json.loads(path.read_text())
+    s["alerts"] = {f"gpu/{CARD}/load": {"above": 50}, "gpu/card1/load": {"above": 90}}  # the second is the later one
+    path.write_text(json.dumps(s))
+    roots = pc(tmp_path, (OWN, CARD))
+    with sqlite3.connect(tmp_path / "h.db", isolation_level=None) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        for _ in range(2):  # two such starts in a row
+            card_ids.move(Settings.load(path), path, tmp_path / "h.db", roots)
+        other.execute("COMMIT")
+    other.close()
+    assert controller(roots).settings.alerts == {f"gpu/{CARD}/load": {"above": 90}}
 
 
 def test_back_to_the_older_version_and_forward_again(tmp_path, controller):

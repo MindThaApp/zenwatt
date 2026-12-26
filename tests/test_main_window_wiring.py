@@ -23,7 +23,7 @@ from corecycler.engine.backends.base import StressResult
 from corecycler.engine.scheduler import CoreTestStatus
 from corecycler.engine.topology import CPUTopology, PhysicalCore
 from corecycler.gui import main_window as mw
-from corecycler.history.db import HistoryDB, RunRecord
+from corecycler.history.db import HistoryDB, OldFileStaysError, RunRecord
 from corecycler.tuner import persistence as tp
 from corecycler.tuner.config import TunerConfig
 
@@ -858,6 +858,13 @@ class TestAccessBanner:
 
         win = _build(monkeypatch, tmp_path, db=db, adopt=adopt)
         assert "was not taken over: no room left" in win.start_notes.text.text()
+
+    def test_an_old_history_file_that_stays_is_not_called_a_failure(self, monkeypatch, tmp_path, db):
+        def adopt(_db):
+            raise OldFileStaysError("read-only")
+
+        text = _build(monkeypatch, tmp_path, db=db, adopt=adopt).start_notes.text.text()
+        assert "was taken over" in text and "could not be renamed: read-only" in text
 
     def test_shown_for_missing_helper(self, monkeypatch, tmp_path, db):
         win = self._win(

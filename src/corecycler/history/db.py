@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 from dataclasses import dataclass
@@ -43,6 +44,10 @@ RESUMABLE_STATUSES = ("running", "paused", "validating")
 RECOVERABLE_STATUSES = (*RESUMABLE_STATUSES, "quarantined", "aborted")
 
 
+class OldFileStaysError(OSError):
+    """The records are taken over; only the old file could not be renamed."""
+
+
 def adopt_legacy_root_db(db: HistoryDB, root_db: Path = LEGACY_ROOT_DB) -> dict[str, int] | None:
     """One-time adoption of a root-owned history database.
 
@@ -64,11 +69,14 @@ def adopt_legacy_root_db(db: HistoryDB, root_db: Path = LEGACY_ROOT_DB) -> dict[
         return None
     counts = db.merge_from(root_db)
     kept = unique_file(root_db.with_name(root_db.name + ".adopted"))  # an earlier one stays
-    root_db.replace(kept)
-    for sidecar in ("-wal", "-shm"):
-        leftover = root_db.with_name(root_db.name + sidecar)
-        if leftover.exists():
-            leftover.replace(unique_file(kept.with_name(kept.name + sidecar)))
+    try:
+        root_db.replace(kept)
+        for sidecar in ("-wal", "-shm"):
+            leftover = root_db.with_name(root_db.name + sidecar)
+            if leftover.exists():
+                leftover.replace(unique_file(kept.with_name(kept.name + sidecar)))
+    except OSError as e:
+        raise OldFileStaysError(str(e)) from e
     log.info("Adopted legacy root history database %s: %s", root_db, counts)
     return counts
 
@@ -244,9 +252,8 @@ class HistoryDB:
             # Cut off before this line, the step runs again at the next start: each can.
             self.__conn.execute("UPDATE schema_version SET version=?", (target_version,))
         # An older ZenWatt wrote the version first: cut off there, the tables after it are missing.
-        if not self.__conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tuner_stretch_refs'"
-        ).fetchone():
+        have = {r["name"] for r in self.__conn.execute("SELECT name FROM sqlite_master").fetchall()}
+        if set(re.findall(r"CREATE (?:TABLE|INDEX) IF NOT EXISTS (\w+)", self._DDL_FRESH)) - have:
             self.__conn.executescript(self._DDL_FRESH)
 
     # Full schema for fresh databases (current version): all of it or nothing
@@ -569,6 +576,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_context_unique_hash ON tuning_contexts(co_
 
     @staticmethod
     def _add_columns(conn: sqlite3.Connection, table: str, columns: list[tuple[str, str]]) -> None:
+        if not conn.execute(f"PRAGMA table_info({table})").fetchone():
+            return  # a first start was cut off before this table: _create_schema makes it whole
         for name, coldef in columns:
             if not HistoryDB._column_exists(conn, table, name):
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {coldef}")
@@ -1877,18 +1886,18 @@ CREATE TABLE IF NOT EXISTS adopted_histories (
     @staticmethod
     def _copy_for_merge(source: Path, copy: Path) -> str:
         """Copy the database ``source`` to the new file ``copy``, which belongs to the
-        user; returns a checksum of the content. ``source`` may be readable by root only."""
-        with as_user():
-            target = sqlite3.connect(copy)
-        with contextlib.closing(target):
-            target.execute("PRAGMA journal_mode=OFF")  # no second file, which root would make
+        user; returns a checksum of the content. ``source`` may be readable by root only:
+        it is read into memory, so nothing in the user's folder is touched with root's rights."""
+        with contextlib.closing(sqlite3.connect(":memory:")) as memory:
             with (
                 rights_for(source),
                 contextlib.closing(sqlite3.connect(f"{source.absolute().as_uri()}?mode=rw", uri=True)) as src,
             ):
-                src.backup(target)
-        with copy.open("rb") as f:
-            return hashlib.file_digest(f, "sha256").hexdigest()
+                src.backup(memory)
+            content = memory.serialize()
+        with as_user():
+            copy.write_bytes(content)
+        return hashlib.sha256(content).hexdigest()
 
     def merge_from(self, other_path: str | Path) -> dict[str, int]:
         """Adopt every record from another corecycler history database.
@@ -1906,7 +1915,10 @@ CREATE TABLE IF NOT EXISTS adopted_histories (
         try:
             copy = Path(folder.name) / "history.db"
             fingerprint = self._copy_for_merge(Path(other_path), copy)
-            HistoryDB(copy).close()  # migrate the copy to the current schema
+            try:
+                HistoryDB(copy).close()  # migrate the copy to the current schema
+            except RuntimeError as e:  # its text names the copy
+                raise RuntimeError(f"{other_path} is damaged") from e
             return self._merge_copy(copy, fingerprint)
         finally:
             with as_user():
@@ -1917,6 +1929,8 @@ CREATE TABLE IF NOT EXISTS adopted_histories (
         conn.execute("ATTACH DATABASE ? AS src", (str(copy),))
         maps: dict[str, dict[int, int]] = {"tuning_contexts": {}, "runs": {}, "tuner_sessions": {}}
         new_contexts = 0
+        # On the disk before the caller sets the source aside, also when the PC freezes right after.
+        conn.execute("PRAGMA main.synchronous=FULL")
         try:
             conn.execute("BEGIN IMMEDIATE")
             known = conn.execute("SELECT 1 FROM adopted_histories WHERE fingerprint=?", (fingerprint,)).fetchone()
@@ -1951,6 +1965,7 @@ CREATE TABLE IF NOT EXISTS adopted_histories (
                 conn.execute("ROLLBACK")
             raise
         finally:
+            conn.execute("PRAGMA main.synchronous=NORMAL")
             conn.execute("DETACH DATABASE src")
         return {"contexts": new_contexts, "runs": len(maps["runs"]), "tuner_sessions": len(maps["tuner_sessions"])}
 

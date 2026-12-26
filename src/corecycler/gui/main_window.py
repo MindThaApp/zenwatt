@@ -61,7 +61,7 @@ from corecycler.gui.widgets.leftover_cores import LeftoverCores
 from corecycler.gui.widgets.start_notes import StartNotes
 from corecycler.gui.zensmu_tab import ZenSmuTab
 from corecycler.history.context import detect_bios_change
-from corecycler.history.db import LEGACY_ROOT_DB, HistoryDB, adopt_legacy_root_db
+from corecycler.history.db import LEGACY_ROOT_DB, HistoryDB, OldFileStaysError, adopt_legacy_root_db
 from corecycler.history.logger import TestRunLogger
 from corecycler.history.timefmt import format_local
 from corecycler.monitor.frequency import read_core_frequencies
@@ -263,6 +263,12 @@ class MainWindow(QMainWindow):
                     adopted = adopt_legacy_root_db(self._history_db)
                     if adopted:
                         log.info("Adopted legacy root history: %s", adopted)
+                except OldFileStaysError as e:
+                    log.warning("Adopted legacy root history, but its file stays: %s", e)
+                    self._not_adopted = (
+                        f"The test history of earlier runs as administrator was taken over, but its old file "
+                        f"{LEGACY_ROOT_DB} could not be renamed: {e}. Nothing is taken over twice."
+                    )
                 except Exception as e:
                     log.exception("Legacy root history adoption failed — continuing")
                     self._not_adopted = (

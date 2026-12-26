@@ -32,7 +32,8 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   start values and clock stretch references. Cut off halfway, nothing comes in twice.
   If it does not work, a note says why. A history that an earlier version already took
   over is still complete in its `.adopted` file.
-- A first start that was cut off no longer leaves a history that cannot be used.
+- A first start that was cut off no longer leaves a history that cannot be used, and one
+  that recent versions left like that is completed.
 - Alerts and names set for a graphics card while its older settings could not be moved
   yet are kept.
 - The hardware access window says which helper version is installed and what does not

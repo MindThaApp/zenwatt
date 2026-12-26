@@ -1252,6 +1252,11 @@ class TestDialog:
         assert f"version {newer}, newer than version {h.HELPER_VERSION}" in dlg._intro.text()
         assert "Remove setup" in dlg._intro.text()
 
+    def test_a_newer_helper_is_explained_to_someone_outside_the_group_too(self, app):
+        st = _state(helper_installed=True, group_exists=True, installed_version=h.HELPER_VERSION + 1)
+        dlg = ad.AccessSetupDialog(st, background=False)
+        assert "newer than version" in dlg._intro.text() and dlg.remove_btn.isVisibleTo(dlg)
+
     def test_the_command_does_not_put_an_older_helper_back_either(self, monkeypatch, capsys):
         from corecycler import cli
 
