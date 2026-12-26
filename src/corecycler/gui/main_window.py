@@ -55,8 +55,8 @@ from corecycler.gui.smu_tab import SMUTab
 from corecycler.gui.style import button_qss, theme
 from corecycler.gui.tool_prompt import ensure_tool
 from corecycler.gui.tuner_tab import TunerTab
-from corecycler.gui.widgets.leftover_cores import LeftoverCores
 from corecycler.gui.widgets.core_grid import CoreGridWidget
+from corecycler.gui.widgets.leftover_cores import LeftoverCores
 from corecycler.gui.zensmu_tab import ZenSmuTab
 from corecycler.history.context import detect_bios_change
 from corecycler.history.db import HistoryDB, adopt_legacy_root_db
