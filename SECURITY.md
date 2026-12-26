@@ -44,6 +44,8 @@ Other parts write to hardware or to a service when you use them:
 
 Runtime writes are volatile (reset on reboot, unless you choose **Use at boot**) but can cause immediate instability, crashes, or hardware degradation during the active session.
 
+LACT and CoolerControl are different: they keep what you set and apply it again after a reboot, also without ZenWatt. LACT settings are kept once you click **Keep**; a fan keeps its speed or curve until you change it or set it to Automatic.
+
 ### Hardware Damage Risk
 
 - **Positive CO offsets increase CPU voltage.** On V-Cache processors (5800X3D, 7800X3D, 9800X3D, 9950X3D), positive offsets can degrade or permanently damage the 3D V-Cache die under thermal load.

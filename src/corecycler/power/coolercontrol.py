@@ -126,7 +126,8 @@ def token_path() -> Path:
 
 def load_token() -> str:
     try:
-        return token_path().read_text(encoding="utf-8").strip()
+        with paths.as_user():
+            return token_path().read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return ""
 

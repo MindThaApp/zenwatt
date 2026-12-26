@@ -206,7 +206,7 @@ class FanBox(QGroupBox):
                 "Choose Curve and Apply to replace it."
             )
         if mode == cc.FIXED:
-            text = "The fan keeps this speed however hot it gets, also after ZenWatt is closed."
+            text = "The fan keeps this speed however hot it gets, also after ZenWatt is closed or the PC restarts."
             low = cc.lowest(self.fan)
             return f"This speed is below {low}%, so the fan may stop. {text}" if self.speed.value() < low else text
         if mode == cc.CURVE:
@@ -254,6 +254,7 @@ class FansTab(ServicePage):
         self._client = client or cc.CoolerControl()
         self._reading = False
         self._applying = False
+        self._just_said = False  # the status line is about the action before this reading
         self._state = ""
         self._new_token = False  # the user is putting in another token while the fans are shown
         self._boxes: dict[tuple[str, str], FanBox] = {}
@@ -355,7 +356,7 @@ class FansTab(ServicePage):
             self._applying = False
             if error is not None:
                 self._say(f"Not connected: {error}", bad=True)
-                self.refresh()
+                self._read_after()
             else:
                 fans, unsaved = result
                 self.token.clear()
@@ -372,15 +373,20 @@ class FansTab(ServicePage):
             self._say("Not applied: " + " ".join(failed) if failed else KEPT, bad=bool(failed))
             if read_only:
                 self._ask_token(True)
-            self.refresh()
+            self._read_after()
         elif what == "rename":
             self._applying = False
             if error is not None:
                 self._say(f"Not renamed: {error}", bad=True)
                 if isinstance(error, cc.FansReadOnly):
                     self._ask_token(True)
-            self.refresh()
+            self._read_after()
         self._sync_buttons()
+
+    def _read_after(self) -> None:
+        """Read again after an action, whose result stays on screen."""
+        self._just_said = True
+        self.refresh()
 
     def refresh(self) -> None:
         if not self._reading and not self._applying:
@@ -389,7 +395,11 @@ class FansTab(ServicePage):
 
     # -- showing --------------------------------------------------------
     def _show_problem(self, error) -> None:
-        self._state = getattr(error, "state", cc.FAILED)
+        state = getattr(error, "state", cc.FAILED)
+        if state != self._state and not self._just_said:  # that was about something else
+            self._say("")
+        self._just_said = False
+        self._state = state
         self.message.setText(str(error))
         self.message.show()
         self.content.hide()
@@ -406,7 +416,7 @@ class FansTab(ServicePage):
             return
         if self._state:  # what was said about the earlier trouble is over
             self._say("")
-        self._state = ""
+        self._state, self._just_said = "", False
         self._poll_every(POLL_MS)
         for part in (self.message, self.command_row):
             part.hide()

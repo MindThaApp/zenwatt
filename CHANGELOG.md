@@ -9,6 +9,22 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Added (2026-12-26 Fans tab)
+
+- Fans tab: speeds of the CPU and case fans, with a fixed speed or a
+  temperature curve for each, through the CoolerControl service. Curves reach
+  full speed at 90 °C. All fans automatic gives them back to the BIOS.
+- `install.sh fans` installs CoolerControl, and is part of the full install.
+- The page shows a speed or curve as its own only when it is exactly that. Any
+  other plan, such as one made in CoolerControl, is shown with its name and stays
+  as it is until you choose something else.
+- A curve follows the processor's own sensor first, and one whose sensor is
+  missing says so instead of moving to another.
+- When a plan is not accepted, the page says why and which fans were not tried.
+  Change token replaces a wrong access token.
+- If installing CoolerControl fails, `install.sh` takes back the package source it
+  added and finishes the rest.
+
 ### Fixed (2026-12-26 after a crash and after sleep)
 
 - When ZenWatt closed unexpectedly during CPU tuning, it now says at the next
@@ -158,22 +174,6 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - LACT tab: live GPU values, power limit, voltage and clock offsets and fan
   control through the LACT service. Settings it does not show stay as they are,
   and LACT reverts a change that is not confirmed. Without LACT the tab says so.
-
-### Added (2026-12-26 Fans tab)
-
-- Fans tab: speeds of the CPU and case fans, with a fixed speed or a
-  temperature curve for each, through the CoolerControl service. Curves reach
-  full speed at 90 °C. All fans automatic gives them back to the BIOS.
-- `install.sh fans` installs CoolerControl, and is part of the full install.
-- The page shows a speed or curve as its own only when it is exactly that. Any
-  other plan, such as one made in CoolerControl, is shown with its name and stays
-  as it is until you choose something else.
-- A curve follows the processor's own sensor first, and one whose sensor is
-  missing says so instead of moving to another.
-- When a plan is not accepted, the page says why and which fans were not tried.
-  Change token replaces a wrong access token.
-- If installing CoolerControl fails, `install.sh` takes back the package source it
-  added and finishes the rest.
 
 ### Added (2026-12-26 zoom)
 

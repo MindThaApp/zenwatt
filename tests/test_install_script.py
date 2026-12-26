@@ -35,7 +35,8 @@ class Pc:
             text = text.replace(real, str(self.system) + real)
         text = text.replace("/proc/cpuinfo", str(tmp / "cpuinfo"))
         (tmp / "cpuinfo").write_text("AuthenticAMD\n")
-        for d in ("etc/modules-load.d", "etc/systemd/system", "etc/sudoers.d", "usr/share/keyrings", "etc/apt/sources.list.d"):
+        etc = ("etc/modules-load.d", "etc/systemd/system", "etc/sudoers.d", "etc/apt/sources.list.d")
+        for d in (*etc, "usr/share/keyrings"):
             (self.system / d).mkdir(parents=True)
         (self.app / "install.sh").write_text(text)
         note = f'echo "$(basename "$0") $*" >> {self.log}\n'

@@ -44,8 +44,8 @@ from corecycler.engine.topology import CPUTopology, detect_topology
 from corecycler.gui import core_limits_prompt
 from corecycler.gui.clock_raise_dialog import ClockGuard
 from corecycler.gui.config_tab import ConfigTab
-from corecycler.gui.history_tab import HistoryTab
 from corecycler.gui.fans_tab import FansTab
+from corecycler.gui.history_tab import HistoryTab
 from corecycler.gui.hw_monitor_tab import HardwareMonitorTab
 from corecycler.gui.igpu_tab import IgpuTab
 from corecycler.gui.lact_tab import LactTab

@@ -413,6 +413,17 @@ def test_a_missing_and_a_stopped_service_offer_their_command(tab, client, monkey
     wait(lambda: tab.message.text() == cc.TEXT[cc.NOT_RUNNING])
     tab.copy_btn.click()
     assert QApplication.clipboard().text() == cc.START_COMMAND and "Copied" in tab.status.text()
+    client._installed = lambda: False
+    tab.refresh()  # other trouble: the line about the copied command goes
+    wait(lambda: tab.message.text() == cc.TEXT[cc.NOT_INSTALLED])
+    assert tab.status.text() == ""
+
+
+def test_a_new_token_that_cannot_be_tried_leaves_the_old_one(client):
+    before, client.port = client.token, 1
+    with pytest.raises(cc.FansUnavailable) as e:
+        client.connect("cc_other")
+    assert e.value.state != cc.NO_TOKEN and client.token == before
 
 
 def test_a_new_fan_appears_and_an_empty_apply_does_nothing(tab, service, monkeypatch):
@@ -802,5 +813,6 @@ def test_buttons_wait_for_a_rename_and_skip_fans_only_shown(tab, service, monkey
     pick(fan1, cc.FIXED)
     fan1.rename_btn.click()
     assert not tab.apply_btn.isEnabled() and not fan1.isEnabled()
+    tab._rename(fan1.fan)  # waits for the first one
     wait(lambda: not tab._applying)
     assert tab.apply_btn.isEnabled()
