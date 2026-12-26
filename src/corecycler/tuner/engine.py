@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import sqlite3
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -30,6 +31,7 @@ from corecycler.engine.detector import (
     harvest_kernel_mce,
     last_boot_ended_cleanly,
 )
+from corecycler.engine.execution import STOP_WAIT_MS, SleepWatch, classify_error
 from corecycler.engine.execution import busy_fraction as _busy_fraction
 from corecycler.engine.execution import cpu_times as _read_cpu_times
 from corecycler.engine.freq_cap import FreqCapper
@@ -39,6 +41,7 @@ from corecycler.engine.scheduler import CoreScheduler, SchedulerConfig
 from corecycler.engine.sequence import MIX_WORKLOAD_IDS, Workload, build_plan, mix_entries
 from corecycler.monitor.msr import MSRReader
 from corecycler.power import cpu_online
+from corecycler.service import parse_limits, reapply_limits
 from corecycler.smu.driver import core_map_blocked
 
 from . import persistence as tp
@@ -307,7 +310,7 @@ class _RapidTransitionWorker(_TunerWorker):
                 self._core_id,
                 passed,
                 error or "",
-                "",
+                classify_error(error) if error else "",
                 elapsed,
                 0.0,
                 _serialize_mce(self.scheduler.observed_mce),
@@ -398,6 +401,7 @@ class _SoakWorker(QThread):
     def run(self) -> None:
         try:
             self.detector.reset()
+            sleep_watch = SleepWatch()
             start = time.monotonic()
             events: list[MCEEvent] = []
             while time.monotonic() - start < self._duration and not self._stop.is_set():
@@ -405,7 +409,11 @@ class _SoakWorker(QThread):
                 if events:
                     break
                 self._stop.wait(5.0)
+            events.extend(self.detector.check_mce(final=True))
             elapsed = time.monotonic() - start
+            fault = sleep_watch.fault()
+            if fault is None and elapsed < self._duration:
+                fault = "Soak stopped before it was over: verdict unavailable"
             if events:
                 self.finished.emit(
                     self._core_id,
@@ -417,6 +425,8 @@ class _SoakWorker(QThread):
                     _serialize_mce(events),
                     "",
                 )
+            elif fault:
+                self.finished.emit(self._core_id, False, fault, "startup", elapsed, 0.0, "", "")
             else:
                 self.finished.emit(self._core_id, True, "", "", elapsed, 0.0, "", "")
         except Exception as e:
@@ -483,6 +493,8 @@ class TunerEngine(QObject):
         self._worker: _TunerWorker | None = None
         self._last_tested_core: int | None = None
         self._ccd_last_tested: dict[int, int | None] = {}  # CCD index → last core_id tested in that CCD
+        self._sleep = SleepWatch()
+        self._limits_owed = False  # a sleep took the session's limits and they are not back yet
         self._co_applied: dict[int, int | None] = {}  # core_id → last CO value written to SMU (None = unknown)
         # core_id → most-aggressive CO value proven survivable this session (the
         # machine lived a test with it resident). Seeds at 0 (stock is always
@@ -885,6 +897,11 @@ class TunerEngine(QObject):
         # retry streak starts over. A stale count would abort on the first hit.
         for _cs in self._core_states.values():
             _cs.thermal_aborts = 0
+        # The slot that comes next puts everything back; pausing here would hide
+        # a crash from the attribution below.
+        slept = self._sleep.slept() or (
+            bool(self._co_applied) and all(v is None for v in self._co_applied.values())
+        )
 
         # Rebuild the proven-safe envelope from the CO journal: a value the machine
         # survived in a prior boot of this session is still safe (silicon stability
@@ -917,9 +934,9 @@ class TunerEngine(QObject):
                 expected = expected_values.get(cs.core_id, cs.baseline_offset)
                 if actual is None or actual == expected:
                     continue
-                # After a reboot, actual == 0 is the EXPECTED state (SMU SRAM
-                # is zeroed), not drift.
-                if rebooted and actual == 0:
+                # After a reboot or a sleep, actual == 0 is the EXPECTED state
+                # (SMU SRAM is zeroed), not drift.
+                if (rebooted or slept) and actual == 0:
                     continue
                 drift[cs.core_id] = {"expected": expected, "actual": actual}
             if drift:
@@ -1003,7 +1020,7 @@ class TunerEngine(QObject):
                         failed_cores.append(cs.core_id)
                         self.log_message.emit(
                             f"Baseline restore failed for core {cs.core_id} at offset "
-                            f"{cs.baseline_offset} — read-back mismatch or SMU rejection"
+                            f"{cs.baseline_offset} — {self._co_error()}"
                         )
                 except Exception as e:
                     failed_cores.append(cs.core_id)
@@ -1122,7 +1139,7 @@ class TunerEngine(QObject):
                 # Stop the scheduler first — kills stress process and lets worker exit cleanly
                 with contextlib.suppress(Exception):
                     self._worker.scheduler.force_stop()
-                if not self._worker.wait(5000):
+                if not self._worker.wait(STOP_WAIT_MS):
                     # Worker didn't exit after scheduler stop — force terminate
                     self._worker.terminate()
                     self._worker.wait(3000)
@@ -1138,8 +1155,16 @@ class TunerEngine(QObject):
             cs = self._core_states.get(tested_core)
             if cs is not None:
                 cs.in_test = False
+        self._revert_all_to_baseline()  # first: saving below can fail on a full disk
+        try:
+            self._save_aborted()
+        except sqlite3.Error as e:
+            self.log_message.emit(f"The stopped session could not be saved: {e}")
+        self._set_status("idle")
+        self.log_message.emit("Tuner aborted")
+
+    def _save_aborted(self) -> None:
         self._clear_cores_under_stress()
-        self._revert_all_to_baseline()
         self._validation_stage = 0
         self._in_requeue = False
         self._soaking = False
@@ -1148,12 +1173,10 @@ class TunerEngine(QObject):
             self._hunt_queue = []
             if self._session_id:
                 tp.set_hunting_core(self._db, self._session_id, None)
-        self._set_status("idle")
         if self._session_id:
             session = tp.get_session(self._db, self._session_id)
             if session is None or session.status != "quarantined":
                 tp.update_session_status(self._db, self._session_id, "aborted")
-        self.log_message.emit("Tuner aborted")
 
     def validate_profile(self, session_id: int) -> None:
         """Re-test all confirmed values from a completed session."""
@@ -2275,6 +2298,8 @@ class TunerEngine(QObject):
         if not self._hunt_queue:
             self._end_hunt_fruitless()
             return
+        if not self._notice_sleep():
+            return
         core_id = self._hunt_queue.pop(0)
         cs = self._core_states[core_id]
         target = cs.best_offset if cs.best_offset is not None else cs.baseline_offset
@@ -2364,7 +2389,9 @@ class TunerEngine(QObject):
         if cs is None:
             QTimer.singleShot(0, self._run_next_hunt_slot)
             return
-        resident = self._co_applied.get(core_id, cs.current_offset)
+        resident = self._co_applied.get(core_id)
+        if resident is None:
+            resident = cs.current_offset
         self.log_message.emit(
             f"Crash hunt: core {core_id} FAILED in isolation at {resident} ({error_type or 'fail'}) — culprit found."
         )
@@ -2393,14 +2420,17 @@ class TunerEngine(QObject):
         for core_id, cs in self._core_states.items():
             cs.in_test = False
             try:
-                if self._apply_co(core_id, 0):
+                if self._apply_co(core_id, 0, revert=True):
                     self._co_applied[core_id] = 0
             except Exception as e:
                 log.warning("Quarantine: failed to force core %d to CO=0: %s", core_id, e)
-            if self._session_id is not None:
-                tp.save_core_state(self._db, self._session_id, cs)
-        if self._session_id is not None:
-            tp.update_session_status(self._db, self._session_id, "quarantined")
+        if self._session_id is not None:  # after the hardware: a full disk must not stop that
+            try:
+                for cs in self._core_states.values():
+                    tp.save_core_state(self._db, self._session_id, cs)
+                tp.update_session_status(self._db, self._session_id, "quarantined")
+            except sqlite3.Error as e:
+                self.log_message.emit(f"The quarantine could not be saved: {e}")
         self._set_status("quarantined")
         self._emit_progress()
         self.log_message.emit(
@@ -2975,6 +3005,30 @@ class TunerEngine(QObject):
         mce_json: str = "",
         results_json: str = "",
     ) -> None:
+        """Take one test result; stop safely when it cannot be saved."""
+        try:
+            self._take_result(
+                core_id, passed, error_msg, error_type, duration, peak_stretch_pct, mce_json, results_json
+            )
+        except sqlite3.Error as e:
+            log.exception("test result of core %d not saved", core_id)
+            self.log_message.emit(
+                f"Core {core_id}: the result could not be saved ({e}). Stopping and putting every core back "
+                f"to its baseline. If the disk is full, free some space, then Resume."
+            )
+            self.abort()
+
+    def _take_result(
+        self,
+        core_id: int,
+        passed: bool,
+        error_msg: str,
+        error_type: str,
+        duration: float,
+        peak_stretch_pct: float,
+        mce_json: str,
+        results_json: str,
+    ) -> None:
         """Process test result — log, advance state machine, continue."""
         # Check abort FIRST — if abort() already ran, don't touch any state.
         # The signal may fire after abort() disconnected it (Qt queued delivery).
@@ -3005,6 +3059,9 @@ class TunerEngine(QObject):
             return
 
         cs.in_test = False
+        if passed and self._sleep.slept():
+            passed, error_msg, error_type = False, "The PC slept during the test: verdict unavailable", "startup"
+        self._notice_sleep()
         if ref_run:
             # The reference delivered a result (whatever it is): it was not
             # interrupted. Persist that before any branch below.
@@ -3030,12 +3087,12 @@ class TunerEngine(QObject):
         # crash-resume streak is reset. Persist the cleared in_test flag and
         # revert the never-tested offset, then pause with the reason.
         if not passed and error_type == "startup":
-            if self._session_id:
-                tp.save_core_state(self._db, self._session_id, cs)
             if self._status == "validating":
                 self._revert_all_to_baseline()
             else:
                 self._revert_core_to_baseline(core_id)
+            if self._session_id:
+                tp.save_core_state(self._db, self._session_id, cs)
             self.log_message.emit(
                 f"Core {core_id}: test could not run — {error_msg}. "
                 f"Pausing (environment issue, not a stability verdict)."
@@ -3859,6 +3916,7 @@ class TunerEngine(QObject):
             # A full clean pass just proved the profile; older unexplained
             # incidents are stale evidence and must not haunt the next resume.
             tp.set_unattributed_crashes(self._db, self._session_id, 0)
+            tp.checkpoint(self._db)  # a freeze right after this must not lose it
             # Only a fully proven setup becomes the reference for later
             # re-tests: validation passed, or a re-test that planned none.
             if validated or (self._retest is not None and not self._retest.get("stages")):
@@ -4682,7 +4740,36 @@ class TunerEngine(QObject):
         total = len(self._core_states)
         self.progress_updated.emit(done, total)
 
-    def _apply_co(self, core_id: int, value: int) -> bool:
+    def _co_error(self) -> str:
+        """Why the last CO write failed, for the log."""
+        error = getattr(self._smu, "last_error", "")
+        return error if isinstance(error, str) and error else "the SMU did not apply the value"
+
+    def _notice_sleep(self) -> bool:
+        """After a sleep every core is at stock whatever this engine wrote:
+        forget what was written, so the next slot writes it again, and put the
+        session's own limits back. False: they could not be, and it paused."""
+        if self._sleep.slept():
+            self._sleep.reset()
+            self._co_applied = {core_id: None for core_id in self._core_states}
+            self._limits_owed = True
+            self.log_message.emit("The PC slept: offsets and limits are back at their defaults and are set again.")
+        if not self._limits_owed:
+            return True
+        session = tp.get_session(self._db, self._session_id) if self._session_id else None
+        limits = parse_limits(session.limits_json) if session is not None else {}
+        if not limits:
+            self._limits_owed = False
+            return True
+        ok, lines = reapply_limits(limits)
+        self._limits_owed = not ok  # tried again before the next slot
+        for line in lines:
+            self.log_message.emit(line)
+        if not ok:
+            self.pause()
+        return ok
+
+    def _apply_co(self, core_id: int, value: int, *, revert: bool = False) -> bool:
         """Apply a CO offset through the write-ahead journal.
 
         Records the intended (core, value) durably BEFORE the hardware write so a
@@ -4692,12 +4779,19 @@ class TunerEngine(QObject):
         a test completes with it resident. Returns the SMU write result; raised
         SMU exceptions propagate to the caller's existing handling (the intent is
         already journaled, so the value is treated as suspect on the next resume).
+        ``revert`` puts a safe value back: that must happen even when the journal
+        cannot be written (full disk).
         """
         if self._smu is None:
             return False
         survived = not self._is_more_aggressive(value, self._co_survived.get(core_id, 0))
         if self._session_id is not None:
-            tp.journal_co_intent(self._db, self._session_id, core_id, value, survived)
+            try:
+                tp.journal_co_intent(self._db, self._session_id, core_id, value, survived)
+            except sqlite3.Error:
+                if not revert:
+                    raise
+                log.exception("CO journal not written for core %d; putting %d back anyway", core_id, value)
         log.debug("CO write: core=%d value=%d survived=%s", core_id, value, survived)
         return self._smu.set_co_offset(core_id, value)
 
@@ -4711,6 +4805,8 @@ class TunerEngine(QObject):
         On failure, reverts all cores to baseline to leave SMU in a known
         state, then pauses the tuner.
         """
+        if not self._notice_sleep():
+            return False
         for core_id, cs in self._core_states.items():
             if core_id == test_core_id:
                 continue
@@ -4763,6 +4859,8 @@ class TunerEngine(QObject):
         the test was never run, so recording a "failure" at this offset would
         corrupt the binary search.
         """
+        if not self._notice_sleep():
+            return False
         # Revert non-tested cores to baseline (skip if already there)
         for core_id, cs in self._core_states.items():
             if core_id == test_core_id:
@@ -4781,7 +4879,7 @@ class TunerEngine(QObject):
             if not success:
                 self.log_message.emit(
                     f"CO isolation failed: core {core_id} baseline revert to "
-                    f"{cs.baseline_offset} — read-back mismatch. "
+                    f"{cs.baseline_offset} — {self._co_error()}. "
                     f"Pausing tuner (SMU issue, not a core stability failure)."
                 )
                 self.pause()
@@ -4797,8 +4895,7 @@ class TunerEngine(QObject):
             return False
         if not success:
             self.log_message.emit(
-                f"CO write failed or read-back mismatch for core {test_core_id} "
-                f"at offset {test_offset} — SMU did not apply the value. "
+                f"CO write failed for core {test_core_id} at offset {test_offset} — {self._co_error()}. "
                 f"Pausing tuner."
             )
             self.pause()
@@ -4822,7 +4919,7 @@ class TunerEngine(QObject):
         if self._co_applied.get(core_id) == cs.baseline_offset:
             return True  # already at baseline
         try:
-            success = self._apply_co(core_id, cs.baseline_offset)
+            success = self._apply_co(core_id, cs.baseline_offset, revert=True)
         except Exception as e:
             self.log_message.emit(f"Post-test baseline revert error for core {core_id}: {e}")
             return False
@@ -4830,7 +4927,7 @@ class TunerEngine(QObject):
             self._co_applied[core_id] = cs.baseline_offset
             return True
         self.log_message.emit(
-            f"Post-test baseline revert failed for core {core_id} (offset {cs.baseline_offset}) — read-back mismatch"
+            f"Post-test baseline revert failed for core {core_id} (offset {cs.baseline_offset}) — {self._co_error()}"
         )
         return False
 
@@ -4842,7 +4939,7 @@ class TunerEngine(QObject):
             if self._co_applied.get(core_id) == cs.baseline_offset:
                 continue
             try:
-                success = self._apply_co(core_id, cs.baseline_offset)
+                success = self._apply_co(core_id, cs.baseline_offset, revert=True)
                 if success:
                     self._co_applied[core_id] = cs.baseline_offset
                 else:

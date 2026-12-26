@@ -16,7 +16,7 @@ import time
 import zlib
 from pathlib import Path
 
-from corecycler.config.paths import fix_sudo_ownership, monitor_data_dir
+from corecycler.config.paths import as_user, hand_back_tree, monitor_data_dir
 
 from corecycler.vendor.corex.core.model import Kind, Snapshot, UNITS
 
@@ -32,12 +32,12 @@ class Recorder:
     def __init__(self, path: Path | None = None, keep_days: int = 30):
         self.path = path or data_dir() / "history.db"
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fix_sudo_ownership(self.path.parent)
+        hand_back_tree(self.path)
         self.keep_days = keep_days
-        self.db = sqlite3.connect(self.path)
-        fix_sudo_ownership(self.path)
-        self.db.execute("CREATE TABLE IF NOT EXISTS sensors (num INTEGER PRIMARY KEY, id TEXT UNIQUE, "
-                        "label TEXT, kind TEXT, device TEXT)")
+        with as_user():
+            self.db = sqlite3.connect(self.path)
+            self.db.execute("CREATE TABLE IF NOT EXISTS sensors (num INTEGER PRIMARY KEY, id TEXT UNIQUE, "
+                            "label TEXT, kind TEXT, device TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS minutes (ts INTEGER PRIMARY KEY, data BLOB)")
         self.db.commit()
         # reading id -> [num, label, kind, device]
@@ -143,7 +143,9 @@ class Recorder:
             name = f"{device} · {label}" + (f" ({unit})" if unit else "")
             header += [name + " average", name + " highest"] if single else [name]
         rows = 0
-        with open(path, "w", newline="", encoding="utf-8") as f:
+        with as_user():
+            f = open(path, "w", newline="", encoding="utf-8")
+        with f:
             w = csv.writer(f)
             w.writerow(header)
             for t, blob in self.db.execute("SELECT ts, data FROM minutes WHERE ts >= ? ORDER BY ts", (int(since),)):

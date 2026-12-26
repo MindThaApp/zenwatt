@@ -65,6 +65,24 @@ def installed_helper(root: Path = Path("/"), owner: int = 0) -> Path | None:
     return lib / "zenwatt-hw"
 
 
+def setup_files_present(root: Path = Path("/")) -> bool:
+    """False when a rule or unit of the setup is missing (it stopped halfway).
+    One in a folder this user cannot look into counts as present."""
+    for rel in helper.SETUP_FILES:
+        try:
+            (root / rel).lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            continue
+    return True
+
+
+def source_protected() -> bool:
+    """Only root can change the helper this app would install (a packaged install)."""
+    return helper.path_trusted(HELPER_SOURCE)
+
+
 def installed_sha256(root: Path = Path("/")) -> str | None:
     """Checksum of the installed helper with its role line undone, to compare
     with this app's copy."""
@@ -84,7 +102,7 @@ class AccessState:
     """What the app may do right now, and what the setup would change."""
 
     is_root: bool
-    helper_installed: bool  # root-owned helper programs present
+    helper_installed: bool  # root-owned helper programs and the setup's rules present
     helper_current: bool  # and byte-identical to this app's copy
     group_exists: bool
     user_listed: bool  # user is a member in the group database
@@ -159,7 +177,7 @@ def detect(
     euid = os.geteuid() if euid is None else euid
     groups = os.getgroups() + [os.getegid()] if groups is None else groups
     user = current_user() if user is None else user
-    inst = installed_helper(root, owner)
+    inst = installed_helper(root, owner) if setup_files_present(root) else None
     current = inst is not None and installed_sha256(root) == (expected_sha or helper_sha256())
     try:
         g = grp.getgrnam(GROUP)
@@ -182,6 +200,14 @@ def detect(
         cpufreq_writable=_writable(cpufreq),
         msr_readable=msr_ok,
     )
+
+
+def in_group() -> bool:
+    """This process may run the hardware helper without a password prompt."""
+    try:
+        return grp.getgrnam(GROUP).gr_gid in (*os.getgroups(), os.getegid())
+    except KeyError:
+        return False
 
 
 def use_helper(root: Path = Path("/")) -> Path | None:

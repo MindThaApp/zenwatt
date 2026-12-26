@@ -7,7 +7,10 @@ from __future__ import annotations
 import json
 import os
 import signal
+import sys
+import tempfile
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -344,7 +347,7 @@ class TestSudoers:
         return tmp_path / "root"
 
     def test_installs_only_the_panic_command(self, tmp_path):
-        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok)
+        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok, changeable=lambda _p: None)
         ok, _ = inst.install("alice", "/home/alice/app/.venv/bin/python")
         text = inst.path.read_text()
         assert ok and MARKER in text
@@ -355,21 +358,23 @@ class TestSudoers:
 
     def test_visudo_rejection_installs_nothing(self, tmp_path):
         inst = ps.PanicSudoers(
-            self.root(tmp_path), run=lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="syntax error")
+            self.root(tmp_path),
+            run=lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="syntax error"),
+            changeable=lambda _p: None,
         )
         ok, msg = inst.install("alice", "/usr/bin/python3")
         assert not ok and "syntax error" in msg
         assert not list(inst.path.parent.iterdir())
 
     def test_refuses_to_overwrite_or_remove_an_unmarked_file(self, tmp_path):
-        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok)
+        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok, changeable=lambda _p: None)
         inst.path.write_text("alice ALL=(ALL) ALL\n")
         assert not inst.install("alice", "/usr/bin/python3")[0]
         assert inst.path.read_text() == "alice ALL=(ALL) ALL\n"
         assert not inst.remove()[0] and inst.path.exists()
 
     def test_updates_and_removes_its_own_file(self, tmp_path):
-        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok)
+        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok, changeable=lambda _p: None)
         assert inst.install("alice", "/usr/bin/python3")[0]
         assert inst.install("alice", "/opt/py/bin/python")[0]
         assert "/opt/py/bin/python -I" in inst.path.read_text()
@@ -377,11 +382,89 @@ class TestSudoers:
 
     @pytest.mark.parametrize(("user", "python"), [("root", "/usr/bin/python3"), ("a b", "/x"), ("al", "/p ath")])
     def test_bad_input_refused(self, tmp_path, user, python):
-        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok)
+        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok, changeable=lambda _p: None)
         assert not inst.install(user, python)[0] and not inst.path.exists()
 
     def test_missing_sudoers_dir_refused(self, tmp_path):
         assert not ps.PanicSudoers(tmp_path / "empty", run=self._ok).install("alice", "/usr/bin/python3")[0]
+
+    def test_refused_when_the_user_can_change_what_root_would_run(self, tmp_path):
+        inst = ps.PanicSudoers(self.root(tmp_path), run=self._ok)
+        python = tmp_path / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        ok, msg = inst.install("alice", str(python))
+        assert not ok and "without administrator rights" in msg and "corecycler panic" in msg
+        assert not inst.path.exists()
+
+    def test_every_step_to_a_file_is_checked(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            self._check_every_step(Path(tmp))
+
+    def _check_every_step(self, tmp_path):
+        mine = (0, os.getuid())
+        tmp_path.chmod(0o755)
+        real, folder = tmp_path / "real", tmp_path / "bin"
+        real.write_text("")
+        real.chmod(0o755)
+        folder.mkdir(mode=0o755)
+        (folder / "python").symlink_to("../real")
+        (folder / "loop").symlink_to("loop")
+        check = ps._changeable_part
+        assert check(folder / "python", mine) is None and check(folder / "missing" / "x", mine) is None
+        assert check(folder / "python", (0,)) is not None  # not root's
+        real.chmod(0o775)
+        assert check(folder / "python", mine) == str(real)
+        folder.chmod(0o777)
+        assert check(folder / "python", mine) == str(folder)
+        folder.chmod(0o1777)  # sticky: nobody else can replace what is there, but can add
+        real.chmod(0o755)
+        assert check(folder / "python", mine) is None and check(folder, mine) == str(folder)
+        assert check(folder / "loop", mine) is not None
+        assert check(folder / "missing" / "x", mine) == str(folder)  # anyone could add it
+        folder.chmod(0o000)
+        assert check(folder / "python", mine) is not None
+        folder.chmod(0o755)
+
+    def test_interpreter_imports_and_app_are_all_checked(self, tmp_path, monkeypatch):
+        import corecycler
+
+        app = tmp_path / "corecycler"
+        (app / "gui").mkdir(parents=True)
+        for f in (app / "__init__.py", app / "gui" / "x.py"):
+            f.write_text("")
+        monkeypatch.setattr(corecycler, "__file__", str(app / "__init__.py"))
+        monkeypatch.setattr(sys, "path", ["/usr/lib"])
+        asked = []
+        monkeypatch.setattr(ps, "_changeable_part", lambda p, _o: asked.append(str(p)))
+        assert ps.changeable_path("/usr/bin/env") is None
+        assert {"/usr/bin/env", "/usr/bin/pyvenv.cfg", "/usr/pyvenv.cfg", "/usr/lib", str(app)} <= set(asked)
+        assert str(app / "gui" / "x.py") in asked
+        (app / "linked").symlink_to(tmp_path)
+        assert ps.changeable_path("/usr/bin/env") is None and str(app / "linked") in asked
+        monkeypatch.setattr(ps, "_changeable_part", lambda p, _o: str(p) if str(p).endswith("x.py") else None)
+        assert ps.changeable_path("/usr/bin/env") == str(app / "gui" / "x.py")
+        monkeypatch.setattr(ps, "_changeable_part", lambda p, _o: str(p))
+        assert ps.changeable_path("/usr/bin/env") == "/usr/bin/env"
+        assert ps.changeable_path("/no/such/python") == "/no/such/python"
+
+    def test_a_rule_that_is_no_longer_safe_is_reported(self, monkeypatch, capsys):
+        from types import SimpleNamespace
+
+        from corecycler import cli, panic
+
+        rule = SimpleNamespace(installed=lambda: True)
+        monkeypatch.setattr(ps, "changeable_path", lambda _p: "/home/alice/app")
+        assert "sudo rm /etc/sudoers.d/corecycler-panic" in ps.unsafe_rule(rule)
+        report = SimpleNamespace(lines=lambda: [], ok=True)
+        monkeypatch.setattr(panic, "panic", lambda **_kw: report)
+        assert cli.cmd_panic([], hardware=(None, None), installer=rule) == 0
+        assert "/home/alice/app" in capsys.readouterr().err
+        rule.installed = lambda: False
+        assert ps.unsafe_rule(rule) is None
+        rule.installed = lambda: True
+        monkeypatch.setattr(ps, "changeable_path", lambda _p: None)
+        assert ps.unsafe_rule(rule) is None
 
     def test_help_names_the_sudo_command(self):
         assert "sudo -n /usr/bin/python3 -I -m corecycler.main panic" in ps.shortcut_help("/usr/bin/python3")
@@ -407,7 +490,6 @@ class TestCli:
                 return True, f"Installed for {user}"
 
         monkeypatch.setattr(ps, "invoking_user", lambda: "alice")
-        monkeypatch.setattr(ps, "writable_by_user", lambda *_: [])
         assert cli.cmd_panic(["--install-sudoers"], installer=Inst()) == 0
         out = capsys.readouterr().out
         assert "Installed for alice" in out and "sudo -n" in out

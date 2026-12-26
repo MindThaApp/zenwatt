@@ -26,9 +26,9 @@ class TestClassifyExitCode:
 
 
 class TestMprimePollErrorsUnreadable:
-    def test_unreadable_results_returns_none(self, tmp_path):
+    def test_unreadable_results_are_no_pass(self, tmp_path):
         (tmp_path / "results.txt").mkdir()  # exists() True, read_text() raises OSError
-        assert MprimeBackend().poll_errors(tmp_path) is None
+        assert "verdict unavailable" in MprimeBackend().poll_errors(tmp_path)
 
 
 class TestStressapptestPrepareCleanup:

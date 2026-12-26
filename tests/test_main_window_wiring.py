@@ -420,19 +420,20 @@ class TestStopTest:
         }
         window._stop_test()
         assert logger.update_core_telemetry_peaks.called
-        assert logger.on_test_stopped.called
         assert worker.scheduler.stop.called
+        assert window._logger is logger  # the core under test may still fail while it stops
+        logger.save_error = ""
+        window._on_worker_finished()
+        assert logger.on_test_stopped.called
         assert window._logger is None
         assert window._core_telemetry == {}
 
-    def test_a_logger_that_fails_to_record_the_stop_is_surfaced(self, window, caplog):
+    def test_a_history_that_could_not_be_saved_is_said(self, window):
         window._worker = _mock_worker()
-        logger = MagicMock()
-        logger.on_test_stopped.side_effect = OSError("db gone")
-        window._logger = logger
-        with caplog.at_level("ERROR", logger="corecycler.gui.main_window"):
-            window._stop_test()
-        assert "Failed to record test stop" in caplog.text
+        window._logger = MagicMock(save_error="database or disk is full")
+        window._stop_test()
+        window._on_worker_finished()
+        assert window._status_msg.text() == "Test stopped. Not saved in the history: database or disk is full"
 
 
 class TestCoreFinished:
@@ -480,9 +481,19 @@ class TestStatusSlots:
         window._on_test_completed(json.dumps({"abc": [{"passed": False}], "2": [{"passed": False}]}))
         assert window._config_tab.set_failed_cores.call_args.args == ([2],)
 
+    def test_a_test_that_never_started_fails_no_core(self, window):
+        fault = {"passed": False, "error_type": "startup", "error_message": "mprime is gone"}
+        window._config_tab.set_failed_cores = MagicMock()
+        window._on_test_completed(json.dumps({"0": [fault], "1": [{"passed": True}]}))
+        assert window._config_tab.set_failed_cores.call_args.args == ([],)
+        window._worker = _mock_worker()
+        window._stop_btn.setEnabled(True)
+        window._on_worker_finished()
+        assert "could be tested: mprime is gone" in window._status_msg.text()
+
     def test_worker_completion_restores_the_ui(self, window):
         window._worker = _mock_worker()
-        window._logger = MagicMock()
+        window._logger = MagicMock(save_error="")
         window._stop_btn.setEnabled(True)
         window._on_worker_finished()
         assert window._status_msg.text() == "Test complete"
@@ -684,6 +695,25 @@ class TestCloseEvent:
         event = MagicMock()
         window.closeEvent(event)
         assert window._tuner_tab.force_stop.called
+        assert event.accept.called
+
+    def test_a_paused_tuner_whose_last_test_still_runs_is_stopped_too(self, window, no_modal):
+        window._tuner_tab.force_stop = MagicMock()
+        window._tuner_tab._engine = MagicMock(status="paused", test_in_flight=True)
+        no_modal.question.return_value = no_modal.StandardButton.Yes
+        window.closeEvent(MagicMock())
+        assert window._tuner_tab.force_stop.called
+
+    def test_a_test_that_ends_while_the_question_is_open(self, window, no_modal):
+        window._worker = _mock_worker()
+
+        def answer(*_a, **_k):
+            window._worker = None  # finished and cleaned up behind the dialog
+            return no_modal.StandardButton.Yes
+
+        no_modal.question.side_effect = answer
+        event = MagicMock()
+        window.closeEvent(event)
         assert event.accept.called
 
 

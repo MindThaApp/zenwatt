@@ -1,6 +1,9 @@
 # ZenWatt for Windows: spec
 
-Status: approved by the owner on 2026-12-20 (answers in section 6). Slice 1 (read-only) is being built. Ledger row 351.
+Status: approved by the owner on 2026-12-20 (answers in section 6). Slices 1 (read-only) and 2
+(stability test with CoreCycler) are built; the tuner is still a plan. [windows/README.md](../../windows/README.md)
+says what the app does now. Until the tuner exists, the helper runs once per read instead of offering a named pipe,
+results are JSON files instead of a database, and PawnIO is installed from its own site.
 
 ## 1. What it is
 
@@ -8,8 +11,7 @@ A standalone Windows app that finds each core's stable PBO Curve Optimizer (CO) 
 time at full single-core boost, steps the offset, and keeps a value only after it passes. It is the Windows
 counterpart of the Linux ZenWatt in this repo. It is **not** a page inside PC Power Portal.
 
-Target first: AMD Zen 4 and Zen 5 desktop (Raphael, Granite Ridge). The owner's Ryzen 9 9900X (Gigabyte X870 EAGLE
-WIFI7, Windows 11 Insider 26300) is the test PC.
+Target first: AMD Zen 4 and Zen 5 desktop (Raphael, Granite Ridge).
 
 ## 2. Reuse, don't rebuild
 

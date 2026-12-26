@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -481,7 +481,7 @@ class ZenSmuTab(QWidget):
         outer.addLayout(bottom)
 
     def _build_panic_shortcut(self) -> None:
-        from corecycler.panic_shortcut import PanicSudoers
+        from corecycler.panic_shortcut import PanicSudoers, unsafe_rule
 
         box = QGroupBox("Panic shortcut")
         v = QVBoxLayout(box)
@@ -494,11 +494,15 @@ class ZenSmuTab(QWidget):
         self._panic_chk.setChecked(self._panic_sudoers.installed())
         self._panic_chk.toggled.connect(self._toggle_panic_shortcut)
         v.addWidget(self._panic_chk)
+        if warning := unsafe_rule(self._panic_sudoers):
+            self._panic_warning = QLabel(warning)
+            self._panic_warning.setWordWrap(True)
+            self._panic_warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v.addWidget(self._panic_warning)
         self._body.addWidget(box)
 
     def _toggle_panic_shortcut(self, checked: bool) -> None:
         from corecycler import panic_shortcut as ps
-        from corecycler.config.paths import invoking_uid
 
         def revert() -> None:
             self._panic_chk.blockSignals(True)
@@ -510,20 +514,20 @@ class ZenSmuTab(QWidget):
             self._say(msg)
             if not ok:
                 revert()
+            elif hasattr(self, "_panic_warning"):
+                self._panic_warning.hide()
             return
         user = ps.invoking_user()
         cmd = " ".join(ps.panic_command())
-        risky = ps.writable_by_user(ps.panic_command()[0], invoking_uid())
+        if found := ps.changeable_path(ps.panic_command()[0]):
+            revert()
+            self._say(ps.refusal(found))
+            return
         text = (
             f"This adds /etc/sudoers.d/corecycler-panic, which lets the user {user} run exactly this "
             f"command as root without a password:\n\n{cmd}\n\nNothing else is allowed. "
             "The file is checked with visudo before it is put in place."
         )
-        if risky:
-            text += (
-                f"\n\nNote: {', '.join(risky)} can be changed by {user}, so code placed there would run as "
-                "root through this rule."
-            )
         if QMessageBox.question(self, "Panic shortcut", text + "\n\nAdd it?") != QMessageBox.StandardButton.Yes:
             revert()
             return

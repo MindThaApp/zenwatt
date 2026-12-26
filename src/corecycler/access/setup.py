@@ -8,13 +8,14 @@ against the value shown to the user, copies them to /usr/local/lib/zenwatt as
 three root-owned 0755 programs, and only then runs the installed admin copy.
 
 The SHA-256 comes from the same user-writable folder, so it proves only that
-what is installed is what was shown. Installing or updating happens only on an
+what is installed is what was shown: a copy that changed since is refused. Installing or updating happens only on an
 explicit click; packaged installs (deb, AUR) are the trusted source.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shlex
@@ -119,15 +120,22 @@ def source_description() -> tuple[str, str]:
 def run_setup(
     run: Run | None = None,
     which: Callable[[str], str | None] = shutil.which,
+    expected_sha: str | None = None,
 ) -> tuple[bool, str]:
     """Install or update the helper and the access rules. Asks for the admin
-    password once (as root: no prompt; the caller is the invoking user)."""
+    password once (as root: no prompt; the caller is the invoking user).
+    ``expected_sha``: the checksum the user was shown; any other copy is refused."""
     run = run or subprocess.run
     missing = missing_tools(which)
     if missing:
         return False, "Cannot set up hardware access: missing " + ", ".join(missing)
     data = access.helper_bytes()
     sha = hashlib.sha256(data).hexdigest()
+    if expected_sha is not None and sha != expected_sha:
+        return False, (
+            "The helper file changed after its checksum was shown. Nothing was installed. If you did not just "
+            "update ZenWatt, another program changed it."
+        )
     as_root = os.geteuid() == 0
     env = None
     if as_root:
@@ -159,11 +167,35 @@ def run_setup(
         stage.rmdir()
 
 
-def run_uninstall(run: Run | None = None) -> tuple[bool, str]:
-    """Undo the setup: rules, boot unit, polkit rules, group membership, helper."""
+def _boot_service_removal(root: Path) -> list[list[str]]:
+    """Admin commands for an older installed helper, whose own undo leaves the boot services behind."""
+    helper = access.helper
+    units = [u for u in helper.APP_UNITS if helper._app_file_ours(root / helper.UNIT_DIR / u)]
+    files = [f"{helper.UNIT_DIR}/{u}" for u in units] + [f for f in helper.APP_FILES if helper._app_file_ours(root / f)]
+    ops = [["systemctl", "disable", "--now", u] for u in units] + [["system-remove", f] for f in files]
+    return [*ops, ["igpu-target-clear"]] if ops else []
+
+
+def _remove_boot_services(ops: list[list[str]], run: Run) -> str | None:
+    """The reason when it failed. The first helpers have no batch: they get one command at a time."""
+    batch = "".join(json.dumps(op) + "\n" for op in ops)
+    code, _, err = run_helper(["batch"], run, timeout=PKEXEC_TIMEOUT_S, role="admin", stdin=batch)
+    if code != 0 and "not allowed for admin: batch" in err:
+        for op in ops[:-1]:  # they never wrote what igpu-target-clear removes
+            code, _, err = run_helper(op, run, timeout=PKEXEC_TIMEOUT_S, role="admin")
+            if code != 0:
+                break
+    return None if code == 0 else err.strip() or str(code)
+
+
+def run_uninstall(run: Run | None = None, root: Path = Path("/")) -> tuple[bool, str]:
+    """Undo the setup: boot services, rules, polkit rules, group membership, helper."""
     run = run or subprocess.run
     if access.installed_helper() is None:
         return False, "Hardware access is not set up (no helper installed)"
+    if access.installed_sha256() != access.helper_sha256() and (ops := _boot_service_removal(root)):
+        if error := _remove_boot_services(ops, run):
+            return False, f"The boot services could not be removed, so nothing else was: {error}"
     try:
         proc = run(
             helper_argv("admin", "uninstall"), capture_output=True, text=True, timeout=PKEXEC_TIMEOUT_S, check=False

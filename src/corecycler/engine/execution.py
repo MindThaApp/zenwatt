@@ -8,16 +8,17 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from corecycler.config.paths import as_user, hand_back_tree
 from corecycler.engine import containment
 from corecycler.engine.backends.base import KILLED_BY_US_CODES, StressResult
 
 if TYPE_CHECKING:
-    import threading
     from collections.abc import Callable
 
     from corecycler.engine.backends.base import StressBackend, StressConfig
@@ -30,6 +31,9 @@ ERROR_POLL_INTERVAL = 5.0
 WATCHDOG_INTERVAL = 2.0
 STARTUP_WINDOW_SECONDS = 2.0
 CONTAINMENT_GRACE_SECONDS = 5.0
+# A stopped tool gets 3 s to end and 2 s after the kill, then the kernel log is
+# read once more. Ending the thread sooner would leave that undone.
+STOP_WAIT_MS = 15_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,10 +61,71 @@ class _LaneRun:
     stdout: str = ""
     stderr: str = ""
     drained: bool = False
+    out: _PipeReader | None = None
+    err: _PipeReader | None = None
+    output_cut: bool = False
 
     @property
     def running(self) -> bool:
         return self.verdict is None and self.proc is not None and self.proc.poll() is None
+
+
+class _PipeReader:
+    """Reads one pipe of a stress tool until it closes, so the tool never blocks
+    on a full pipe and what it said is still there when it has to be stopped."""
+
+    LIMIT = 8 * 1024 * 1024
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._chunks: list[bytes] = []
+        self._size = 0
+        self.cut = False  # said more than LIMIT: the rest was not kept
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self) -> None:
+        with contextlib.suppress(OSError, ValueError), self._stream:
+            while chunk := self._stream.read(65536):
+                if self._size < self.LIMIT:
+                    self._chunks.append(chunk)
+                    self._size += len(chunk)
+                else:
+                    self.cut = True
+
+    def text(self, timeout: float) -> str:
+        self._thread.join(timeout)
+        return b"".join(list(self._chunks)).decode(errors="replace")
+
+
+def _suspended_seconds() -> float:
+    """Time this PC has spent asleep since it started."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
+
+class SleepWatch:
+    """Notices that the PC slept. Sleep puts the Curve Optimizer, clock and power
+    limits back to their defaults, so a test across it proves nothing."""
+
+    MIN_SECONDS = 1.0
+
+    def __init__(self, read: Callable[[], float] | None = None) -> None:
+        self._read = read or _suspended_seconds
+        self.reset()
+
+    def reset(self) -> None:
+        self._base = self._read()
+
+    def slept(self) -> bool:
+        return self._read() - self._base > self.MIN_SECONDS
+
+    def fault(self) -> str | None:
+        if not self.slept():
+            return None
+        return (
+            "The PC slept during the test. Sleep puts the Curve Optimizer and power limits "
+            "back to their defaults: verdict unavailable"
+        )
 
 
 @dataclass(slots=True)
@@ -134,7 +199,7 @@ def read_cpu_temperature() -> float | None:
                 name = name_file.read_text().strip()
             except OSError:
                 continue
-            if name not in ("k10temp", "coretemp", "zenpower", "zenpower3"):
+            if name not in ("k10temp", "coretemp", "zenpower", "zenpower3", "zenpower5"):
                 continue
             max_temp = 0.0
             for temp_input in sorted(hwmon_dir.glob("temp*_input")):
@@ -161,37 +226,40 @@ def make_preexec():
     return _preexec
 
 
-def kill_process_group(proc: subprocess.Popen) -> None:
-    if proc.poll() is None:
-        try:
-            pgid = os.getpgid(proc.pid)
-        except (OSError, ProcessLookupError):
-            pgid = None
-        if pgid is not None:
-            with contextlib.suppress(OSError, ProcessLookupError):
-                os.killpg(pgid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(OSError, ProcessLookupError):
-                    os.killpg(pgid, signal.SIGKILL)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=2)
-        else:
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=1)
-    for stream in (proc.stdout, proc.stderr):
-        if stream:
-            with contextlib.suppress(OSError):
-                stream.close()
+def stop_process_groups(procs: list[subprocess.Popen], grace: float = 3.0) -> None:
+    """Ask every group to stop at once, then kill what is left of any of them.
+
+    Only groups our own launch made (make_preexec: the process leads its group).
+    Each leader is reaped last: until then the kernel keeps its number, so the
+    kill cannot reach a group of someone else that was given the same one."""
+    led = []
+    for proc in procs:
+        if proc.poll() is not None:
+            continue
+        with contextlib.suppress(OSError):
+            if os.getpgid(proc.pid) == proc.pid:
+                led.append(proc)
+                os.killpg(proc.pid, signal.SIGTERM)
+                continue
+        with contextlib.suppress(OSError):
+            proc.terminate()
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline and not all(_has_ended(proc) for proc in led):
+        time.sleep(0.02)
+    for proc in led:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    for proc in procs:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
 
 
-def reap_zombies() -> None:
-    with contextlib.suppress(ChildProcessError):
-        while True:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
-            if pid == 0:
-                break
+def _has_ended(proc: subprocess.Popen) -> bool:
+    """Whether it ended, without reaping it."""
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
 
 
 def cpu_times(cpu_id: int) -> tuple[int, int] | None:
@@ -234,6 +302,7 @@ class Supervisor:
         phase: str = "stress",
         hooks: SuperviseHooks | None = None,
         containment_for: Callable[[tuple[int, ...]], containment.Containment | None] | None = None,
+        sleep_watch: SleepWatch | None = None,
     ) -> None:
         self.backend = backend
         self.detector = detector
@@ -247,6 +316,8 @@ class Supervisor:
         self.hooks = hooks or SuperviseHooks()
         self._containment_for = containment_for or containment.contain
         self._we_killed = False
+        self._sleep = sleep_watch or SleepWatch()
+        self._duration = 0.0
 
     def run(
         self,
@@ -257,8 +328,11 @@ class Supervisor:
         runs = [_LaneRun(lane=lane) for lane in lanes]
         start = time.monotonic()
         self._we_killed = False
+        self._duration = duration
         try:
             for run in runs:
+                if self._stop_after_sleep(runs, start):
+                    break
                 if not self._launch(run, config_for(run.lane), start):
                     break
             if any(run.running for run in runs):
@@ -270,7 +344,9 @@ class Supervisor:
     def _launch(self, run: _LaneRun, cfg: StressConfig, batch_start: float) -> bool:
         lane = run.lane
         try:
-            self.backend.prepare(lane.work_dir, cfg)
+            hand_back_tree(lane.work_dir)  # one an older run left to root
+            with as_user():
+                self.backend.prepare(lane.work_dir, cfg)
             self.backend.assert_prepared(lane.work_dir)
             contained = self._containment_for(lane.cpus)
             prefix = contained.prefix if contained is not None else []
@@ -285,7 +361,7 @@ class Supervisor:
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                bufsize=0,
                 cwd=str(lane.work_dir),
                 preexec_fn=make_preexec(),
             )
@@ -293,6 +369,7 @@ class Supervisor:
             log.error("core %d: stress process failed to start: %s", lane.core_id, exc)
             self._fail(run, f"Failed to start stress test: {exc}", batch_start, error_type="startup")
             return False
+        run.out, run.err = _PipeReader(run.proc.stdout), _PipeReader(run.proc.stderr)
         run.started_at = time.monotonic()
         run.last_active = run.started_at
         return True
@@ -301,6 +378,8 @@ class Supervisor:
         deadline = start + duration
         last_error_poll = start
         while not self.stop_event.is_set() and time.monotonic() < deadline:
+            if self._stop_after_sleep(runs, start):
+                break
             if self._poll_exits_stalls_watchdog(runs, start):
                 break
             if not any(run.running for run in runs):
@@ -329,6 +408,16 @@ class Supervisor:
                 if run.running and self.hooks.on_status:
                     self.hooks.on_status(run.lane.core_id, now - start)
             self.stop_event.wait(self.poll_interval)
+
+    def _stop_after_sleep(self, runs: list[_LaneRun], start: float) -> bool:
+        fault = self._sleep.fault()
+        if fault is None:
+            return False
+        for run in runs:
+            if run.verdict is None or run.verdict.passed:
+                self._fail(run, fault, start, error_type="startup")
+        self.stop_event.set()
+        return True
 
     def _apply_mce_events(self, runs: list[_LaneRun], start: float) -> bool:
         events = self.detector.check_mce()
@@ -400,14 +489,11 @@ class Supervisor:
                         error_type="startup",
                     )
                     return True
-                passed, msg = self.backend.parse_output(run.stdout, run.stderr, rc)
+                passed, msg = self._parse(run, rc)
                 if passed:
-                    run.verdict = StressResult(
-                        core_id=run.lane.core_id,
-                        passed=True,
-                        duration_seconds=now - start,
-                    )
-                    continue
+                    # Every tool runs until it is stopped, so the core was not
+                    # tested for the rest of the time.
+                    msg = self._ended_by_itself(now - start)
                 self._fail(run, msg or f"stress exited with code {rc}", start)
                 return self.stop_on_first_failure
             if run.unit is not None and now - run.last_watchdog >= WATCHDOG_INTERVAL:
@@ -479,13 +565,26 @@ class Supervisor:
             return msg
         return fallback
 
+    def _ended_by_itself(self, after: float) -> str:
+        return f"The stress test ended by itself after {after:.0f} of {self._duration:.0f} s: verdict unavailable"
+
+    def _parse(self, run: _LaneRun, rc: int) -> tuple[bool, str | None]:
+        """The tool's own verdict: its error file first, then what it printed."""
+        err = self.backend.poll_errors(run.lane.work_dir)
+        if err:
+            return False, err
+        passed, msg = self.backend.parse_output(run.stdout or "", run.stderr or "", rc)
+        if passed and run.output_cut:
+            return False, "The stress test printed too much to keep: verdict unavailable"
+        return passed, msg
+
     def _drain(self, run: _LaneRun) -> None:
-        if run.drained or run.proc is None:
+        """Take what the process printed. Only once it has ended: until then its
+        last words (often the error count) are still to come."""
+        if run.drained or run.out is None or run.err is None:
             return
-        try:
-            run.stdout, run.stderr = run.proc.communicate(timeout=2)
-        except (subprocess.TimeoutExpired, ValueError, OSError):
-            run.stdout, run.stderr = run.stdout or "", run.stderr or ""
+        run.stdout, run.stderr = run.out.text(2), run.err.text(2)
+        run.output_cut = run.out.cut or run.err.cut
         run.drained = True
 
     def _fail(
@@ -510,12 +609,15 @@ class Supervisor:
         for run in runs:
             if run.proc is not None and run.proc.poll() is None:
                 self._we_killed = True
+        elapsed = time.monotonic() - start  # stopping the tools below takes seconds of its own
+        ended_alone = [run for run in runs if run.proc is not None and run.proc.poll() is not None]
+        stop_process_groups([run.proc for run in runs if run.proc is not None])
+        for run in ended_alone:
+            if run.unit is not None:
+                containment.stop_scope(run.unit)
         for run in runs:
-            if run.proc is None:
-                continue
             self._drain(run)
-            kill_process_group(run.proc)
-        drained = self.detector.check_mce()
+        drained = self.detector.check_mce(final=True)
         if drained:
             self.observed.extend(drained)
             cpu_to_run = {cpu: r for r in runs for cpu in r.lane.cpus}
@@ -537,14 +639,16 @@ class Supervisor:
                         error_message=f"MCE during {self.phase}: {event.message}",
                         error_type="mce" if event.cpu != -1 else "mce_unattributed",
                     )
-        elapsed = time.monotonic() - start
-        interrupted = self.stop_event.is_set() and elapsed < duration
+        cut_short = elapsed < duration
         for run in runs:
             if run.verdict is None and run.proc is not None:
-                run.verdict = self._final_verdict(run, elapsed, interrupted)
-        reap_zombies()
+                run.verdict = self._final_verdict(run, elapsed, cut_short)
+        fault = self._sleep.fault()
+        for run in runs:
+            if fault and run.verdict is not None and run.verdict.passed:
+                self._fail(run, fault, start, error_type="startup")
 
-    def _final_verdict(self, run: _LaneRun, elapsed: float, interrupted: bool) -> StressResult | None:
+    def _final_verdict(self, run: _LaneRun, elapsed: float, cut_short: bool) -> StressResult | None:
         rc = run.proc.returncode if run.proc is not None else 0
         rc = rc if rc is not None else 0
         if rc in KILLED_BY_US_CODES and not self._we_killed:
@@ -563,16 +667,7 @@ class Supervisor:
                 error_message=self._startup_message(run, rc, f"stress exited with code {rc} at startup"),
                 error_type="startup",
             )
-        live_err = self.backend.poll_errors(run.lane.work_dir)
-        if live_err:
-            return StressResult(
-                core_id=run.lane.core_id,
-                passed=False,
-                duration_seconds=elapsed,
-                error_message=live_err,
-                error_type=classify_error(live_err),
-            )
-        passed, msg = self.backend.parse_output(run.stdout or "", run.stderr or "", rc)
+        passed, msg = self._parse(run, rc)
         if not passed:
             return StressResult(
                 core_id=run.lane.core_id,
@@ -581,8 +676,16 @@ class Supervisor:
                 error_message=msg,
                 error_type=classify_error(msg) if msg else None,
             )
-        if interrupted:
-            return None
+        if cut_short:  # stopped, or another core ended the run: this one has no result
+            if self.stop_event.is_set() or self._we_killed:
+                return None
+            return StressResult(
+                core_id=run.lane.core_id,
+                passed=False,
+                duration_seconds=elapsed,
+                error_message=self._ended_by_itself(elapsed),
+                error_type="startup",
+            )
         return StressResult(core_id=run.lane.core_id, passed=True, duration_seconds=elapsed)
 
 
@@ -596,22 +699,30 @@ def watch_idle(
     observed: list[MCEEvent],
     phase: str,
     poll_interval: float = 0.5,
+    sleep_watch: SleepWatch | None = None,
 ) -> str | None:
     own = set(cpus)
+    sleep_watch = sleep_watch or SleepWatch()
     start = time.monotonic()
+
+    def hardware_error(*, final: bool = False) -> str | None:
+        events = detector.check_mce(final=final)
+        observed.extend(events)
+        for event in events:
+            if event.cpu == -1 or event.cpu in own:
+                return f"MCE during {phase}: {event.message}"
+        return None
+
     while time.monotonic() - start < duration and not stop_event.is_set():
         if not thermal.safe():
             stop_event.set()
             return f"CPU temperature exceeded {thermal.max_temperature} C safety limit during {phase}"
-        events = detector.check_mce()
-        if events:
-            observed.extend(events)
-            for event in events:
-                if event.cpu == -1 or event.cpu in own:
-                    return f"MCE during {phase}: {event.message}"
+        error = hardware_error() or sleep_watch.fault()
+        if error:
+            return error
         remaining = duration - (time.monotonic() - start)
         stop_event.wait(min(poll_interval, max(0.0, remaining)))
-    return None
+    return hardware_error(final=True) or sleep_watch.fault()
 
 
 def classify_error(msg: str | None) -> str:

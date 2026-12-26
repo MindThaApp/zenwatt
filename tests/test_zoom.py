@@ -1,5 +1,7 @@
 """Ctrl + scroll zooms the whole app, keeps windows in place and is remembered."""
 
+import contextlib
+
 import pytest
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QWheelEvent
@@ -23,6 +25,10 @@ class FakeLive:
 def app(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "CONFIG_DIR", tmp_path)
     app = QApplication.instance() or QApplication([])
+    for window in app.topLevelWidgets():
+        window.hide()  # one left open by another test file would limit the zoom
+    with contextlib.suppress(Exception):
+        QTest.qWait(50)  # and its late timers would cut into these tests
     made = []
 
     def start(**kw):

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import atomic_write, fix_sudo_ownership, user_home
+from corecycler.config.paths import as_user, atomic_write, hand_back_tree, user_home
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -55,10 +55,9 @@ def acquire_tuner_lock(wait_ms: int = 0):
     folder = state_dir()
     folder.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(folder / LOCK_NAME))
-    if not lock.tryLock(wait_ms):
-        return None
-    fix_sudo_ownership(folder / LOCK_NAME)
-    return lock
+    hand_back_tree(folder / LOCK_NAME)
+    with as_user():
+        return lock if lock.tryLock(wait_ms) else None
 
 
 def _lock_args(proc_root: Path) -> tuple[int, list[str]] | None:

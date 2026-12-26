@@ -2465,6 +2465,11 @@ class TunerTab(QWidget):
         return self._engine is not None and self._engine.status in ACTIVE_STATUSES
 
     @property
+    def needs_stop(self) -> bool:
+        """Running, or paused while its last test still runs with its offset set."""
+        return self.is_running or (self._engine is not None and self._engine.test_in_flight)
+
+    @property
     def has_open_run(self) -> bool:
         """Running, or paused in this window (the session waits for Resume)."""
         return self._engine is not None and self._engine.status in (*ACTIVE_STATUSES, "paused")

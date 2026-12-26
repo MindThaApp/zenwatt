@@ -279,6 +279,10 @@ class BootProfile(SystemdManaged):
     def _all_paths(self) -> list[Path]:
         return [self._p(_CONF), *(self._unit_p(u) for u in _UNITS)]
 
+    def has_units(self) -> bool:
+        """The boot units are there, also for a profile that only needs them after sleep."""
+        return self._unit_p(_SVC).exists()
+
     def helper_too_old(self) -> bool:
         """True when boot files go through an installed helper older than this
         app's (it cannot write the per-core line of the boot conf)."""
@@ -521,8 +525,9 @@ def apply_co(mode: str, boot: BootProfileStatus, smu_factory=_boot_smu) -> int:
         log.error("Per-core Curve Optimizer not applied: the app's SMU driver cannot set it on this machine")
         return 1
     if mode == "apply" and not _settle_installed():
-        log.warning("CO boot guard not armed: the settle timer is not installed (use the profile at boot again)")
-    elif mode == "apply":
+        log.error("Per-core Curve Optimizer not applied: no crash guard is installed (use the profile at boot again)")
+        return 1
+    if mode == "apply":
         try:
             _arm()
         except OSError as e:  # no guard, no undervolt at boot

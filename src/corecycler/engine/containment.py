@@ -9,14 +9,21 @@ binds to the app.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from corecycler.config import tools
 from corecycler.engine.memory_budget import unified_cgroup_path
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +68,58 @@ def _next_unit() -> str:
     global _unit_seq
     _unit_seq += 1
     return f"corecycler-{os.getpid()}-{_unit_seq}"
+
+
+_UNIT_RE = re.compile(r"^corecycler-(\d+)-\d+\.scope$")
+
+
+def stop_leftover_scopes(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str:
+    """Stop stress loads whose ZenWatt is gone (it was killed or crashed): a
+    tool's own children live on in their scope. A line saying so, '' for none."""
+    base = _systemctl()
+    if not base:
+        return ""
+    try:
+        listed = run(
+            [*base, "list-units", "--type=scope", "--plain", "--no-legend", "--no-pager", "corecycler-*.scope"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        units = [line.split()[0] for line in listed.stdout.splitlines() if line.split()]
+        left = [u for u in units if (m := _UNIT_RE.match(u)) and not _is_zenwatt(int(m.group(1)))]
+        if not left:
+            return ""
+        done = run([*base, "stop", *left], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("leftover stress loads not checked: %s", exc)
+        return ""
+    if done.returncode != 0:
+        return f"Could not stop {len(left)} stress load(s) left by an earlier run: {done.stderr.strip()[:200]}"
+    return f"Stopped {len(left)} stress load(s) left running by an earlier run"
+
+
+def stop_scope(unit: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
+    """Stop what a tool that ended by itself may have left in its own scope."""
+    base = _systemctl()
+    if base:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            run([*base, "stop", unit], capture_output=True, text=True, timeout=10)
+
+
+def _systemctl() -> list[str]:
+    path = shutil.which("systemctl")
+    return [path, *([] if os.geteuid() == 0 else ["--user"])] if path else []
+
+
+def _is_zenwatt(pid: int) -> bool:
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().lower()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # someone's process that cannot be read: leave it alone
+    return any(name in cmdline for name in (b"corecycler", b"zenwatt"))
 
 
 def payload_cgroup(pid: int, unit: str, *, proc_base: Path | None = None) -> str | None:

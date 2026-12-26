@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import fix_sudo_ownership, mkdir_for_user, user_home
+from corecycler.config.paths import as_user, hand_back_tree, mkdir_for_user, user_home
 from corecycler.power import core_limits, cpu_online, fmax_floor, os_power_mode, zenwatt_profile
 from corecycler.power.zensmu import APU_MODES, dump_toml, unique_path
 from corecycler.profiles import workload as wl
@@ -370,9 +370,8 @@ def _safe_name(name: str) -> str:
 
 
 def _create_exclusive(path: Path, text: str) -> None:
-    with open(path, "x", encoding="utf-8") as f:  # "x": never overwrite
+    with as_user(), open(path, "x", encoding="utf-8") as f:  # "x": never overwrite
         f.write(text)
-    fix_sudo_ownership(path)  # only the file just created
 
 
 def create(
@@ -410,17 +409,18 @@ def _replace(path: Path, text: str) -> None:
         mode = stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
         mode = 0o644
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".saving")
-    tmp = Path(name)
-    try:
-        os.fchmod(fd, mode)  # the file's own mode, not mkstemp's 0600
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        fix_sudo_ownership(tmp)  # the temp file just created
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)  # only the temp file made above
-        raise
+    hand_back_tree(path)
+    with as_user():
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".saving")
+        tmp = Path(name)
+        try:
+            os.fchmod(fd, mode)  # the file's own mode, not mkstemp's 0600
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)  # only the temp file made above
+            raise
 
 
 def save(
@@ -560,10 +560,9 @@ def migrate(
         try:
             mkdir_for_user(legacy)
             lock_path = legacy / LOCK_NAME
-            new_lock = not lock_path.exists()
-            lock = open(lock_path, "a")  # noqa: SIM115 - held until the copy is done
-            if new_lock:
-                fix_sudo_ownership(lock_path)  # only a lock file made just now
+            hand_back_tree(lock_path)
+            with as_user():
+                lock = open(lock_path, "a")  # noqa: SIM115 - held until the copy is done
             fcntl.flock(lock, fcntl.LOCK_EX)
         except OSError as e:
             log.info("profile copy lock not taken: %s", e)

@@ -9,6 +9,75 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Fixed (2026-12-26 a core that was not fully tested no longer passes)
+
+- An error that a stress tool prints only when it is stopped now fails the core.
+  So does a hardware error in the last seconds of a test.
+- A core whose test is stopped in the variable load or idle part has no result.
+  Before, it was recorded as passed. A stopped memory test no longer says PASS.
+- A stress tool that quits early, or whose results cannot be read, counts as not
+  tested.
+- When the PC sleeps during a test, the run ends without a verdict, because sleep
+  resets the Curve Optimizer and power values. The Auto-Tuner puts its values
+  back and pauses.
+- When the disk is full, stopping still puts the Curve Optimizer values back, and
+  ZenWatt says what could not be saved instead of closing.
+- Loads left behind by a ZenWatt that crashed are stopped at the next start, and
+  closing the window stops every test it started.
+- A stopped test keeps its passed and failed counts in the history.
+- Package watts stay right when the energy counter starts again.
+- The stop temperature works with the zenpower5 driver.
+
+### Documentation (2026-12-26)
+
+- Links and commands point at ZenWatt, tab and button names match the app, and the
+  hardware access table says what each setup allows.
+
+### Security (2026-12-26)
+
+- `install.sh smu` downloads and builds the ryzen_smu driver in a folder only
+  root can change.
+- When ZenWatt runs as root for a user, it opens and creates that user's logs,
+  database, settings, profiles, exports and test files with the user's own
+  rights, and keeps its icons in a private folder.
+- The panic shortcut that needs no password is refused when anyone but root can
+  change what it runs. If an earlier version added it, remove it with
+  `sudo corecycler panic --remove-sudoers`. Run as root, ZenWatt points it out.
+- Set up hardware access installs only the helper whose checksum was shown, and
+  says when that file is not protected.
+
+### Fixed (2026-12-26 removal and boot settings)
+
+- Remove setup and `install.sh uninstall` also remove the boot services, which
+  used to stay behind and fail or keep running.
+- A hardware access setup that cannot finish changes nothing, and one that
+  stopped halfway is no longer shown as ready.
+- When Use at boot is cancelled or fails partway, the earlier boot settings are
+  put back.
+- Per-core Curve Optimizer values are not applied at boot without their crash
+  guard. Choose Use at boot again if the log says so.
+- Removing works with the first helper versions, and when ZenWatt's own Python
+  no longer runs.
+- `install.sh` repairs an app install that was cut short, and says when
+  `RYZEN_SMU_REF` was not used.
+
+### Fixed (2026-12-26 a driver, service or tool that goes away)
+
+- A stress tool that is missing or not allowed to run no longer marks every core
+  as failed. The test stops, says why, and those cores count as not tested. The
+  memory test says "could not run" instead of FAIL.
+- Curve Optimizer notices when the ryzen_smu driver is unloaded or comes back,
+  names cores that could not be reset, and never calls an empty backup complete.
+  A failed backup no longer replaces an earlier good one.
+- Without membership of group zenwatt, reading Curve Optimizer values no longer
+  asks for the administrator password again and again.
+- Memory clocks and the CPU voltage no longer stay on an old value when their
+  driver goes away. A reloaded sensor chip is found again, and one unreadable
+  chip no longer stops ZenWatt from starting.
+- When LACT stops before a change is confirmed, its tab says so and no longer
+  claims that the old settings are back.
+- The tuner log gives the real reason when a Curve Optimizer write fails.
+
 ### Added (2026-12-25 one-command install on Ubuntu and Debian)
 
 - `install.sh` installs the system packages, the ryzen_smu driver and ZenWatt,
@@ -743,4 +812,4 @@ core 7 (the deepest, most-proven offset) on the next resume.
 - Malformed kernel, sysfs, or config input (a non-decimal L3 cache id, a wrong-typed
   `config_json` field) now fails closed instead of crashing.
 
-[Unreleased]: https://github.com/Daaboulex/linux-corecycler
+[Unreleased]: https://github.com/MindThaApp/zenwatt

@@ -643,6 +643,14 @@ class IgpuTab(QWidget):
             return
         try:
             ok, msg = self._zen_obj().run_write(igt.co_args(0))
+            clock = igt.put_clock_back(st, igt.boot_id())
+            if clock:
+                self._append(clock)
+                if st.clock_before is None:
+                    try:
+                        igt.save_state(st)
+                    except OSError as e:
+                        self._append(f"Could not save the iGPU tuning state: {e}")
         finally:
             lock.unlock()
         self._append(
