@@ -521,7 +521,7 @@ class MainWindow(QMainWindow):
         from corecycler.gui import style
 
         button = QPushButton(QIcon.fromTheme("preferences-system"), "Settings")
-        button.setToolTip("Colour theme, background and top-bar behaviour")
+        button.setToolTip("Colour theme, background, zoom and top-bar behaviour")
         menu = QMenu(button)
         menu.setToolTipsVisible(True)
         themes_menu = menu.addMenu("Theme")
@@ -551,6 +551,7 @@ class MainWindow(QMainWindow):
             bg_group.addAction(act)
             self._background_actions[choice] = act
         bg_menu.setToolTipsVisible(True)
+        self._build_zoom_menu(menu)
         self._tray_action = menu.addAction("Keep running in top bar")
         self._tray_action.setCheckable(True)
         self._tray_action.setToolTip(
@@ -569,6 +570,33 @@ class MainWindow(QMainWindow):
         button.setMenu(menu)
         row.addWidget(button)
         self._settings_btn = button
+
+    def _build_zoom_menu(self, menu: QMenu) -> None:
+        zoom = getattr(QApplication.instance(), "_zoom", None)
+        if zoom is None:  # started without main(), as in tests
+            return
+        self._zoom_menu = menu.addMenu("")
+        self._zoom_menu.setToolTipsVisible(True)
+        for label, keys, tip, run in (
+            ("Zoom in", ("Ctrl++", "Ctrl+="), "Make everything larger (Ctrl + scroll up)", lambda: zoom.step(1)),
+            ("Zoom out", ("Ctrl+-",), "Make everything smaller (Ctrl + scroll down)", lambda: zoom.step(-1)),
+            ("Reset to 100%", ("Ctrl+0",), "Back to the normal size", zoom.reset),
+        ):
+            act = QAction(label, self)
+            act.setShortcuts([QKeySequence(k) for k in keys])
+            act.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda _c=False, go=run: go())
+            self._zoom_menu.addAction(act)
+            self.addAction(act)
+        self._zoom_menu.setTitle(f"Zoom ({zoom.percent}%)")
+        zoom.changed.connect(self._on_zoom_changed)
+
+    def _on_zoom_changed(self, percent: int, shown: bool) -> None:
+        self._settings.zoom_percent = percent
+        self._zoom_menu.setTitle(f"Zoom ({percent}%)")
+        later = "" if shown else ". It applies the next time ZenWatt starts"
+        self.statusBar().showMessage(f"Zoom {percent}%{later}", 3000)
 
     def _on_theme_picked(self, theme_id: str) -> None:
         from corecycler.gui import style

@@ -409,7 +409,13 @@ def main() -> int:
     # high DPI support
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
+    from corecycler.config.settings import load_settings
+    from corecycler.gui.widgets import zoom
+
+    zoom_percent = load_settings().zoom_percent
+    base_scale, own_scale = zoom.scale_start(os.environ, zoom_percent)
     app = QApplication(sys.argv)
+    zoom.restore_env(os.environ, own_scale)
     app.setApplicationName("ZenWatt")
     app.setOrganizationName("corecycler")
     # Wayland matches the window to corecycler.desktop by this id (dock icon).
@@ -427,6 +433,7 @@ def main() -> int:
     from corecycler.gui.widgets import dialog_fit
 
     app._dialog_fit = dialog_fit.install(app)
+    app._zoom = zoom.install(app, base_scale, zoom_percent)
 
     # One instance only — two engines would fight over the SMU.
     from PySide6.QtCore import QLockFile
@@ -461,7 +468,6 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_path)))
 
     from corecycler.config import tools
-    from corecycler.config.settings import load_settings
     from corecycler.gui import style
     from corecycler.gui.main_window import MainWindow
 

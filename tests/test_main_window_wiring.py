@@ -169,6 +169,36 @@ class TestWorkerBridge:
 
 
 class TestConstruction:
+    def test_the_settings_menu_offers_zoom_and_shows_the_level(self, monkeypatch, tmp_path, db):
+        from corecycler.gui.widgets import zoom
+
+        class Still:
+            available = False
+
+        qapp = _qapp()
+        monkeypatch.setattr(zoom, "save_settings", lambda _s: None)
+        z = zoom.Zoom(qapp, live=Still())
+        monkeypatch.setattr(z, "highest", lambda: zoom.MAX_PERCENT)  # other tests' windows do not count
+        monkeypatch.setattr(qapp, "_zoom", z, raising=False)
+        win = _build(monkeypatch, tmp_path, db=db)
+        try:
+            assert win._zoom_menu.title() == "Zoom (100%)"
+            larger, smaller, normal = win._zoom_menu.actions()
+            larger.trigger()
+            z._apply()
+            assert win._zoom_menu.title() == "Zoom (110%)" and win._settings.zoom_percent == 110
+            assert "next time ZenWatt starts" in win.statusBar().currentMessage()
+            smaller.trigger()
+            smaller.trigger()
+            z._apply()
+            assert z.percent == 90
+            normal.trigger()
+            z._apply()
+            assert z.percent == 100
+        finally:
+            z.changed.disconnect()
+            z.deleteLater()
+
     def test_one_monitor_tab_with_three_pages(self, window):
         names = [window._tabs.tabText(i) for i in range(window._tabs.count())]
         assert sum("Monitor" in n for n in names) == 1
@@ -259,7 +289,7 @@ class TestConstruction:
         real_open = os.open
 
         def fake_open(path, *args, **kwargs):
-            if path == "/dev/cpu/0/msr":
+            if str(path) == "/dev/cpu/0/msr":  # access.detect passes a Path
                 return real_open(os.devnull, os.O_RDONLY)
             return real_open(path, *args, **kwargs)
 

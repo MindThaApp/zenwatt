@@ -106,6 +106,8 @@ class AppSettings:
     tray_notice_shown: bool = False
     # Decorative theme background: "plain", "pattern" (static) or "animated"
     background_fx: str = "plain"
+    # Size of the whole app in percent (Ctrl + scroll)
+    zoom_percent: int = 100
 
     @property
     def active_profile(self) -> TestProfile:

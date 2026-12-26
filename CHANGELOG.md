@@ -18,6 +18,26 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   control through the LACT service. Settings it does not show stay as they are,
   and LACT reverts a change that is not confirmed. Without LACT the tab says so.
 
+### Added (2026-12-26 zoom)
+
+- Hold Ctrl and scroll to make the whole app larger or smaller, 70% to 200%.
+  Ctrl with plus, minus or 0 does the same, as does Settings > Zoom. The level
+  is remembered.
+
+### Fixed (2026-12-26 per-core tests stopping after a few seconds on Ubuntu)
+
+- Ubuntu and Debian ignore the core lock for a normal user, so every per-core
+  test ended in a containment fault. `install.sh cores` turns the lock on, and
+  is part of the full install. Restart the PC once afterwards.
+- ZenWatt checks that the lock really holds before a test starts. If it does
+  not, the test is refused with a message that says how to fix it.
+
+### Fixed (2026-12-26 no CPU package power on desktop Ryzen)
+
+- Monitor shows the CPU's package power and its limit under the CPU, read from
+  ryzen_smu. No password or extra access is needed. Before, only the
+  integrated graphics' own power was listed.
+
 ### Changed (2026-12-25 only Stock ships as a profile)
 
 - The six preset profiles and the two auto-switch rules are gone: their limits
