@@ -382,7 +382,7 @@ def own_card() -> gl.Card | None:
     except OSError as e:
         log.warning("graphics card ids not read: %s", e)
         return None
-    return gl.Card(dev.resolve().name, vendor, device, _graphics_count() > 1)
+    return gl.Card(dev.resolve().name, vendor, device)
 
 
 def _graphics_count() -> int:
@@ -392,9 +392,11 @@ def _graphics_count() -> int:
 
 
 def card_problem() -> str:
-    """Why the load could land on the wrong card, or ""."""
-    if own_card() is not None or _graphics_count() < 2:
+    """Why it could not be proven that the load ran on the right card, or ""."""
+    if own_card() is not None:
         return ""
+    if _graphics_count() < 2:
+        return "the processor's own graphics were not found"
     return "this PC has several graphics cards, and it cannot be told which graphics are the processor's own"
 
 
@@ -783,7 +785,8 @@ class IgpuTuner:
             )
         if load is not None:
             res = load.result()
-            if load.done.is_set() and not res.ok:
+            elsewhere = res.not_tested and not res.worked  # then a lost card was another one
+            if load.done.is_set() and not res.ok and not (res.device_lost and elsewhere):
                 if res.device_lost:
                     return SlotOutcome(FAIL, f"load lost the GPU (exit {res.exit_code}): {res.detail[-160:]}", took)
                 return SlotOutcome(

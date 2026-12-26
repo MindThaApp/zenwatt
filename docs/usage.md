@@ -287,7 +287,7 @@ says so and offers **Put back**. Limits you changed since, or that cannot be rea
 
 If ZenWatt closes unexpectedly during CPU tuning, a bar over the pages says at the next start which
 core values are still set. **Put back** sets the values from before the tuning, then its earlier Fmax
-and power limits. The bar does not appear after a restart, after sleep, or when you changed the values
+and power limits. The bar does not appear after a restart, after a sleep that reset the values, or when you changed the values
 yourself.
 
 ### Editing resume values

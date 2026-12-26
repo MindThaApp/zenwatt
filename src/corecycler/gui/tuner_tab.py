@@ -206,6 +206,14 @@ def chosen_watts(spins: list[_LeaveSpin]) -> list[int]:
     return watts if all(watts) and not all(sp.filled_in for sp in spins) else []
 
 
+LIMIT_MISSING = "Only some of the power limits are set, and the others cannot be read. Set all three, or none."
+
+
+def some_chosen(spins: list[_LeaveSpin]) -> bool:
+    """The user or a profile set at least one of the boxes."""
+    return any(sp.value() and not sp.filled_in for sp in spins)
+
+
 def _read_current_limits():
     """(clocks and limits in force now, iGPU card maximum), or None."""
     from corecycler.power.igpu_clock import IgpuClock
@@ -1035,6 +1043,20 @@ class TunerTab(QWidget):
         # Read after the tab is painted: zensmu takes a moment.
         QTimer.singleShot(0, self._refresh_session_current)
 
+    def _config_to_start(self) -> TunerConfig | None:
+        """The settings with the limits in force now; None when they cannot be used (said)."""
+        spins = self._session_power_spins
+        if some_chosen(spins) and any(sp.filled_in for sp in spins):
+            self._refresh_session_current()  # the others may have been filled in a while ago
+        config = self._get_config()
+        errors = config.validate()
+        if some_chosen(spins) and not config.session_power_w:
+            errors = [*errors, LIMIT_MISSING]
+        if errors:
+            QMessageBox.warning(self, "Invalid Configuration", "\n".join(errors))
+            return None
+        return config
+
     def _refresh_session_current(self) -> None:
         """Fill each box the user has not changed with the value in force now."""
         read = _read_current_limits()
@@ -1239,10 +1261,8 @@ class TunerTab(QWidget):
         if backend is None:
             return
 
-        config = self._get_config()
-        errors = config.validate()
-        if errors:
-            QMessageBox.warning(self, "Invalid Configuration", "\n".join(errors))
+        config = self._config_to_start()
+        if config is None:
             return
         self._run_engine(backend, config)
 
@@ -1316,7 +1336,9 @@ class TunerTab(QWidget):
         backend = self._get_backend()
         if backend is None:
             return False
-        config = self._get_config()
+        config = self._config_to_start()
+        if config is None:
+            return False
         if offsets is not None:
             config = clock_raise.deeper_config(config, offsets)
         errors = config.validate()
@@ -1347,10 +1369,8 @@ class TunerTab(QWidget):
         backend = self._get_backend()
         if backend is None:
             return
-        config = self._get_config()
-        errors = config.validate()
-        if errors:
-            QMessageBox.warning(self, "Invalid Configuration", "\n".join(errors))
+        config = self._config_to_start()
+        if config is None:
             return
         spec = rt.build_spec(plan, snapshot, chosen)
         self._run_engine(backend, config, spec)
@@ -2299,7 +2319,7 @@ class TunerTab(QWidget):
     def _take_tuner_lock(self) -> bool:
         if self._tuner_lock is not None:
             return True
-        self._tuner_lock = svc.acquire_tuner_lock()
+        self._tuner_lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if self._tuner_lock is None:
             QMessageBox.warning(
                 self,

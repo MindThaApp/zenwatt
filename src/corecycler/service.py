@@ -55,6 +55,9 @@ def acquire_app_lock():
     return _acquire_lock(paths.user_home() / ".local" / "share" / "corecycler" / "corecycler.lock", 0)
 
 
+START_LOCK_WAIT_MS = 300  # the timed re-apply holds the lock for a moment
+
+
 def acquire_tuner_lock(wait_ms: int = 0):
     """Hold the one-tuner lock, or None when someone else holds it."""
     return _acquire_lock(state_dir() / LOCK_NAME, wait_ms)

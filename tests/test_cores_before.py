@@ -108,8 +108,9 @@ def test_nothing_is_offered_when_the_values_are_no_longer_the_runs(pc, what):
         pc.boot = "boot-2"
     elif what == "sleep":
         pc.asleep = 600.0
+        pc.smu.live = dict.fromkeys(pc.smu.live, 0)
     else:
-        pc.smu.live[2] = -15
+        pc.smu.live = dict.fromkeys(pc.smu.live, -15)
     pc.banner()
     assert not pc.shown and pc.smu.writes == []
 
@@ -120,8 +121,9 @@ def test_a_change_after_the_notice_is_noticed_at_the_press(pc, what):
     box = pc.banner()
     if what == "sleep":
         pc.asleep = 600.0
+        pc.smu.live = dict.fromkeys(pc.smu.live, 0)
     else:
-        pc.smu.live[1] = -5
+        pc.smu.live = dict.fromkeys(pc.smu.live, -5)
     box.button.click()
     assert pc.smu.writes == [] and box.button.isHidden() and "changed" in box.text.text()
 

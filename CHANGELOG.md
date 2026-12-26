@@ -24,17 +24,29 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   documented. Limits above 100 W still do.
 - Limit boxes you did not change are left out of the session. Before, the value
   they showed could be old, and was set again.
+- Resume no longer raises limits that you lowered since the session started: it
+  pauses and says which ones.
+- When you change one power box, the other two take the limits in force when you
+  press Start, not the ones from when the page opened.
 - Closing the window or Panic during iGPU tuning no longer waits for a password.
 - The iGPU clock limit, also at startup, never goes to a separate graphics card
   when the clock of the processor's own graphics cannot be set. iGPU tuning then
   still watches the temperature.
+- iGPU tuning no longer passes a value when it cannot see the load working on the
+  processor's own graphics, also on a PC with one card. A failure of another card
+  no longer counts against the iGPU.
 
 ### Fixed (2026-12-26 after a crash and after sleep)
 
 - When ZenWatt closed unexpectedly during CPU tuning, it now says at the next
   start which core values are still set. **Put back** sets the values from before
   the tuning again. Nothing is changed without that button, and it is not offered
-  after a restart, after sleep, or when you changed the values yourself.
+  after a restart, after a sleep that reset the values, or for a core you changed.
+- Not every kind of sleep resets core values. After a crash and a sleep, ZenWatt
+  therefore writes the earlier values, 0 included, and higher limits are not
+  offered while a tested core value may still be set.
+- The timed re-apply, a new session that starts from the current values, and a
+  full disk can no longer bring back a value from a tuning run that crashed.
 - Waking from sleep keeps the CPU clock limit and Curve Optimizer values you
   applied last, where the startup profile used to replace them. Values from a
   tuning run that crashed, or proven under a session's own limits, are not set again.

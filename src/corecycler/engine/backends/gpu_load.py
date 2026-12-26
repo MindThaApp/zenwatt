@@ -83,7 +83,6 @@ class Card:
     pci: str  # 0000:76:00.0
     vendor: str  # 1002
     device: str  # 13c0
-    several: bool  # there are other cards the load could land on
 
     def env(self) -> dict[str, str]:
         """What makes Mesa's OpenGL and Vulkan use this card, and offer no other."""
@@ -93,15 +92,24 @@ class Card:
         }
 
 
+def _with_children(pid: int, proc_root: Path) -> list[int]:
+    """The process and what it started: some tools are a script around the real program."""
+    pids = [pid]
+    for p in pids:
+        with contextlib.suppress(OSError):
+            pids += [int(c) for c in (proc_root / str(p) / "task" / str(p) / "children").read_text().split()]
+    return pids
+
+
 def card_seconds(pid: int, pci: str, proc_root: Path = Path("/proc")) -> float | None:
     """How long the card worked for this process so far, from the kernel's own
     count; None when the kernel gives none."""
     clients: dict[str, int] = {}  # one client can be open through several handles
     seen = False
-    try:
-        files = list((proc_root / str(pid) / "fdinfo").iterdir())
-    except OSError:
-        return None
+    files: list[Path] = []
+    for p in _with_children(pid, proc_root):
+        with contextlib.suppress(OSError):
+            files += (proc_root / str(p) / "fdinfo").iterdir()
     for f in files:
         try:
             info = dict(ln.split(":", 1) for ln in f.read_text().splitlines() if ln.startswith("drm-") and ":" in ln)
@@ -123,6 +131,7 @@ class LoadResult:
     runs: int
     detail: str = ""
     not_tested: str = ""  # why the run says nothing about the card, although no error came
+    worked: bool = False  # the card is known to have worked for the tool
 
     @property
     def ok(self) -> bool:
@@ -292,7 +301,8 @@ class GpuLoad:
 
     def result(self) -> LoadResult:
         end = self._ended if self._ended is not None else self._clock()
-        return LoadResult(max(0.0, end - self._started), self._exit, self._runs, self._detail, self._not_tested())
+        took = max(0.0, end - self._started)
+        return LoadResult(took, self._exit, self._runs, self._detail, self._not_tested(), self._worked > 0)
 
     # --- runner ---------------------------------------------------------------
 
@@ -325,8 +335,6 @@ class GpuLoad:
         if self._card is None or self._ran <= 0:
             return ""
         if not self._work_known:
-            if not self._card.several:
-                return ""
             return "It cannot be seen which graphics card the load ran on, so this value is not tested."
         share = self._worked / self._ran
         if share >= MIN_BUSY:

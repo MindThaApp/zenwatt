@@ -43,7 +43,7 @@ BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 # How long offsets last, for the texts that say so.
 CO_RESETS = (
     "reset when the PC restarts. Sleep resets them too, unless a profile used at boot that has "
-    "per-core Curve Optimizer values sets them again"
+    "per-core Curve Optimizer values, or the timed re-apply, sets them again"
 )
 
 
@@ -631,7 +631,19 @@ class RyzenSMU:
             atomic_write(path, json.dumps(data, indent=2))
         except OSError as exc:
             log.warning("Could not persist CO shadow to %s: %s", path, exc)
+            self._forget_shadow_file(path)
         self._shadow_mtime = _mtime(path)
+
+    @staticmethod
+    def _forget_shadow_file(path: Path) -> None:
+        """The file holds older values than the chip: after sleep they must not be sent."""
+        from corecycler.config.paths import rights_for
+
+        try:
+            with rights_for(path):
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Could not remove the outdated CO shadow %s: %s", path, exc)
 
     def _record_verified(self, values: dict[int, int]) -> None:
         """Outside trust mode: keep what the chip took, only to send it again after sleep."""

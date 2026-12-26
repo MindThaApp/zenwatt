@@ -92,8 +92,8 @@ class LeftoverCores(QWidget):
 
     def _left_limits(self) -> list[tuple[LimitsBefore, str, bool]]:
         """Limits a run left, where nothing it tested is applied any more."""
-        if self._smu is None and self._record.in_force():
-            return []
+        if self._record.unclear(self._smu) or self._record.find(self._smu) is not None:
+            return []  # its limits may be all that keeps a tested value stable
         found = []
         for limits in self._limits:
             rec = limits.load()
@@ -106,6 +106,13 @@ class LeftoverCores(QWidget):
 
     def _show_limits(self, failed: str = "") -> None:
         left = self._left_limits()
+        if not left and self._record.unclear(self._smu) and any(r.load() is not None for r in self._limits):
+            self._limits_shown = True
+            self._say(
+                f"{failed + ' ' if failed else ''}A CPU tuning session ended without cleaning up. Core values it "
+                "tested and its Fmax or power limits may still be set. Restart the PC to reset them."
+            )
+            return
         if not left:
             self.hide()
             return

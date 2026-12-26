@@ -192,6 +192,12 @@ class LimitsBefore(BootRecord):
         self._read = read
         self._zen = zen
 
+    def load(self) -> dict | None:
+        rec = super().load()
+        if rec is not None and not isinstance(rec.get("session"), dict):
+            rec.pop("session", None)  # damaged: the session's values are unknown
+        return rec
+
     def _now(self) -> dict:
         from corecycler.tuner.retest import read_limits
 

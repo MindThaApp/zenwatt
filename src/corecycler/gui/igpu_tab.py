@@ -483,9 +483,13 @@ class IgpuTab(QWidget):
     def start(self) -> None:
         if self.is_running:
             return
+        if any(sp.filled_in for sp in self.session_power_spins) and tt.some_chosen(self.session_power_spins):
+            self._refresh_session_current()  # the others may have been filled in a while ago
         cfg = self.config()
         service = self._use_service()
         problems = self._problems(cfg, service)
+        if tt.some_chosen(self.session_power_spins) and not cfg.session_power_w:
+            problems = [*problems, tt.LIMIT_MISSING]
         if problems:
             QMessageBox.warning(self, "iGPU tuning", "iGPU tuning cannot start:\n\n" + "\n".join(problems))
             return
@@ -743,7 +747,7 @@ class IgpuTab(QWidget):
     def _take_lock(self) -> bool:
         if self._lock is not None:
             return True
-        self._lock = svc.acquire_tuner_lock()
+        self._lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if self._lock is None:
             QMessageBox.warning(
                 self,

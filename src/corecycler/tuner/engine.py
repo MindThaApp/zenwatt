@@ -48,7 +48,7 @@ from . import persistence as tp
 from . import retest as rt
 from . import session_limits
 from .config import TunerConfig
-from .cores_before import CoresBefore
+from .cores_before import CoresBefore, values_text
 from .state import CoreState, TunerPhase
 
 if TYPE_CHECKING:
@@ -560,6 +560,7 @@ class TunerEngine(QObject):
         self._cores_before = CoresBefore()
         self._cores_recorded: int | None = None  # the session whose earlier core values are on record
         self._limits_slept = False
+        self._limits_check = False  # a resumed session has yet to look whether the user lowered the limits
         self._start_failed: Callable[[], None] = self._write_limits_back
 
         # Clamp max_offset to CPU generation range
@@ -633,6 +634,13 @@ class TunerEngine(QObject):
             for core_id, val in self._smu.get_co_offsets(cores).items():
                 if val is not None:
                     current_offsets[core_id] = val
+            left = self._cores_before.earlier(current_offsets)
+            if left:  # a value under test when a run broke off is nobody's choice
+                current_offsets.update(left)
+                self.log_message.emit(
+                    "An earlier run left untested values on some cores. Used instead, from before that run: "
+                    f"{values_text(left)}."
+                )
             self.log_message.emit(f"Inherited current CO offsets from SMU: {current_offsets}")
             if getattr(self._smu, "trust_writes", False) is True:
                 # Read-back is unsupported: these are this app's own writes this
@@ -816,7 +824,7 @@ class TunerEngine(QObject):
     def _keep_started_limits(self) -> None:
         self._say_limits(
             "The session's Fmax and power limits may still be set: an earlier session did not end, "
-            "so its core values may be in force. Resume and Stop that session, or restart the PC."
+            "so its core values may be in force. Resume and Abort that session, or restart the PC."
         )
 
     def _write_limits_back(self, *, ask: bool = True) -> None:
@@ -984,6 +992,7 @@ class TunerEngine(QObject):
         # A restart or an earlier Stop took the session's limits away: set before the next test.
         # So may a sleep or a profile have done for limits it only recorded; equal ones are not written.
         self._limits_owed = True
+        self._limits_check = not (rebooted or slept or self._cores_before.slept())
         self.limits_note = ""
 
         # Check for CO drift — warn only when the SMU differs from what the
@@ -4850,14 +4859,45 @@ class TunerEngine(QObject):
         # Limits the session did not choose are the user's own from its start: sleep reset those too.
         chosen = self._chosen_limits()
         known = {k: v for k, v in limits.items() if k not in chosen} if self._limits_slept else None
+        if self._limits_check and not self._limits_slept and not self._limits_still_allowed(limits, chosen):
+            self.pause()
+            return False
         ok, lines = session_limits.reapply_recorded(limits, self._limits_before, reapply_limits, known)
         self._limits_slept = self._limits_slept and not ok
         self._limits_owed = not ok  # tried again before the next slot
+        self._limits_check = self._limits_check and not ok
         for line in lines:
             self.log_message.emit(line)
         if not ok:
             self.pause()
         return ok
+
+    def _limits_still_allowed(self, limits: dict, chosen: list[str]) -> bool:
+        """Resumed without a restart or sleep: a limit the session did not choose is
+        the user's own, so one that is lower now, or cannot be read, is not raised."""
+        fmax, power = self._read_limits()
+        now = {"fmax_mhz": fmax, **power}
+        lower, unknown = [], []
+        for key, label in (("fmax_mhz", "Fmax"), ("stapm_w", "STAPM"), ("slow_w", "Slow"), ("fast_w", "Fast")):
+            want, have = limits.get(key), now.get(key)
+            if want is None or key in chosen:
+                continue
+            unit = "MHz" if key == "fmax_mhz" else "W"
+            if have is None:
+                unknown.append(label)
+            elif have < want - (15 if key == "fmax_mhz" else 1):
+                lower.append(f"{label} {have:.0f} {unit} instead of {want:.0f}")
+        if lower:
+            self._say_limits(
+                f"Limits are lower now than when this session started: {', '.join(lower)}. They stay as they are, and "
+                "the session is paused. Set the earlier limits and press Resume, or Abort and start a new session."
+            )
+        elif unknown:
+            self._say_limits(
+                f"{', '.join(unknown)} cannot be read now, so no limit was changed and the session is paused. "
+                "Press Resume to try again."
+            )
+        return not (lower or unknown)
 
     def _apply_co(self, core_id: int, value: int, *, revert: bool = False) -> bool:
         """Apply a CO offset through the write-ahead journal.
