@@ -222,6 +222,7 @@ def _trust_smu(tmp_path):
 def test_boot_apply_sends_the_offsets_through_the_driver_and_seeds_the_shadow(tmp_path):
     from corecycler.smu.driver import SMUResponse
 
+    _settle_timer_installed()
     smu, cmds, shadow = _trust_smu(tmp_path)
     sent = []
 
@@ -249,6 +250,7 @@ def test_boot_apply_sends_the_offsets_through_the_driver_and_seeds_the_shadow(tm
 
 
 def test_boot_apply_records_only_what_the_chip_took():
+    _settle_timer_installed()
     smu = MagicMock()
     smu.set_co_offsets.return_value = [1]
     smu.shadow_offsets.return_value = {}
@@ -391,6 +393,27 @@ def test_use_at_boot_refuses_co_past_the_safe_limit_without_extreme(tmp_path, as
     assert persisted == [] and run.calls == [] and not (root / h.BOOT_CONF).exists()
 
 
+def test_a_cancelled_extreme_password_puts_the_earlier_boot_setup_back(tmp_path, as_user):  # noqa: F811
+    root = tmp_path / "root"
+    conf = root / h.BOOT_CONF
+    conf.parent.mkdir(parents=True)
+    old = f"{h.APP_MARKER}\nPROFILE=Old\nSOURCE=/old.toml\nCPU_CLOCK_MAX_MHZ=\nIGPU_MAX_MHZ=\n"
+    old += "CORE_MAX_MHZ=\nCORE_CO=0:-20\n"
+    conf.write_text(old)
+    with patch.object(h, "caller", side_effect=h.HelperError("cancelled")):
+        real = PkexecExtreme.__call__
+
+        def cancel(self, argv, **kw):
+            if argv[:2] == ["pkexec", h.EXTREME_PATH]:
+                return subprocess.CompletedProcess(argv, 126, "", "cancelled")
+            return real(self, argv, **kw)
+
+        with patch.object(PkexecExtreme, "__call__", cancel):
+            res, _root, _run, bp, persisted = _use_at_boot(tmp_path, text=DEEP, allow_extreme=True)
+    assert not res.ok and "put back" in res.message() and persisted == []
+    assert conf.read_text() == old and bp.status().core_co == {0: -20}
+
+
 def test_extreme_co_for_boot_goes_through_the_extreme_program(tmp_path, as_user):  # noqa: F811
     res, root, run, bp, persisted = _use_at_boot(tmp_path, text=DEEP, allow_extreme=True)
     assert res.ok, res.message()
@@ -453,12 +476,12 @@ def _settle_timer_installed() -> None:
     timer.write_text(h.cpu_clock_units("alice", "/usr/bin/python3", "/opt/app/src")[h.CO_SETTLE_TIMER])
 
 
-def test_without_the_settle_timer_the_guard_is_not_armed(guard):
+def test_without_the_settle_timer_no_co_is_sent_at_boot(guard):
     smu = MagicMock(trust_writes=True)
     smu.set_co_offsets.return_value = []
     smu.shadow_offsets.return_value = {}
-    assert boot_profile.apply_co("apply", BOOT, lambda: smu) == 0  # older units: CO sent, nothing armed
-    smu.set_co_offsets.assert_called_once()
+    assert boot_profile.apply_co("apply", BOOT, lambda: smu) == 1  # older units: no crash guard, so no undervolt
+    smu.set_co_offsets.assert_not_called()
     assert not guard.path.exists()
 
 

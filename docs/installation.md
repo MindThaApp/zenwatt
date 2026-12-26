@@ -119,8 +119,10 @@ git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 Run it as your normal user. It installs the system packages, builds
 [ryzen_smu](https://github.com/amkillam/ryzen_smu) through DKMS so kernel updates rebuild it,
 loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
-(`install.sh deps`, `smu`, `app`, `cores`), and `install.sh uninstall` removes the menu entry and the
-`zenwatt` command. The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to build another.
+(`install.sh deps`, `smu`, `app`, `cores`), and `install.sh uninstall` removes hardware access,
+the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
+The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to a full commit id to build another.
+It is downloaded and built in a folder only root can change.
 
 ZenWatt runs through XWayland on Wayland desktops, for a normal title bar and a desktop widget
 that can stay on top. That needs `libxcb-cursor0` and the other `libxcb` packages the script
@@ -254,7 +256,7 @@ Security: any program running as you can then change CPU power and voltage setti
 the helper's limits, like with other tuning tools.
 
 Group membership starts at the next login; the app offers to restart itself with `sg
-zenwatt` to use it at once. **Remove setup** in the same dialog undoes everything (rules,
+zenwatt` to use it at once. **Remove setup** in the same dialog undoes everything (boot services, rules,
 helper, permissions back to root, your group membership; the group is deleted only if the
 setup created it and nobody else is in it).
 
@@ -282,7 +284,7 @@ cd "$APP" && exec env CORECYCLER_TRUST_CO_WRITES=1 QT_QPA_PLATFORM="xcb;wayland"
 
 Running as root (the old `sudo` launcher) keeps working unchanged. The password-free panic
 sudoers rule (`/etc/sudoers.d/corecycler-panic`) is legacy and can only be installed from a
-root run: it lets your user run the app's own Python as root. With the setup a shortcut can
+root run, when only root can change the app and its Python. With the setup a shortcut can
 run `corecycler panic` as you instead.
 
 ### Grant it to your user by hand (no sudo)

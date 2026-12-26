@@ -180,13 +180,17 @@ class FreqCapper:
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
         global _DEPTH
+        from corecycler.config.paths import as_user, hand_back_tree
+
         with _LOCK:
             fd = None
             if _DEPTH == 0:
                 try:
                     lock = self.state_file.with_suffix(".lock")
                     lock.parent.mkdir(parents=True, exist_ok=True)
-                    fd = os.open(lock, os.O_RDONLY | os.O_CREAT, 0o644)
+                    hand_back_tree(lock)
+                    with as_user():
+                        fd = os.open(lock, os.O_RDONLY | os.O_CREAT, 0o644)
                     import fcntl
 
                     fcntl.flock(fd, fcntl.LOCK_EX)

@@ -333,15 +333,22 @@ def setup_logging() -> None:
     try:
         from logging.handlers import RotatingFileHandler
 
-        from corecycler.config.paths import fix_sudo_ownership, user_home
+        from corecycler.config.paths import as_user, hand_back_tree, user_home
+
+        class UserLog(RotatingFileHandler):
+            """Opened with the user's own rights, also when root rotates it."""
+
+            def _open(self):
+                with as_user():
+                    return super()._open()
 
         log_dir = user_home() / ".local" / "share" / "corecycler" / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        file_handler = RotatingFileHandler(log_dir / "corecycler.log", maxBytes=5_000_000, backupCount=3)
+        hand_back_tree(log_dir / "corecycler.log")
+        file_handler = UserLog(log_dir / "corecycler.log", maxBytes=5_000_000, backupCount=3)
         file_handler.setLevel(logging.DEBUG)
         file_handler.setFormatter(fmt)
         handlers.append(file_handler)
-        fix_sudo_ownership(log_dir, log_dir / "corecycler.log")
     except OSError as e:
         print(f"corecycler: debug log unavailable: {e}", file=sys.stderr)
     logging.basicConfig(level=logging.DEBUG, handlers=handlers)

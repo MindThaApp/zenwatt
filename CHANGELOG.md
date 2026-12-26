@@ -9,6 +9,31 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Security (2026-12-26)
+
+- `install.sh smu` downloads and builds the ryzen_smu driver in a folder only
+  root can change.
+- When ZenWatt runs as root for a user, it opens and creates that user's logs,
+  database, settings and profiles with the user's own rights.
+- The panic shortcut that needs no password is refused when anyone but root can
+  change what it runs. If an earlier version added it, remove it with
+  `sudo corecycler panic --remove-sudoers`.
+- Set up hardware access installs only the helper whose checksum was shown, and
+  says when that file is not protected.
+
+### Fixed (2026-12-26 removal and boot settings)
+
+- Remove setup and `install.sh uninstall` also remove the boot services, which
+  used to stay behind and fail or keep running.
+- A hardware access setup that cannot finish changes nothing, and one that
+  stopped halfway is no longer shown as ready.
+- When Use at boot is cancelled or fails partway, the earlier boot settings are
+  put back.
+- Per-core Curve Optimizer values are not applied at boot without their crash
+  guard. Choose Use at boot again if the log says so.
+- `install.sh` repairs an app install that was cut short, and says when
+  `RYZEN_SMU_REF` was not used.
+
 ### Added (2026-12-25 one-command install on Ubuntu and Debian)
 
 - `install.sh` installs the system packages, the ryzen_smu driver and ZenWatt,

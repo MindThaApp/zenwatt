@@ -1,0 +1,164 @@
+"""install.sh in a stand-in home: a copy of the script, with sudo, dkms and the like faked. Nothing is installed."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "install.sh"
+REPO = "https://github.com/amkillam/ryzen_smu.git"
+pytestmark = pytest.mark.skipif(
+    not (SCRIPT.exists() and shutil.which("bash") and shutil.which("git") and shutil.which("make")),
+    reason="needs install.sh, bash, git and make",
+)
+
+
+def _git(folder: Path, *args: str) -> str:
+    argv = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(folder), *args]
+    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Pc:
+    def __init__(self, tmp: Path):
+        self.home, self.bin, self.app = tmp / "home", tmp / "bin", tmp / "app"
+        self.log, self.system = tmp / "log", tmp / "system"
+        for d in (self.home, self.bin, self.app, self.system):
+            d.mkdir()
+        self.log.touch()
+        text = SCRIPT.read_text()
+        for real in ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d"):
+            text = text.replace(real, str(self.system) + real)
+        text = text.replace("/proc/cpuinfo", str(tmp / "cpuinfo"))
+        (tmp / "cpuinfo").write_text("AuthenticAMD\n")
+        for d in ("etc/modules-load.d", "etc/systemd/system", "etc/sudoers.d"):
+            (self.system / d).mkdir(parents=True)
+        (self.app / "install.sh").write_text(text)
+        note = f'echo "$(basename "$0") $*" >> {self.log}\n'
+        self.tool("sudo", note + 'exec "$@"')
+        for name in ("apt-get", "modprobe", "systemctl", "pkexec"):
+            self.tool(name, note)
+        self.tool("dkms", note + f"[ ! -e {tmp}/built ] || echo \"ryzen_smu/0.1.7, $(uname -r), x86_64: installed\"")
+        self.built = tmp / "built"
+        source = tmp / "driver"
+        source.mkdir()
+        _git(source, "init", "--quiet")
+        (source / "Makefile").write_text(f"dkms-install:\n\ttouch {self.built}\n\techo $(CURDIR) >> {self.log}\n")
+        _git(source, "add", ".")
+        _git(source, "commit", "--quiet", "-m", "driver")
+        _git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+        self.ref = _git(source, "rev-parse", "HEAD")
+        (tmp / "gitconfig").write_text(f'[url "file://{source}"]\n\tinsteadOf = {REPO}\n')
+        self.env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.home),
+            "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"),
+            "RYZEN_SMU_REF": self.ref,
+        }
+
+    def tool(self, name: str, body: str) -> None:
+        (self.bin / name).write_text(f"#!/bin/bash\n{body}\n")
+        (self.bin / name).chmod(0o755)
+
+    def run(self, step: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(self.app / "install.sh"), step],
+            env={**self.env, **env},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+
+@pytest.fixture
+def pc(tmp_path):
+    return Pc(tmp_path)
+
+
+def test_the_driver_is_never_built_from_a_folder_the_user_can_change(pc, tmp_path):
+    planted = pc.home / ".local/share/zenwatt/ryzen_smu"
+    shutil.copytree(tmp_path / "driver", planted)
+    (planted / "GNUmakefile").write_text(f"dkms-install:\n\ttouch {tmp_path}/planted {pc.built}\n")
+    r = pc.run("smu")
+    assert r.returncode == 0, r.stderr
+    assert not (tmp_path / "planted").exists() and pc.built.exists()
+    folder = next(line for line in pc.log.read_text().splitlines() if line.startswith("/"))
+    assert folder.startswith("/tmp/zenwatt-smu.") and not Path(folder).exists()  # root's own, and cleaned up
+    conf = (pc.system / "etc/modules-load.d/ryzen_smu.conf").read_text()
+    assert conf.splitlines() == [f"# ZenWatt installed ryzen_smu {pc.ref}", "ryzen_smu"]
+    again = pc.run("smu")
+    assert again.returncode == 0 and "Already installed" in again.stdout and "not used" not in again.stderr
+    other = pc.run("smu", RYZEN_SMU_REF="0" * 40)
+    assert "RYZEN_SMU_REF was not used" in other.stderr and "dkms remove ryzen_smu/0.1.7 --all" in other.stderr
+
+
+@pytest.mark.parametrize("ref", ["main", "0" * 40])
+def test_a_driver_version_that_cannot_be_checked_is_refused(pc, ref):
+    r = pc.run("smu", RYZEN_SMU_REF=ref)
+    assert r.returncode != 0 and not pc.built.exists()
+
+
+def _installed(pc) -> list[Path]:
+    files = [
+        pc.home / ".local/bin/zenwatt",
+        pc.home / ".local/share/applications/corecycler.desktop",
+        pc.home / ".local/share/icons/hicolor/scalable/apps/corecycler.svg",
+    ]
+    helper = pc.system / "usr/local/lib/zenwatt/zenwatt-admin"
+    for f in (*files, helper):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+    return files
+
+
+@pytest.mark.parametrize("program", [True, False])
+@pytest.mark.parametrize("works", [True, False])
+def test_uninstall_removes_the_root_parts_first_or_nothing(pc, program, works):
+    files = _installed(pc)
+    (pc.system / "etc/systemd/system/corecycler-tuner.service").write_text("")
+    body = f'echo "removal $*" >> {pc.log}; exit {0 if works else 1}'
+    if program:
+        (pc.app / ".venv/bin").mkdir(parents=True)
+        pc.tool("../app/.venv/bin/corecycler", body)
+    else:
+        pc.tool("pkexec", body)
+    r = pc.run("uninstall")
+    assert (r.returncode == 0) is works
+    assert pc.log.read_text().splitlines()[0].endswith("access remove" if program else "zenwatt-admin uninstall")
+    assert [f.exists() for f in files] == [not works] * 3
+    if works:
+        assert "boot services" in r.stdout
+    else:
+        assert "nothing else was" in r.stderr
+
+
+def test_uninstall_without_hardware_access_asks_for_nothing(pc):
+    files = _installed(pc)
+    (pc.system / "usr/local/lib/zenwatt/zenwatt-admin").unlink()
+    pc.built.touch()
+    r = pc.run("uninstall")
+    assert r.returncode == 0 and not any(f.exists() for f in files)
+    assert "dkms remove ryzen_smu/0.1.7 --all" in r.stdout
+    assert "sudo" not in pc.log.read_text() and "pkexec" not in pc.log.read_text()
+
+
+def test_a_cut_short_app_install_is_repaired(pc):
+    assets = pc.app / "assets"
+    assets.mkdir()
+    shutil.copy(SCRIPT.parent / "assets/corecycler.desktop", assets)
+    (assets / "icon.svg").write_text("<svg/>")
+    venv = pc.app / ".venv/bin"
+    venv.mkdir(parents=True)
+    pc.tool("../app/.venv/bin/python", "exit 1")  # python is there, pip is not
+    pc.tool("../app/.venv/bin/corecycler", "echo launcher")
+    pc.tool("python3", f'[ "$1" = -c ] || {{ echo "$*" >> {pc.log}; printf "#!/bin/bash\\n" > {venv}/python; }}')
+    r = pc.run("app")
+    assert r.returncode == 0, r.stderr
+    assert f"-m venv {pc.app}/.venv" in pc.log.read_text()
+    menu = pc.home / ".local/share/applications"
+    assert f'Exec="{pc.home}/.local/bin/zenwatt"' in (menu / "corecycler.desktop").read_text()
+    assert not list(menu.glob("*.new"))
+    assert os.access(pc.home / ".local/bin/zenwatt", os.X_OK)

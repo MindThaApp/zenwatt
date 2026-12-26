@@ -150,7 +150,12 @@ def cmd_access(args: list[str]) -> int:
             print("  " + line)
         return 0
     if args == ["setup"] or args == ["remove"]:
-        ok, msg = setup.run_setup() if args[0] == "setup" else setup.run_uninstall()
+        if args[0] == "setup":
+            path, sha = setup.source_description()
+            print(f"Installing {path}\nChecksum (SHA-256): {sha}")
+            ok, msg = setup.run_setup(expected_sha=sha)
+        else:
+            ok, msg = setup.run_uninstall()
         print(msg, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else EXIT_REFUSED
     if args[:1] == ["launcher"] and len(args) == 3:
@@ -251,14 +256,6 @@ def cmd_panic(args: list[str], *, hardware=None, installer=None) -> int:
         print(msg)
         if not ok:
             return EXIT_REFUSED
-        from corecycler.config.paths import invoking_uid
-
-        risky = panic_shortcut.writable_by_user(sys.executable, invoking_uid())
-        if risky:
-            print(
-                f"Note: {', '.join(risky)} can be changed by {user}, so code placed there runs as root "
-                "through this rule. Remove it with --remove-sudoers if that is not acceptable."
-            )
         print(panic_shortcut.shortcut_help())
         return EXIT_COMPLETED
     if args:

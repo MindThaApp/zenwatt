@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import fix_sudo_ownership, mkdir_for_user, user_home
+from corecycler.config.paths import as_user, fix_sudo_ownership, mkdir_for_user, user_home
 from corecycler.power import core_limits, os_power_mode
 from corecycler.power.zensmu import SIDECAR_SUFFIX, unique_path
 
@@ -324,8 +324,62 @@ def set_boot(
     return _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras, {}, smu)
 
 
+def _restore_boot(igpu_boot, boot_profile, spec, igpu_changed: bool, old_igpu, old, smu) -> str | None:
+    """Set the boot files back to what they were; the reason when that failed."""
+
+    def igpu_step() -> tuple[bool, str]:
+        if not igpu_changed:
+            return True, ""
+        return igpu_boot.enable(old_igpu.mhz, old_igpu.check_minutes) if old_igpu.enabled else igpu_boot.disable()
+
+    co = old.core_co or {}
+    held = bool(co) and co_past_safe(co) is not None
+
+    def clock_step() -> tuple[bool, str]:
+        if old.name is None:
+            return boot_profile.disable()
+        if old.core_invalid or old.co_invalid:
+            return False, "the earlier boot record cannot be read"
+        return boot_profile.enable(
+            old.name,
+            old.source or "",
+            old.cpu_mhz,
+            old.igpu_mhz,
+            python=spec.python,
+            pythonpath=spec.pythonpath,
+            owner=spec.owner,
+            core_mhz=dict(old.core_mhz or {}),
+            has_co=_sets_cpu_co(Path(old.source or "")),
+            **({"core_co": co, "co_range": tuple(smu.commands.co_range), "extreme": held} if co and smu else {}),
+        )
+
+    if co and not smu:
+        return "the SMU driver that set its Curve Optimizer is not available"
+    res = run_steps_batched([("iGPU startup cap", igpu_step), ("CPU clock limit at boot", clock_step)])
+    if not res.ok:
+        boot_profile.discard_pending()
+    elif held:
+        res = run_steps([("Curve Optimizer at boot", boot_profile.finish_pending)], res)
+    return None if res.ok else ": ".join(res.failed)
+
+
 def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras: Extras, co, smu) -> Steps:
     """set_boot's steps once every check passed (``co``: per-core CO for the clock units)."""
+
+    old_igpu, old_boot = igpu_boot.status(), boot_profile.status()
+
+    def put_back(res: Steps) -> Steps:
+        """The boot files changed but a later part did not go through: bring the
+        earlier ones back, so the PC never starts on half of each profile."""
+        error = _restore_boot(igpu_boot, boot_profile, spec, extras.igpu_set, old_igpu, old_boot, smu)
+        name, why = res.failed
+        if error:
+            why += f". The earlier boot settings could not be put back ({error}): use a profile at boot again"
+        else:
+            why += ". The earlier boot settings were put back"
+            res.applied = []
+        res.failed = (name, why)
+        return res
 
     def igpu_step() -> tuple[bool, str]:
         if not extras.igpu_set:
@@ -389,9 +443,11 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
         res = run_steps([("Curve Optimizer past the safe limit at boot", boot_profile.finish_pending)], res)
         if not res.ok:
             res.skipped.append(zen)
-            return res
+            return put_back(res)
     res = run_steps([(zen, persist)], res)
-    if res.ok and co:
+    if not res.ok:
+        return put_back(res)
+    if co:
         from corecycler.power.boot_profile import clear_co_guard
 
         clear_co_guard()  # chosen again: a guard tripped by an earlier set is cleared
@@ -469,9 +525,8 @@ def duplicate(toml: Path) -> tuple[bool, str, Path | None]:
     try:
         for src, dst in pairs:
             data = src.read_bytes()
-            with open(dst, "xb") as f:  # "x": never overwrite
+            with as_user(), open(dst, "xb") as f:  # "x": never overwrite
                 f.write(data)
-            fix_sudo_ownership(dst)  # only the file just created
     except OSError as e:
         return False, f"Could not duplicate: {e}", None
     return True, f"Duplicated as {dest.name}", dest
@@ -644,12 +699,10 @@ def import_profile(path: Path, directory: Path, zen, allow_extreme: bool = False
         mkdir_for_user(directory)
         dest = unique_path(directory, name)
         if extras is not None:
-            with open(sidecar_path(dest), "x", encoding="utf-8") as f:
+            with as_user(), open(sidecar_path(dest), "x", encoding="utf-8") as f:
                 f.write(sidecar_text(extras))
-            fix_sudo_ownership(sidecar_path(dest))  # only the file just created
-        with open(dest, "x", encoding="utf-8") as f:
+        with as_user(), open(dest, "x", encoding="utf-8") as f:
             f.write(toml_text)
-        fix_sudo_ownership(dest)
     except OSError as e:
         return False, f"Could not save the import: {e}", None
     return True, f"Imported as {dest.name} (not applied)", dest

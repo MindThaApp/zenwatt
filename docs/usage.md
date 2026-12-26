@@ -602,9 +602,10 @@ place, and an existing file the app did not write is never replaced or removed. 
 command then prints how to bind `sudo -n <command>` to a key in GNOME (Settings >
 Keyboard > Custom Shortcuts). `--remove-sudoers` (or unticking) removes it.
 
-If the Python or the app's files can be changed by your user (a virtualenv or source
-checkout in your home), the rule in effect lets your user run code as root; the
-installer warns when that is the case.
+If anyone but root can change the Python or the app's files (a virtualenv or source
+checkout in your home), the rule is refused: any program could run as root through it. If an
+earlier version added it, remove it with `--remove-sudoers`. With hardware access set up, bind
+`corecycler panic` instead; it needs no `sudo`.
 
 ### Restore last known good
 

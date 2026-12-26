@@ -6,7 +6,7 @@
 #   ./install.sh smu        ryzen_smu kernel driver (Curve Optimizer on AMD Ryzen)
 #   ./install.sh app        ZenWatt itself, with its app menu entry
 #   ./install.sh cores      let your login lock a stress test to one core
-#   ./install.sh uninstall  remove the app menu entry and the zenwatt command
+#   ./install.sh uninstall  remove ZenWatt's hardware access, boot services, app menu entry and command
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -18,7 +18,8 @@ DESKTOP="$DATA/applications/corecycler.desktop"
 ICON="$DATA/icons/hicolor/scalable/apps/corecycler.svg"
 SMU_REPO="https://github.com/amkillam/ryzen_smu.git"
 SMU_REF="${RYZEN_SMU_REF:-d2983668300dd2a598e5a7dc40e71ce0678cc270}"
-SMU_SRC="$DATA/zenwatt/ryzen_smu"
+SMU_CONF="/etc/modules-load.d/ryzen_smu.conf"
+ADMIN_HELPER="/usr/local/lib/zenwatt/zenwatt-admin"
 CORES_CONF="/etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -42,6 +43,20 @@ smu_built() {
   command -v dkms >/dev/null && dkms status ryzen_smu 2>/dev/null | grep -F "$(uname -r)" | grep -q installed
 }
 
+# Download the driver into a folder only root can change and build it there. In a
+# folder of yours, any program could swap the files before root runs them.
+build_smu() (
+  [[ "$SMU_REF" =~ ^[0-9a-f]{40}$ ]] || die "RYZEN_SMU_REF must be a full commit id (40 characters)"
+  src="$(sudo mktemp -d /tmp/zenwatt-smu.XXXXXXXXXX)"
+  [[ "$src" == /tmp/zenwatt-smu.* ]] || die "could not make a build folder"
+  trap 'sudo rm -rf -- "$src"' EXIT
+  sudo git init --quiet "$src"
+  sudo git -C "$src" fetch --quiet --depth 1 "$SMU_REPO" "$SMU_REF"
+  sudo git -C "$src" checkout --quiet --detach FETCH_HEAD
+  [ "$(sudo git -C "$src" rev-parse HEAD)" = "$SMU_REF" ] || die "the ryzen_smu download is not the expected version"
+  sudo make -C "$src" dkms-install
+)
+
 install_smu() {
   if ! grep -q AuthenticAMD /proc/cpuinfo; then
     say "ryzen_smu skipped: this is not an AMD CPU"
@@ -50,24 +65,23 @@ install_smu() {
   say "ryzen_smu kernel driver (asks for your password)"
   if smu_built; then
     echo "Already installed for kernel $(uname -r)."
+    if [ -n "${RYZEN_SMU_REF:-}" ] && ! grep -qF "$SMU_REF" "$SMU_CONF" 2>/dev/null; then
+      warn "RYZEN_SMU_REF was not used: a driver is already installed. To replace it, remove it first:"
+      warn "  sudo dkms remove $(dkms status ryzen_smu | head -n 1 | cut -d, -f1 | tr -d ' ') --all"
+    fi
   else
     command -v apt-get >/dev/null || die "this step needs apt. See the ryzen_smu section of docs/installation.md"
     sudo apt-get install -y git dkms build-essential "linux-headers-$(uname -r)"
-    if [ ! -d "$SMU_SRC/.git" ]; then
-      mkdir -p "$(dirname "$SMU_SRC")"
-      git clone "$SMU_REPO" "$SMU_SRC"
-    fi
-    git -C "$SMU_SRC" fetch --quiet origin
-    git -C "$SMU_SRC" checkout --quiet --detach "$SMU_REF"
     if dkms status ryzen_smu 2>/dev/null | grep -q .; then
       # Known to DKMS from an earlier kernel: build it for this one.
       sudo dkms autoinstall -k "$(uname -r)"
     else
-      sudo make -C "$SMU_SRC" dkms-install
+      build_smu
+      printf '%s\n' "# ZenWatt installed ryzen_smu $SMU_REF" ryzen_smu | sudo tee "$SMU_CONF" >/dev/null
     fi
     smu_built || die "DKMS did not install ryzen_smu for kernel $(uname -r); see the messages above"
   fi
-  echo ryzen_smu | sudo tee /etc/modules-load.d/ryzen_smu.conf >/dev/null
+  grep -qx ryzen_smu "$SMU_CONF" 2>/dev/null || echo ryzen_smu | sudo tee "$SMU_CONF" >/dev/null
   if ! sudo modprobe ryzen_smu; then
     warn "the driver is installed but the kernel refused to load it."
     if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -q enabled; then
@@ -84,7 +98,8 @@ install_app() {
   say "ZenWatt"
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
     die "ZenWatt needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later)"
-  [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
+  # Also repairs one that was cut short: without pip nothing below works.
+  "$VENV/bin/python" -m pip --version >/dev/null 2>&1 || python3 -m venv "$VENV"
   # Editable, so the app always runs this folder's code and "git pull" updates it.
   "$VENV/bin/python" -m pip install --quiet --disable-pip-version-check --editable "$APP_DIR"
 
@@ -99,7 +114,8 @@ install_app() {
       Icon=*) printf 'Icon=%s\n' "$ICON" ;;
       *) printf '%s\n' "$line" ;;
     esac
-  done <"$APP_DIR/assets/corecycler.desktop" >"$DESKTOP"
+  done <"$APP_DIR/assets/corecycler.desktop" >"$DESKTOP.new"
+  mv "$DESKTOP.new" "$DESKTOP"
   if command -v update-desktop-database >/dev/null; then
     update-desktop-database "$DATA/applications" || true
   fi
@@ -128,11 +144,31 @@ install_cores() {
 }
 
 uninstall_app() {
+  # First, while its program is still here: root helpers, rules and boot services.
+  if [ -e "$ADMIN_HELPER" ]; then
+    say "Hardware access and boot services (asks for your password)"
+    if [ -x "$VENV/bin/corecycler" ]; then
+      "$VENV/bin/corecycler" access remove || die "hardware access was not removed, so nothing else was. Run this again."
+    else
+      pkexec "$ADMIN_HELPER" uninstall || die "hardware access was not removed, so nothing else was. Run this again."
+    fi
+  fi
   rm -f "$LAUNCHER" "$DESKTOP" "$ICON"
   echo "Removed the app menu entry and the zenwatt command."
-  echo "Your settings, the ryzen_smu driver and $APP_DIR are still there."
+  echo "Your settings and $APP_DIR are still there."
+  if compgen -G "/etc/systemd/system/corecycler-*" >/dev/null; then
+    echo "Some boot services are too. To list them: systemctl list-unit-files 'corecycler-*'"
+  fi
+  if [ -e /etc/sudoers.d/corecycler-panic ] || [ ! -x /etc/sudoers.d ]; then
+    echo "If you added the panic shortcut that needs no password, remove it: sudo rm /etc/sudoers.d/corecycler-panic"
+  fi
+  if command -v dkms >/dev/null && dkms status ryzen_smu 2>/dev/null | grep -q .; then
+    echo "So is the ryzen_smu driver. To remove it:"
+    echo "  sudo dkms remove $(dkms status ryzen_smu | head -n 1 | cut -d, -f1 | tr -d ' ') --all"
+    echo "  sudo rm $SMU_CONF"
+  fi
   if [ -f "$CORES_CONF" ]; then
-    echo "So is the core locking setting. To remove it: sudo rm $CORES_CONF"
+    echo "So is the core locking setting. To remove it: sudo rm $CORES_CONF && sudo systemctl daemon-reload"
   fi
 }
 

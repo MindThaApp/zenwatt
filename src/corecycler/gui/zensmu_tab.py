@@ -498,7 +498,6 @@ class ZenSmuTab(QWidget):
 
     def _toggle_panic_shortcut(self, checked: bool) -> None:
         from corecycler import panic_shortcut as ps
-        from corecycler.config.paths import invoking_uid
 
         def revert() -> None:
             self._panic_chk.blockSignals(True)
@@ -513,17 +512,15 @@ class ZenSmuTab(QWidget):
             return
         user = ps.invoking_user()
         cmd = " ".join(ps.panic_command())
-        risky = ps.writable_by_user(ps.panic_command()[0], invoking_uid())
+        if found := ps.changeable_path(ps.panic_command()[0]):
+            revert()
+            self._say(ps.refusal(found))
+            return
         text = (
             f"This adds /etc/sudoers.d/corecycler-panic, which lets the user {user} run exactly this "
             f"command as root without a password:\n\n{cmd}\n\nNothing else is allowed. "
             "The file is checked with visudo before it is put in place."
         )
-        if risky:
-            text += (
-                f"\n\nNote: {', '.join(risky)} can be changed by {user}, so code placed there would run as "
-                "root through this rule."
-            )
         if QMessageBox.question(self, "Panic shortcut", text + "\n\nAdd it?") != QMessageBox.StandardButton.Yes:
             revert()
             return

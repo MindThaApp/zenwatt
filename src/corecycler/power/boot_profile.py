@@ -521,8 +521,9 @@ def apply_co(mode: str, boot: BootProfileStatus, smu_factory=_boot_smu) -> int:
         log.error("Per-core Curve Optimizer not applied: the app's SMU driver cannot set it on this machine")
         return 1
     if mode == "apply" and not _settle_installed():
-        log.warning("CO boot guard not armed: the settle timer is not installed (use the profile at boot again)")
-    elif mode == "apply":
+        log.error("Per-core Curve Optimizer not applied: no crash guard is installed (use the profile at boot again)")
+        return 1
+    if mode == "apply":
         try:
             _arm()
         except OSError as e:  # no guard, no undervolt at boot

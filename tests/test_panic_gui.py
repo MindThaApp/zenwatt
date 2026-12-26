@@ -193,11 +193,15 @@ class TestZenSmuTab:
         inst.remove.return_value = (True, "Removed")
         tab._panic_sudoers = inst
         monkeypatch.setattr(ps, "invoking_user", lambda: "alice")
-        monkeypatch.setattr(ps, "writable_by_user", lambda *_: [])
+        monkeypatch.setattr(ps, "changeable_path", lambda _p: "/home/alice/app")
         box = MagicMock()
         box.StandardButton.Yes = "yes"
         box.question.return_value = "no"
         monkeypatch.setattr(zt, "QMessageBox", box)
+        tab._panic_chk.setChecked(True)  # the user could change what root would run: never offered
+        assert not box.question.called and not tab._panic_chk.isChecked()
+        assert "without administrator rights" in tab._status.text()
+        monkeypatch.setattr(ps, "changeable_path", lambda _p: None)
         tab._panic_chk.setChecked(True)
         assert not inst.install.called and not tab._panic_chk.isChecked()
         box.question.return_value = "yes"

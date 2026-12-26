@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import io
 import json
 import zipfile
@@ -33,6 +34,9 @@ class Runner:
     def __call__(self, argv, **kw):
         self.calls.append(argv)
         return SimpleNamespace(returncode=self.rc, stdout="", stderr="boom" if self.rc else "")
+
+
+ME = os.getuid()
 
 
 def _profile(d: Path, name: str = "p", extras: Extras | None = None) -> Path:
@@ -143,10 +147,33 @@ def test_boot_writes_zensmu_last_and_reports_its_failure(tmp_path):
     igpu_boot = MagicMock()
     igpu_boot.enable.return_value = (True, "ok")
     res = zenwatt_profile.set_boot(toml, lambda: (False, "root required"), igpu_boot, bp, SPEC)
-    assert res.failed == ("ZenSMU boot profile", "root required")
-    # The boot files went first (one batch); a failed batch would have left ZenSMU's profile alone.
-    igpu_boot.enable.assert_called_once()
-    assert (tmp_path / "root/etc/corecycler/boot-profile.conf").exists()
+    assert res.failed == ("ZenSMU boot profile", "root required. The earlier boot settings were put back")
+    # The boot files went first (one batch); nothing was set before, so nothing is now.
+    igpu_boot.enable.assert_called()
+    assert not (tmp_path / "root/etc/corecycler/boot-profile.conf").exists()
+
+
+@pytest.mark.parametrize("restorable", [True, False])
+def test_a_failed_use_at_boot_puts_the_earlier_profile_back(tmp_path, restorable):
+    bp = BootProfile(tmp_path / "root", Runner())
+    igpu_boot = MagicMock()
+    igpu_boot.enable.return_value = (True, "ok")
+    igpu_boot.status.return_value = BootStatus(False, None, 5)
+    old = _profile(tmp_path / "profiles", "old", Extras(5200, 2900))
+    assert zenwatt_profile.set_boot(old, lambda: (True, ""), igpu_boot, bp, SPEC).ok
+    conf = tmp_path / "root/etc/corecycler/boot-profile.conf"
+    if not restorable:
+        conf.write_text(conf.read_text() + "CORE_CO=garbled\n")
+    before = conf.read_text()
+    igpu_boot.status.return_value = BootStatus(True, 2900, 7)
+    new = _profile(tmp_path / "profiles", "new", Extras(4400, 2100))
+    res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+    assert not res.ok and "cancelled" in res.message()
+    assert igpu_boot.enable.call_args.args == (2900, 7)
+    if restorable:
+        assert conf.read_text() == before and res.applied == [] and "put back" in res.message()
+    else:
+        assert "could not be put back" in res.message() and "use a profile at boot again" in res.message()
 
 
 def test_boot_profile_refuses_a_foreign_file(tmp_path):
@@ -494,13 +521,33 @@ def test_tab_buttons_have_tooltips_and_no_text_under_them(tab):
 
 @pytest.fixture
 def as_sudo_root(monkeypatch):
+    import io
     import os
+
+    from corecycler.config import paths
 
     chowned: list = []
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "chown", lambda p, uid, gid: chowned.append((Path(p).name, uid, gid)))
+    monkeypatch.setattr(paths, "ROOT_UID", os.getuid())  # files made here stand in for root's
+    monkeypatch.setattr(os, "chown", lambda p, uid, gid, **_: chowned.append((Path(p).name, uid, gid)))
+    ids = {"now": (0, 0)}
+
+    def set_fs_ids(uid, gid):
+        before, ids["now"] = ids["now"], (uid, gid)
+        return before
+
+    monkeypatch.setattr(paths, "_set_fs_ids", set_fs_ids)
+    monkeypatch.setattr(paths, "_set_groups", lambda _groups: None)
+    real_open = io.open
+
+    def opened(path, mode="r", *a, **kw):
+        if "x" in mode:  # a new file belongs to whoever root works as at that moment
+            chowned.append((Path(path).name, *ids["now"]))
+        return real_open(path, mode, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", opened)
     monkeypatch.setenv("SUDO_USER", "alice")
-    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(os.getuid()))
     monkeypatch.setenv("SUDO_GID", "1001")
     return chowned
 
@@ -537,7 +584,7 @@ def test_trash_as_plain_root_deletes_nothing(tmp_path, monkeypatch, as_sudo_root
 def test_new_files_are_handed_to_the_user_and_existing_ones_are_not(tmp_path, as_sudo_root):
     toml = _profile(tmp_path / "profiles", "a", Extras(3550, None))
     zenwatt_profile.duplicate(toml)
-    assert sorted(as_sudo_root) == [("a (2).toml", 1000, 1001), ("a (2).zenwatt.json", 1000, 1001)]
+    assert sorted(as_sudo_root) == [("a (2).toml", ME, 1001), ("a (2).zenwatt.json", ME, 1001)]
     as_sudo_root.clear()
     from corecycler.profiles import store
     from corecycler.profiles.workload import WorkloadProfile
@@ -557,11 +604,12 @@ def test_export_under_the_home_folder_is_handed_to_the_user(tmp_path, monkeypatc
     toml = _profile(tmp_path / "profiles", "a")
     monkeypatch.setattr(zenwatt_profile, "user_home", lambda: tmp_path)
     assert zenwatt_profile.export_bundle(toml, tmp_path / "a.zenwatt-profile.zip")[0]
-    assert as_sudo_root == [(".a.zenwatt-profile.zip.tmp", 1000, 1001)]  # renamed to the export
+    name = ".a.zenwatt-profile.zip.tmp"  # made by root, handed over, then renamed to the export
+    assert as_sudo_root == [(name, 0, 0), (name, ME, 1001)]
     as_sudo_root.clear()
     monkeypatch.setattr(zenwatt_profile, "user_home", lambda: tmp_path / "elsewhere")
     assert zenwatt_profile.export_bundle(toml, tmp_path / "b.zenwatt-profile.zip")[0]
-    assert as_sudo_root == []
+    assert as_sudo_root == [(".b.zenwatt-profile.zip.tmp", 0, 0)]
 
 
 def test_tab_use_at_boot_with_built_in_stock(tab, tmp_path):
