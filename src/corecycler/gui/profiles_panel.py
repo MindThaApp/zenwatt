@@ -513,7 +513,9 @@ class ProfilesPanel(QGroupBox):
 
         v.addWidget(QLabel("Auto-switch"))
         self._auto = QCheckBox("Switch profiles automatically")
-        self._auto.setToolTip("Applies the matching proven profile when a listed program starts or stops.")
+        self._auto.setToolTip(
+            "Applies the matching proven profile when a listed program starts or stops, while ZenWatt is open."
+        )
         self._auto.clicked.connect(self._toggle_auto)
         v.addWidget(self._auto)
         self._rules = QTableWidget(0, 2)

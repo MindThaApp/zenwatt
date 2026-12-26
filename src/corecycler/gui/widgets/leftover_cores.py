@@ -21,6 +21,10 @@ TIP = (
 BUSY = "Stop the running test first."
 
 
+def _what(found) -> str:
+    return "The last CPU tuning" if found.session_id else "The last undervolt check or CPU tuning"
+
+
 class LeftoverCores(QWidget):
     """Says which test values are still in force; only its button changes them."""
 
@@ -78,13 +82,13 @@ class LeftoverCores(QWidget):
             return
         if found.live:
             self.text.setText(
-                f"{failed}The last CPU tuning ended or was paused without putting the core values back. Still set: "
+                f"{failed}{_what(found)} ended or was paused without putting the core values back. Still set: "
                 f"{values_text(found.live)}. Before the tuning: {values_text(found.before)}. "
                 "Values that were not tested yet can crash the PC."
             )
         else:
             self.text.setText(
-                "The last CPU tuning ended or was paused without putting the core values back, "
+                f"{_what(found)} ended or was paused without putting the core values back, "
                 "and they cannot be read now. "
                 "Restart the PC to reset them."
             )

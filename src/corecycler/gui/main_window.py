@@ -58,6 +58,7 @@ from corecycler.gui.tool_prompt import ensure_tool
 from corecycler.gui.tuner_tab import TunerTab
 from corecycler.gui.widgets.core_grid import CoreGridWidget
 from corecycler.gui.widgets.leftover_cores import LeftoverCores
+from corecycler.gui.widgets.start_notes import StartNotes
 from corecycler.gui.zensmu_tab import ZenSmuTab
 from corecycler.history.context import detect_bios_change
 from corecycler.history.db import HistoryDB, adopt_legacy_root_db
@@ -251,6 +252,7 @@ class MainWindow(QMainWindow):
 
         # History database
         self._history_db: HistoryDB | None = None
+        self._crashed_runs = 0
         if self._settings.record_history:
             try:
                 self._history_db = HistoryDB()
@@ -263,6 +265,7 @@ class MainWindow(QMainWindow):
                 except Exception:
                     log.exception("Legacy root history adoption failed — continuing")
                 recovered = self._history_db.recover_incomplete_runs()
+                self._crashed_runs = len(recovered)
                 if recovered:
                     for run_id, started_at in recovered:
                         log.info("Recovered stale session id=%d started_at=%s, marked as crashed", run_id, started_at)
@@ -359,7 +362,16 @@ class MainWindow(QMainWindow):
         outer.insertWidget(1, self._leftover_cores)  # over the pages, so any page shows it
         QTimer.singleShot(0, self._leftover_cores.refresh)
 
+        self.start_notes = StartNotes()
+        outer.insertWidget(1, self.start_notes)
+        if self._crashed_runs:
+            self.start_notes.add(
+                "ZenWatt or the PC stopped during a stress test. The test is listed as crashed on the History tab."
+            )
+
         self._igpu_tab = IgpuTab()
+        for line in self._igpu_tab.start_notes:
+            self.start_notes.add(f"iGPU Tuning: {line}")
         self._igpu_tab.running_changed.connect(lambda _on: QTimer.singleShot(0, self._leftover_cores.refresh))
         self._tabs.addTab(self._igpu_tab, "iGPU Tuning")
 

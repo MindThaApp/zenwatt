@@ -129,6 +129,9 @@ def stop_scope(unit: str, run: Callable[..., subprocess.CompletedProcess] = subp
 
 def _systemctl() -> list[str]:
     path = shutil.which("systemctl")
+    if path and os.geteuid() != 0 and not os.environ.get("XDG_RUNTIME_DIR"):
+        # The background service has no login of its own; the user's may still run what the window left.
+        return ["env", f"XDG_RUNTIME_DIR=/run/user/{os.getuid()}", path, "--user"]
     return [path, *([] if os.geteuid() == 0 else ["--user"])] if path else []
 
 

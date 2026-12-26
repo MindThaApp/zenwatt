@@ -179,6 +179,10 @@ class ZenSmu:
             kw = {"input": stdin} if stdin is not None else {}
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False, **kw)
         except (OSError, subprocess.SubprocessError) as exc:
+            if argv[0] == "pkexec" and isinstance(exc, subprocess.TimeoutExpired):
+                from corecycler.access.setup import NO_ANSWER
+
+                return False, NO_ANSWER
             return False, f"zensmu failed: {exc}"
         msg = (proc.stderr or proc.stdout or "").strip()
         if not preview and "clamped" in msg:
@@ -187,6 +191,10 @@ class ZenSmu:
 
             board_limits.record(msg)
         if proc.returncode != 0:
+            from corecycler.access.setup import NOT_AUTHORIZED, refused
+
+            if argv[0] == "pkexec" and refused(proc.returncode, msg):
+                return False, NOT_AUTHORIZED
             return False, msg or f"zensmu exited with code {proc.returncode}"
         return True, msg or ("Planned operations shown" if preview else "Done")
 

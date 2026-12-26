@@ -170,7 +170,9 @@ class SMUTab(QWidget):
         self._reapply_spin.setRange(0, 1440)
         self._reapply_spin.setSuffix(" min")
         self._reapply_spin.setSpecialValueText("Off")
-        self._reapply_spin.setToolTip("In trust mode, re-send the written CO values every N minutes (Off = never)")
+        self._reapply_spin.setToolTip(
+            "In trust mode, re-send the written CO values every N minutes while ZenWatt is open (Off = never)"
+        )
         self._reapply_spin.valueChanged.connect(self._on_reapply_changed)
         trust_layout.addWidget(self._reapply_spin)
         self._trust_cb.toggled.connect(self._on_trust_toggled)

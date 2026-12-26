@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
@@ -149,6 +150,7 @@ class IgpuTab(QWidget):
         self._lock = None
         self.last_igpu_co: int | None = None
         self._build()
+        self.start_notes: list[str] = []
         self._clear_leftover()
         st = igt.load_state()
         for line in st.log[-50:] if st is not None else []:
@@ -452,6 +454,8 @@ class IgpuTab(QWidget):
                 f"Testing {prog['value']} ({prog['kind']}), {prog['left_s'] / 60:.1f} min left"
                 + (f", iGPU {temp:.0f} °C" if temp is not None else "")
             )
+        elif running and st is not None and st.inflight:  # the background service: only what it saved is known
+            self.live_label.setText(_since(st.inflight))
         else:
             self.live_label.setText("")
         idle = not running
@@ -674,30 +678,35 @@ class IgpuTab(QWidget):
             # Not while a CPU run's tested values may be set: the bar over the pages comes first.
             free = ok and not CoresBefore().pending()
             for line in limits.put_back(ask=False)[1] if power and free else ():
-                self._append(line)
+                self._note(line)
             clock = igt.put_clock_back(st, boot) if clocked else ""
             if clock:
-                self._append(clock)
+                self._note(clock)
                 if st.clock_before is None:
                     try:
                         igt.save_state(st)
                     except OSError as e:
-                        self._append(f"Could not save the iGPU tuning state: {e}")
+                        self._note(f"Could not save the iGPU tuning state: {e}")
         finally:
             lock.unlock()
         if not testing:
             if to_zero:
-                self._append(
+                self._note(
                     "The last run could not set the iGPU back to 0: it is at 0 now"
                     if ok
                     else f"The iGPU could not be set to 0 ({msg}); use Panic."
                     + (" The last run's power limits stay set." if power else "")
                 )
             return
-        self._append(
+        self._note(
             f"An iGPU test at {st.inflight.get('value')} ended without cleaning up: "
             + ("the iGPU is set back to 0" if ok else f"setting it to 0 failed ({msg}); use Panic")
         )
+
+    def _note(self, line: str) -> None:
+        """For the log here, and for the bar over the pages: nobody has this page open at start."""
+        self.start_notes.append(line)
+        self._append(line)
 
     def _problems(self, cfg: igt.IgpuTuneConfig, service: bool) -> list[str]:
         problems = self._preflight(cfg, zen=self._zen_obj())
@@ -998,6 +1007,13 @@ def _run_install(argv: list[str]) -> tuple[bool, str]:
         return False, str(e)
     tail = "\n".join((proc.stderr or proc.stdout or "").strip().splitlines()[-6:])
     return proc.returncode == 0, tail
+
+
+def _since(inflight: dict) -> str:
+    text = f"Testing {inflight.get('value')} ({inflight.get('kind')})"
+    started = inflight.get("started")
+    minutes = (time.time() - started) / 60 if isinstance(started, (int, float)) else -1
+    return f"{text} for {minutes:.0f} min" if minutes >= 0 else text
 
 
 def _service_wanted() -> bool:

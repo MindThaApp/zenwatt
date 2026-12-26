@@ -222,6 +222,7 @@ def stop_boot(zen, igpu_boot, boot_profile, run: Callable | None = None) -> tupl
     is still set is asked from systemd afterwards, not taken from the results.
     Only a password prompt that was not answered ends it early."""
     from corecycler.access.leftovers import ZENSMU_UNITS, unit_on
+    from corecycler.access.setup import NO_ANSWER, NOT_AUTHORIZED
     from corecycler.power.zensmu import PERSIST_ACTIONS
     from corecycler.service import SERVICE_NAME
     from corecycler.systemd_files import batched, one_refusal
@@ -237,19 +238,27 @@ def stop_boot(zen, igpu_boot, boot_profile, run: Callable | None = None) -> tupl
     def zensmu_units() -> dict[str, bool | None]:
         return {u: unit_on(u, run) for u in ZENSMU_UNITS}
 
+    no_password = "the password was not given"
+
     def persist(action: str) -> str:
-        return _try(lambda: zen.run_write(list(PERSIST_ACTIONS[action])))
+        why = _try(lambda: zen.run_write(list(PERSIST_ACTIONS[action])))
+        return no_password if why in (NOT_AUTHORIZED, NO_ANSWER) else why
 
+    apply_unit, enforce_unit = ZENSMU_UNITS
     if not zen.available():
-        zen_why = "ZenSMU is not installed"
+        zen_why = dict.fromkeys(ZENSMU_UNITS, "ZenSMU is not installed")
     elif refused:
-        zen_why = "not tried"
+        zen_why = dict.fromkeys(ZENSMU_UNITS, no_password)
     else:
-        zen_why = persist("disable")
-        if not zen_why and zensmu_units()["zensmu-enforce.service"]:
-            zen_why = persist("enforce-disable")
+        zen_why = {apply_unit: persist("disable"), enforce_unit: ""}
+        refused = zen_why[apply_unit] == no_password
+        if refused:
+            zen_why[enforce_unit] = no_password
+        elif zensmu_units()[enforce_unit]:
+            zen_why[enforce_unit] = persist("enforce-disable")
+            refused = zen_why[enforce_unit] == no_password
 
-    left, notes = [], []
+    left, unsure, notes = [], [], []
     for part, reason in zip(parts, why, strict=True):
         if on := part.units_on():
             left.append(f"{part.sets()}: {reason or 'systemd still starts it'}. {_by_hand(on)}")
@@ -258,20 +267,29 @@ def stop_boot(zen, igpu_boot, boot_profile, run: Callable | None = None) -> tupl
             notes.append(f"Not removed: {names} ({reason or 'unknown reason'}). Nothing starts it.")
     state = zensmu_units()
     if on := [u for u, is_on in state.items() if is_on]:
-        left.append(f"what ZenSMU saved: {zen_why or 'systemd still starts it'}. {_by_hand(on)}")
-    elif None in state.values():
-        left.append(f"perhaps what ZenSMU saved: systemd cannot be asked{f' ({zen_why})' if zen_why else ''}")
-    if unit_on(SERVICE_NAME, run):
+        reasons = "; ".join(dict.fromkeys(filter(None, (zen_why[u].rstrip(".") for u in on))))
+        left.append(f"what ZenSMU saved: {reasons or 'systemd still starts it'}. {_by_hand(on)}")
+    if None in state.values():
+        unsure.append("what ZenSMU saved")
+    tuning = unit_on(SERVICE_NAME, run)
+    if tuning is None:
+        unsure.append("Continue automatically after a crash in the Auto-Tuner")
+    if tuning:
         notes.append(
             "An unfinished tuning still goes on by itself after a restart. To stop that, untick "
             "Continue automatically after a crash in the Auto-Tuner."
         )
-    if left:
+    if left or unsure:
         head = ["The password was not given or not accepted."] if refused else []
-        head += ["Still set at boot:", *(f"- {line}" for line in left), "The rest is off."]
+        if left:
+            head += ["Still set at boot:", *(f"- {line}" for line in left)]
+        if unsure:
+            head.append(f"systemd did not answer, so this could not be checked: {', '.join(unsure)}.")
+        else:
+            head.append("The rest is off.")
     else:
         head = ["Off at boot and after sleep. What is in force now stays until the PC sleeps or restarts."]
-    return not left, "\n".join(head + notes)
+    return not left and not unsure, "\n".join(head + notes)
 
 
 def _by_hand(units: list[str]) -> str:

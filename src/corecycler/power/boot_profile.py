@@ -52,7 +52,7 @@ from typing import NamedTuple
 
 from corecycler.access import zenwatt_helper as templates
 from corecycler.systemd_files import MARKER as MARKER  # re-exported
-from corecycler.systemd_files import SystemdManaged
+from corecycler.systemd_files import SystemdManaged, once_done
 
 log = logging.getLogger(__name__)
 
@@ -443,6 +443,11 @@ class BootProfile(SystemdManaged):
             bits.append("the Curve Optimizer values")
         return ", ".join(bits) or "the CPU clock limits and Curve Optimizer values"
 
+    def _drop_guard(self) -> None:
+        """The crash guard goes last: while a unit can still set the values, it keeps them off."""
+        if not self.units_on() and not any(self._unit_p(u).exists() for u in _UNITS):
+            clear_co_guard()
+
     def _disable(self) -> tuple[bool, str]:
         self._systemctl("disable", *_ENABLED)  # absent when no limit was set
         try:
@@ -452,7 +457,7 @@ class BootProfile(SystemdManaged):
             return False, f"Could not remove startup files: {e}"
         ok, err = self._systemctl("daemon-reload")
         if ok and not self._dry:
-            clear_co_guard()  # nothing to guard any more
+            once_done(self._drop_guard)
         return (True, "No ZenWatt boot profile") if ok else (False, f"systemctl daemon-reload failed: {err}")
 
 

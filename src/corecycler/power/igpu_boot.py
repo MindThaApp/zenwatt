@@ -220,7 +220,7 @@ class IgpuBoot(SystemdManaged):
         if not ok:
             problems.append(err)
         if problems:
-            return False, "Startup apply removed, but systemctl reported: " + "; ".join(p for p in problems if p)
+            return False, "systemctl reported: " + "; ".join(p for p in problems if p)
         return True, "iGPU clock startup apply turned off"
 
 

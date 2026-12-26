@@ -969,7 +969,7 @@ def cmd_service(
     from PySide6.QtCore import QCoreApplication
 
     from corecycler import service as svc
-    from corecycler.engine import freq_cap
+    from corecycler.engine import containment, freq_cap
     from corecycler.history.db import HistoryDB
     from corecycler.tuner import persistence as tp
     from corecycler.tuner.config import TunerConfig
@@ -994,6 +994,9 @@ def cmd_service(
         stale_cap = freq_cap.restore_stale()
         if stale_cap:
             print(f"corecycler service: {stale_cap}", flush=True)
+        leftover = containment.stop_leftover_scopes()
+        if leftover:
+            print(f"corecycler service: {leftover}", flush=True)
         if request is not None and request["action"] in (svc.IGPU_START, svc.IGPU_RESUME):
             return _service_igpu(request, settings, sleep, uptime, igpu_run)
         if db is None:

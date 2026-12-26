@@ -54,6 +54,12 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - **Stop at boot** switches off the iGPU clock, the CPU clock limits and the Curve
   Optimizer values also when ZenSMU was removed or one part fails. It then checks what
   is still set at boot and names it. Before, the first failure left the rest on.
+- **Stop at boot** keeps the crash guard until the boot services are really gone. Before, a
+  cancelled password left them on without the guard, so Curve Optimizer values that had
+  crashed the PC could be set again at the next boot.
+- **Stop at boot** says when a password was cancelled at the ZenSMU step, no longer says the
+  rest is off when that could not be checked, and switches off ZenSMU's enforce service
+  also when the other one fails.
 - The Power & Clocks page shows what ZenWatt sets at boot also when ZenSMU was removed.
 - **Continue automatically after a crash** can test again: the background service gets its
   own place to lock a test to one core. Before, it depended on a desktop login it does not
@@ -65,6 +71,11 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - The bar that names untested values still set after a crash also shows with history turned off.
 - **All fans automatic** leaves a fan alone that disappeared and came back while it asked.
 - When LACT itself stops while a card is read, the page says so instead of naming the card.
+- What ZenWatt found or put right at start is said in a bar over the pages: a stress test that
+  was cut off, clock limits or loads left by a crash, an iGPU value set back to 0, boot
+  values that were skipped after a crash, and a paused iGPU clock re-check.
+- Values left by an undervolt check that was killed can be put back, like those of a tuning.
+- The iGPU Tuning page shows which value the background service is testing.
 - History opens also when the last minute could not be saved, and says so.
 
 ### Documentation (2026-12-26 what is set, and when)

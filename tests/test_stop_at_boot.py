@@ -121,7 +121,7 @@ def test_a_cancelled_password_is_asked_once_and_all_is_named(tmp_path, as_user):
 def test_what_cannot_be_checked_is_not_called_off(tmp_path, as_user):  # noqa: F811
     run, ig, bp = _set_up(tmp_path, no_systemd=True)
     ok, text = _stop(_zen(installed=False), run, ig, bp)
-    assert not ok and "perhaps what ZenSMU saved" in text and "iGPU" not in text
+    assert not ok and "could not be checked: what ZenSMU saved" in text and "iGPU" not in text
 
 
 def test_the_page_says_what_is_left(tmp_path, as_user, qapp):  # noqa: F811
@@ -166,7 +166,7 @@ def test_a_file_that_stays_is_named_but_sets_nothing(tmp_path, as_user):  # noqa
 def test_zensmu_that_cannot_be_checked_is_not_called_off(tmp_path, as_user):  # noqa: F811
     run, ig, bp = _set_up(tmp_path, no_systemd=True)
     ok, text = _stop(_zen(), run, ig, bp)
-    assert not ok and "perhaps what ZenSMU saved" in text
+    assert not ok and "could not be checked: what ZenSMU saved" in text
 
 
 def test_enforce_is_switched_off_too(tmp_path, as_user):  # noqa: F811
@@ -214,3 +214,85 @@ def test_a_password_prompt_left_open_is_not_repeated(tmp_path, as_user):  # noqa
     ig._run = bp._run = slow
     ok, _text = _stop(_zen(), run, ig, bp)
     assert not ok and len(asked) == 1
+
+
+# -- the guard that keeps crashing values from being set at the next boot -------
+
+
+@pytest.fixture
+def tripped(tmp_path, monkeypatch):
+    guard = tmp_path / "boot-co-guard.json"
+    guard.write_text('{"boot_id": "an earlier boot"}')
+    monkeypatch.setattr(boot_profile, "GUARD", guard)
+    assert boot_profile.co_guard_tripped()
+    return guard
+
+
+@pytest.mark.parametrize("how", ["dismissed", "a unit that stays", "older helper"])
+def test_the_crash_guard_stays_while_the_units_are_on(tmp_path, as_user, tripped, monkeypatch, how):  # noqa: F811
+    if how == "older helper":
+        monkeypatch.setattr("corecycler.systemd_files._helper_can_batch", lambda: False)
+    stays = how == "a unit that stays"
+    run, ig, bp = _set_up(tmp_path, dismissed=not stays, stuck=(h.CPU_CLOCK_UNIT,) if stays else ())
+    ok, _text = _stop(_zen(), run, ig, bp)
+    assert not ok and bp.units_on() and boot_profile.co_guard_tripped()
+
+
+def test_the_crash_guard_goes_with_the_units(tmp_path, as_user, tripped):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path)
+    assert _stop(_zen(), run, ig, bp)[0] and not tripped.exists()
+
+
+# -- true words -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("action", ["disable", "enforce-disable"])
+def test_a_password_cancelled_at_zensmu_is_not_a_zensmu_fault(
+    tmp_path, as_user, monkeypatch, action, late  # noqa: F811
+):
+    from corecycler.power import zensmu as zs
+
+    run, ig, bp = _set_up(tmp_path, zensmu_on=ZEN)
+    asked = []
+
+    def pkexec(argv, **_kw):
+        asked.append(argv)
+        if action in argv:
+            if late:
+                raise subprocess.TimeoutExpired(argv, 330)
+            return subprocess.CompletedProcess(argv, 126, "", "")
+        run.zensmu_on.discard(ZEN[0])
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    zen = zs.ZenSmu()
+    monkeypatch.setattr(zen, "binary", lambda: "/usr/bin/zensmu")
+    monkeypatch.setattr(zen, "available", lambda: True)
+    monkeypatch.setattr(zs, "helper_write_argv", lambda args: (["pkexec", ADMIN, "zensmu-persist", *args], None))
+    monkeypatch.setattr(zs.subprocess, "run", pkexec)
+    ok, text = _stop(zen, run, ig, bp)
+    assert not ok and "password was not given or not accepted" in text and "code 126" not in text
+    assert "Nothing was changed" not in text and "not tried" not in text  # the other parts did go off
+    assert len(asked) == (1 if action == "disable" else 2)  # a cancelled prompt does not come back
+
+
+def test_enforce_goes_off_also_when_the_other_part_fails(tmp_path, as_user):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path, zensmu_on=ZEN)
+    zen = _zen()
+
+    def write(args):
+        if "enforce-disable" in args:
+            run.zensmu_on.discard(ZEN[1])
+            return True, ""
+        return False, "smu busy"
+
+    zen.run_write.side_effect = write
+    ok, text = _stop(zen, run, ig, bp)
+    assert not ok and "smu busy" in text and ZEN[0] in text and ZEN[1] not in text
+
+
+def test_the_rest_is_not_called_off_when_systemd_cannot_be_asked(tmp_path, as_user):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path, no_systemd=True)
+    ok, text = _stop(_zen(), run, ig, bp)
+    assert not ok and "The rest is off" not in text and "Still set" not in text
+    assert "could not be checked" in text and "Auto-Tuner" in text

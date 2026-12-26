@@ -326,6 +326,49 @@ def default_cores() -> list[int]:
     return sorted(detect_topology().cores)
 
 
+class RecordedWriter:
+    """Writes CO and keeps what the cores had in the same record a tuning run
+    keeps, so that the app can offer it back when the check is killed."""
+
+    def __init__(self, smu) -> None:
+        from corecycler.tuner.cores_before import CoresBefore
+
+        self._smu, self._record = smu, CoresBefore()
+        # What an unfinished run left there is not ours to change.
+        self._ours = not self._record.pending()
+        self._held: dict[int, int] | None = None
+
+    def __call__(self, values: dict[int, int]) -> bool:
+        values = dict(sorted(values.items()))
+        if self._ours:
+            if self._held is None:
+                try:
+                    others = self._record.begin(0, self._smu, values)
+                except OSError as e:
+                    raise CoEffectError(f"The values set now could not be saved first: {e}") from e
+                self._record.over()  # not "ours": the timed re-apply must not write in between
+                self._held = {}
+                for core, value in others.items():  # what a sleep took from a finished run
+                    if self._smu.set_co_offset(core, value):
+                        self._record.forget(core)
+            for core, value in values.items():
+                self._record.writing(core, value, self._held.get(core))
+                self._held[core] = value
+        return not self._smu.set_co_offsets(values)
+
+    def before(self) -> dict[int, int]:
+        """What the cores held before the check, where that could be read."""
+        if self._held is None:
+            return {}
+        was = (self._record.load() or {}).get("before", {})
+        return {c: v for c in self._held if type(v := was.get(str(c))) is int}
+
+    def done(self) -> None:
+        """Every core is back at its earlier value."""
+        if self._held is not None:
+            self._record.end(self._held, back=True)
+
+
 def default_writer() -> Callable[[dict[int, int]], bool]:
     """Write CO through the same path the tuner uses (RyzenSMU, trust mode)."""
     from corecycler.cli import _build_smu
@@ -336,10 +379,7 @@ def default_writer() -> Callable[[dict[int, int]], bool]:
     if smu is None:
         raise CoEffectError("Per-core Curve Optimizer writes are not available on this machine.")
 
-    def write(values: dict[int, int]) -> bool:
-        return not smu.set_co_offsets(dict(sorted(values.items())))
-
-    return write
+    return RecordedWriter(smu)
 
 
 def default_previous() -> dict[int, int]:
@@ -479,7 +519,8 @@ def measure_effect(
                     res.test.append(phase(f"Round {i}/{rounds} test", offset))
         finally:
             if touched:
-                restore = {c: prev.get(c, 0) for c in touched}
+                was = write.before() if isinstance(write, RecordedWriter) else {}
+                restore = {c: was.get(c, prev.get(c, 0)) for c in touched}
                 try:
                     ok = write(restore)
                 except Exception:
@@ -488,6 +529,8 @@ def measure_effect(
                 if not ok:
                     res.warnings.append(f"Could not restore the earlier CO values ({restore}). Check them.")
                     log.error("CO restore failed: %s", restore)
+                elif isinstance(write, RecordedWriter):
+                    write.done()
         if offset != wanted:
             res.warnings.append(f"Offset limited to {offset} to stay inside proven-safe territory.")
         judge(res)

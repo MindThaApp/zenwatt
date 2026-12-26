@@ -48,13 +48,15 @@ def batched[T](fn: Callable[[], T]) -> tuple[T, str | None]:
     batch."""
     if getattr(_batch, "ops", None) is not None or os.geteuid() == 0 or not _helper_can_batch():
         return fn(), None
-    _batch.ops, _batch.run = [], None
+    _batch.ops, _batch.run, _batch.after = [], None, []
     try:
         out = fn()
-        ops, run = _batch.ops, _batch.run
+        ops, run, after = _batch.ops, _batch.run, _batch.after
     finally:
         _batch.ops = None
     if not ops:
+        for step in after:
+            step()
         return out, None
     if _refusal():
         return out, _refusal()
@@ -65,7 +67,18 @@ def batched[T](fn: Callable[[], T]) -> tuple[T, str | None]:
     _note_refusal(code, err)
     if code != 0:
         return out, (err or so).strip() or f"exit {code}"
+    for step in after:
+        step()
     return out, None
+
+
+def once_done(step: Callable[[], None]) -> None:
+    """Run ``step`` when the admin commands before it really went through: now,
+    or inside batched() after its one helper run. Never when that run fails."""
+    if in_batch():
+        _batch.after.append(step)
+    else:
+        step()
 
 
 @contextlib.contextmanager

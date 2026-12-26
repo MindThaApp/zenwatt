@@ -591,6 +591,11 @@ def main() -> int:
     tools.load_configured_paths()
 
     window = MainWindow()
+    from corecycler.gui.widgets.start_notes import boot_notes, worth_saying
+
+    window.start_notes.add(worth_saying(stale_cap))
+    window.start_notes.add(leftover)
+    window.start_notes.look(boot_notes)
 
     auto_resume_delay = _parse_auto_resume(sys.argv[1:])
     if auto_resume_delay is not None:

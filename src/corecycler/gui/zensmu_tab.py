@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from corecycler.access.leftovers import ZENSMU_UNITS, unit_on
 from corecycler.config.paths import user_home
 from corecycler.config.settings import load_settings
 from corecycler.engine.execution import _suspended_seconds
@@ -608,7 +610,7 @@ class ZenSmuTab(QWidget):
         )
         self._prof_noboot_btn = self._button(
             "Stop at boot",
-            "Apply nothing at boot: disables zensmu-apply.service, the iGPU startup cap and the service that sets "
+            "Apply nothing at boot: disables ZenSMU's boot services, the iGPU startup cap and the service that sets "
             "CPU clock limits and Curve Optimizer values. The profile files stay.",
             self._stop_at_boot,
             row,
@@ -1233,9 +1235,10 @@ class ZenSmuTab(QWidget):
         if not access_dialog.ensure_access(self, "change boot services"):
             return
         text = (
-            "Apply nothing at boot?\n\nDisables zensmu-apply.service and removes the iGPU startup cap and the "
-            "service that sets CPU clock limits and Curve Optimizer values. The profile files and the live "
-            "settings stay."
+            "Apply nothing at boot?\n\nDisables zensmu-apply.service and zensmu-enforce.service, and removes the "
+            "iGPU startup cap and the service that sets CPU clock limits and Curve Optimizer values. The profile "
+            "files and the live settings stay. Automatic profile switching and Continue automatically after a "
+            "crash have their own switches and stay as they are."
         )
         if QMessageBox.question(self, "Stop at boot", text) != QMessageBox.StandardButton.Yes:
             return
@@ -1246,6 +1249,8 @@ class ZenSmuTab(QWidget):
         self._boot, self._boot_prof = self._igpu_boot.status(), self._boot_profile.status()
         if ok:
             self._zensmu_on = False
+        elif not self._zen.available():  # its own status cannot be read any more
+            self._zensmu_on = unit_on(ZENSMU_UNITS[0], subprocess.run)
         self._show_boot_summary()
         if not ok:
             QMessageBox.warning(self, "Stop at boot", text)

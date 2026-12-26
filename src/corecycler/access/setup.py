@@ -102,11 +102,22 @@ def helper_argv(role: str, *args: str) -> list[str]:
     return ["pkexec", access.ROLE_PATHS[role], *args]
 
 
+NOT_AUTHORIZED = "Not authorized (the password prompt was cancelled or refused). Nothing was changed."
+
+NO_ANSWER = "The password was not given in time, or the step took too long."
+
+
+def refused(code: int, err: str) -> bool:
+    """pkexec itself ended without running the program: dismissed, or not authorized."""
+    ours = not err.strip() or "as another user" in err or "ot authorized" in err or "dismissed" in err
+    return code in (_PKEXEC_DISMISSED, _PKEXEC_NOT_AUTHORIZED) and ours
+
+
 def _result(proc: subprocess.CompletedProcess, done: str) -> tuple[bool, str]:
     if proc.returncode == 0:
         return True, (proc.stdout or "").strip() or done
     if proc.returncode in (_PKEXEC_DISMISSED, _PKEXEC_NOT_AUTHORIZED):
-        return False, "Not authorized (the password prompt was cancelled or refused). Nothing was changed."
+        return False, NOT_AUTHORIZED
     return False, (proc.stderr or proc.stdout or "").strip() or f"failed with code {proc.returncode}"
 
 
