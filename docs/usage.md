@@ -274,6 +274,12 @@ tab, or with `"session_igpu_mhz"` in a `--config` file. If one cannot be
 applied, the session does not start. The values are recorded with the session and its
 tested setup, so the results are known to be proven at those clocks.
 
+**Stop** puts Fmax and the power limits back to what they were before the session, once every core
+is back at its own value. While a session is paused they stay set; Resume and then Stop puts them
+back. Limits over 100 W ask for the administrator password. A finished session keeps them,
+because its values were proven with them, and the log names the earlier values. Sleep or a restart
+resets them; resuming the session sets them again.
+
 ### Editing resume values
 
 The unfinished-session panel lists each core's phase, its proven value and a

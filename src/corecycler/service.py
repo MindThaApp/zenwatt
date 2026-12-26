@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 from corecycler.config.paths import as_user, atomic_write, hand_back_tree, mkdir_for_user, user_home
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
 log = logging.getLogger(__name__)
 
@@ -202,6 +202,7 @@ def take_pause_request() -> bool:
 _POWER_KEYS = (("stapm_w", "stapm", "STAPM"), ("slow_w", "slow", "Slow"), ("fast_w", "fast", "Fast"))
 _FMAX_SLACK_MHZ = 25
 _WATT_SLACK = 1
+ZENSMU_GUARD_W = 100
 
 
 def parse_limits(text: str) -> dict:
@@ -221,6 +222,19 @@ def parse_limits(text: str) -> dict:
 
 def _differs(want: float, have: float | None, slack: float) -> bool:
     return have is None or abs(want - have) > slack
+
+
+def needs_password(watts: Iterable[float]) -> bool:
+    """ZenSMU takes limits over 100 W only with --allow-extreme, which asks for the administrator password."""
+    return max(watts, default=0) > ZENSMU_GUARD_W
+
+
+def write_watts(zen, want: dict) -> tuple[bool, str]:
+    """Write power limits that were in force before (so never refused for being high)."""
+    from corecycler.power import zensmu
+
+    args = zensmu.apu_set_args(want)
+    return zen.run_write(args, allow_extreme=True) if needs_password(want.values()) else zen.run_write(args)
 
 
 def reapply_limits(
@@ -266,7 +280,7 @@ def reapply_limits(
                     f"Recorded {label} limit {want[arg]} W is outside "
                     f"{zensmu.MIN_WATTS}-{zensmu.MAX_WATTS} W; not re-applied"
                 ]
-        ok, msg = zen.run_write(zensmu.apu_set_args(want))
+        ok, msg = write_watts(zen, want)
         if not ok:
             return False, [f"Power limits could not be re-applied: {msg}"]
         lines.append(

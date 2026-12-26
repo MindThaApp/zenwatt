@@ -187,12 +187,14 @@ install_fans() {
 }
 
 uninstall_app() {
+  local told=
   # First, while its program is still here: root helpers, rules and boot services.
   if [ -e "$ADMIN_HELPER" ]; then
     say "Hardware access and boot services (asks for your password)"
     if [ -e "${ADMIN_HELPER%admin}hw" ] && [ -e "${ADMIN_HELPER%admin}extreme" ] &&
       "$VENV/bin/python" -c "import corecycler.cli" 2>/dev/null; then
       "$VENV/bin/corecycler" access remove || die "hardware access was not removed, so nothing else was. Run this again."
+      told=1 # it also says which settings stay
     else
       pkexec "$ADMIN_HELPER" uninstall || die "hardware access was not removed, so nothing else was. Run this again."
     fi
@@ -200,6 +202,9 @@ uninstall_app() {
   rm -f "$LAUNCHER" "$DESKTOP" "$ICON"
   echo "Removed the app menu entry and the zenwatt command."
   echo "Your settings and $APP_DIR are still there."
+  if [ -z "$told" ] && [ -f "$APP_DIR/src/corecycler/access/leftovers.py" ]; then
+    python3 -I "$APP_DIR/src/corecycler/access/leftovers.py" || true
+  fi
   if compgen -G "/etc/systemd/system/corecycler-*" >/dev/null; then
     echo "Some boot services are too. To list them: systemctl list-unit-files 'corecycler-*'"
   fi

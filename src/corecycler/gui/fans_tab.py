@@ -42,6 +42,8 @@ CONNECT_STEPS = (
     "3. Paste it here."
 )
 
+KEPT = "Applied. CoolerControl keeps this after sleep and a restart, also without ZenWatt."
+
 
 class FanBox(QGroupBox):
     """One fan: its speed now and how it is driven."""
@@ -367,7 +369,7 @@ class FansTab(ServicePage):
                 if box := self._boxes.get(key):  # it may be gone by now
                     box.fan = replace(box.fan, plan=plan)  # known already, before the next reading
                     box.edited = False
-            self._say("Not applied: " + " ".join(failed) if failed else "Applied.", bad=bool(failed))
+            self._say("Not applied: " + " ".join(failed) if failed else KEPT, bad=bool(failed))
             if read_only:
                 self._ask_token(True)
             self.refresh()

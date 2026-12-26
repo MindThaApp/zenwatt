@@ -256,7 +256,7 @@ def enforced_text(boot: BootStatus | None, live_mhz: int | None = None) -> tuple
     ``live_mhz`` None means the iGPU runs automatic (or is unknown).
     """
     if boot is None or not boot.enabled or boot.mhz is None:
-        return "Off: an iGPU clock set here lasts until reboot.", False
+        return "Off: an iGPU clock set here lasts until the PC sleeps or restarts.", False
     when = "at boot and after sleep"
     if boot.check_minutes:
         when = f"at boot, after sleep and every {boot.check_minutes} min"

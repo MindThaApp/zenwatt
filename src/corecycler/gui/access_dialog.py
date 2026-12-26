@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from corecycler import access
+from corecycler.access import leftovers
 from corecycler.access import setup as access_setup
 from corecycler.access import zenwatt_helper as helper
 
@@ -291,7 +292,7 @@ class AccessSetupDialog(QDialog):
             return
         self._status.setText(
             "Hardware access removed. ZenWatt stays in read-only mode until it is set up again "
-            "(your group membership ends at the next login)."
+            "(your group membership ends at the next login).\n\nWhat stays:\n- " + "\n- ".join(leftovers.lines())
         )
         self.remove_btn.setVisible(False)
         self.setup_btn.setVisible(False)

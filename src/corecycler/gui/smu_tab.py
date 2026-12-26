@@ -198,7 +198,7 @@ class SMUTab(QWidget):
 
         # warning
         warn = QLabel(
-            "\u26a0 CO offsets set via SMU are VOLATILE \u2014 they reset on reboot. "
+            "\u26a0 CO offsets set via SMU are VOLATILE \u2014 they reset when the PC sleeps or restarts. "
             "Use BIOS for persistent values. Requires ryzen_smu kernel module and root access."
         )
         warn.setWordWrap(True)
@@ -381,7 +381,7 @@ class SMUTab(QWidget):
             f"Confirm CO Write{dry_tag}",
             f"{detail}\n\n"
             "This will modify CPU voltage curve settings via the SMU.\n"
-            "  \u2022 Values are VOLATILE and reset on reboot.\n"
+            "  \u2022 Values are VOLATILE and reset when the PC sleeps or restarts.\n"
             "  \u2022 Your BIOS PBO settings are NOT affected.\n"
             "  \u2022 Incorrect values may cause instability until next reboot.\n\n"
             "Continue?",
@@ -618,7 +618,7 @@ class SMUTab(QWidget):
             "Backup Complete",
             f"Saved CO offsets for {len(backup)} cores.\n"
             "Use 'Restore Backup' to revert within this session.\n\n"
-            "Note: CO values are volatile and reset on reboot regardless.",
+            "Note: CO values reset when the PC sleeps or restarts anyway.",
         )
 
     def _restore_co(self) -> None:

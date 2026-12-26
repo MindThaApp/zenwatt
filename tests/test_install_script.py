@@ -229,3 +229,19 @@ def test_the_fans_step_says_running_when_it_is(pc):
     r = pc.run("all")
     assert r.returncode == 0 and "CoolerControl is running" in r.stdout and "warning" not in r.stderr
     assert (pc.system / "usr/share/keyrings/coolercontrol-archive-keyring.gpg").read_text() == "key\n"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_uninstall_says_that_zensmu_still_sets_its_profile_at_every_start(pc, enabled):
+    _installed(pc)
+    folder = pc.app / "src/corecycler/access"
+    folder.mkdir(parents=True)
+    shutil.copy(SCRIPT.parent / "src/corecycler/access/leftovers.py", folder)
+    word = "enabled" if enabled else "disabled"
+    pc.tool("systemctl", f'echo "systemctl $*" >> {pc.log}; [ "$2" != zensmu-apply.service ] || echo {word}')
+    r = pc.run("uninstall")
+    assert r.returncode == 0, r.stderr
+    assert "stay until the PC restarts" in r.stdout
+    assert ("sudo systemctl disable zensmu-apply.service" in r.stdout) is enabled
+    assert "zensmu-enforce" not in r.stdout and "LACT" not in r.stdout
+    assert "disable" not in pc.log.read_text()  # it only says so

@@ -421,7 +421,7 @@ class Supervisor:
 
     def _apply_mce_events(self, runs: list[_LaneRun], start: float) -> bool:
         events = self.detector.check_mce()
-        if not events:
+        if not events or self._sleep.fault():  # a wake-up logs lines too: the next pass ends the run
             return False
         self.observed.extend(events)
         cpu_to_run = {cpu: run for run in runs for cpu in run.lane.cpus}
@@ -617,8 +617,14 @@ class Supervisor:
                 containment.stop_scope(run.unit)
         for run in runs:
             self._drain(run)
+        # First: waking up can log lines, and end tools, in ways that look like a fault of the core.
         drained = self.detector.check_mce(final=True)
-        if drained:
+        fault = self._sleep.fault()
+        if fault:
+            for run in runs:
+                if run.verdict is None or run.verdict.passed:
+                    self._fail(run, fault, start, error_type="startup")
+        elif drained:
             self.observed.extend(drained)
             cpu_to_run = {cpu: r for r in runs for cpu in r.lane.cpus}
             for event in drained:
@@ -713,16 +719,20 @@ def watch_idle(
                 return f"MCE during {phase}: {event.message}"
         return None
 
+    def fault(*, final: bool = False) -> str | None:
+        error = hardware_error(final=final)
+        return sleep_watch.fault() or error  # waking up can log lines that look like a hardware error
+
     while time.monotonic() - start < duration and not stop_event.is_set():
         if not thermal.safe():
             stop_event.set()
             return f"CPU temperature exceeded {thermal.max_temperature} C safety limit during {phase}"
-        error = hardware_error() or sleep_watch.fault()
+        error = fault()
         if error:
             return error
         remaining = duration - (time.monotonic() - start)
         stop_event.wait(min(poll_interval, max(0.0, remaining)))
-    return hardware_error(final=True) or sleep_watch.fault()
+    return fault(final=True)
 
 
 def classify_error(msg: str | None) -> str:

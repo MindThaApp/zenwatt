@@ -40,6 +40,7 @@ ROWS = (
     ("core_offset", "Core clock offset", " MHz", "Shifts the core clock the card aims for."),
     ("max_memory_clock", "Maximum memory clock", " MHz", "Too high causes errors or a crash."),
 )
+KEPT = "Settings kept. LACT sets them again after sleep and a restart, also without ZenWatt."
 BUSY_TEXT = "Settings are locked while a test or tuning runs."
 
 
@@ -184,7 +185,7 @@ class LactTab(ServicePage):
             elif error is not None:
                 self._say(f"LACT went back to the previous settings: {error}", bad=True)
             else:
-                self._say("Settings kept." if what == "keep" else "Previous settings are back.")
+                self._say(KEPT if what == "keep" else "Previous settings are back.")
             self.refresh()
         self._sync_buttons()
 

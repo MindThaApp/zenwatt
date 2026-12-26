@@ -331,7 +331,7 @@ def test_the_page_shows_fans_and_applies_a_change(tab, service):
     wait(lambda: not tab._reading)
     assert fan1.speed.value() == 70  # a refresh does not undo typing
     tab.apply_btn.click()
-    wait(lambda: tab.status.text() == "Applied." and not tab._reading)
+    wait(lambda: tab.status.text() == fans_tab.KEPT and not tab._reading)
     assert service.settings == {"fan1": {"speed_fixed": 70}}
     assert not tab.apply_btn.isEnabled() and tab.auto_btn.isEnabled()
 
@@ -351,7 +351,7 @@ def test_a_curve_follows_the_cpu_and_full_speed_is_fixed(tab, service):
     assert "must not slow down" in tab.status.text() and not service.writes
     fan1.points[40].setValue(35)
     tab.apply_btn.click()
-    wait(lambda: tab.status.text() == "Applied." and not tab._reading)
+    wait(lambda: tab.status.text() == fans_tab.KEPT and not tab._reading)
     assert fan1.fan.plan.curve[40] == 35 and fan1.fan.plan.source == (CPU, "Tctl")
 
 
@@ -507,7 +507,7 @@ def test_a_stopped_fan_shows_its_real_speed(tab, service):
     assert "at least 20%" in tab.status.text() and service.writes == []
     fan1.speed.setValue(60)
     tab.apply_btn.click()
-    wait(lambda: tab.status.text() == "Applied." and not tab._reading)
+    wait(lambda: tab.status.text() == fans_tab.KEPT and not tab._reading)
     assert fan1.speed.minimum() == 20
     assert "below" not in fan1.notice.text() and "however hot" in fan1.notice.text()
 
@@ -527,7 +527,7 @@ def test_all_automatic_right_after_apply_leaves_no_fan_out(tab, service, monkeyp
     pick(box["fan1"], cc.FIXED)
     monkeypatch.setattr(tab, "refresh", lambda: None)  # the next read is still on its way
     tab.apply_btn.click()
-    wait(lambda: tab.status.text() == "Applied.")
+    wait(lambda: tab.status.text() == fans_tab.KEPT)
     pick(box["fan1"], cc.AUTO)
     assert box["fan1"].edited
     tab.auto_btn.click()
@@ -752,7 +752,7 @@ def test_a_refused_token_stops_the_rest_of_the_work(tab, client, service):
 def test_a_fan_that_goes_away_while_applying_is_no_error(tab):
     opened(tab)
     tab._on_finished("apply", ([(("gone", "fan9"), cc.Plan())], [], False), None)
-    assert tab.status.text() == "Applied."
+    assert tab.status.text() == fans_tab.KEPT
 
 
 def test_another_fan_appearing_keeps_unsaved_changes(tab, monkeypatch):

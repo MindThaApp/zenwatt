@@ -74,6 +74,7 @@ from corecycler.tuner import retest as rt
 from corecycler.tuner.config import DEFAULT_FREQUENCY_STEPS, TunerConfig
 from corecycler.tuner.engine import TunerEngine, _rebooted_since
 from corecycler.tuner.estimate import confirm_seconds, estimate_seconds, format_duration, format_estimate
+from corecycler.tuner.session_limits import LimitsBefore
 from corecycler.tuner.state import TunerPhase
 
 if TYPE_CHECKING:
@@ -988,7 +989,8 @@ class TunerTab(QWidget):
         box.setToolTip(
             "Applied before the session starts and recorded with it: the tuned values\n"
             "are proven at these settings. A box you have not changed shows the value\n"
-            "in force now, and that value is kept."
+            "in force now, and that value is kept. Stop puts Fmax and power back as they were;\n"
+            "a finished session keeps them, until the PC sleeps or restarts."
         )
         form = QFormLayout(box)
         form.setSpacing(6)
@@ -1215,7 +1217,7 @@ class TunerTab(QWidget):
             "crashes.\n\n"
             "Positive CO offsets increase voltage and can degrade or damage "
             "hardware (especially V-Cache / X3D processors).\n\n"
-            "Values are volatile and reset on reboot.\n\n"
+            "Values reset when the PC sleeps or restarts.\n\n"
             "Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1324,7 +1326,7 @@ class TunerTab(QWidget):
             "Re-test changes",
             "The re-test applies the tested Curve Optimizer values and runs only the ticked tests. "
             "A core that fails is backed off toward stock and confirmed again.\n\n"
-            "Values are volatile and reset on reboot.\n\n"
+            "Values reset when the PC sleeps or restarts.\n\n"
             "Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -2170,9 +2172,13 @@ class TunerTab(QWidget):
                 "the PC has not rebooted since then, so the app stopping is not "
                 "counted as a crash and the core that was under test is simply re-tested"
             )
-        self._summary_advice.setText(
-            f"Resume continues from here ({crash}). Start tuning begins a new session from your settings."
-        )
+        advice = f"Resume continues from here ({crash}). Start tuning begins a new session from your settings."
+        if LimitsBefore("cpu").load() is not None:
+            advice += (
+                " Fmax or power limits from a session may still be set: Resume and then Stop puts the earlier "
+                "ones back, and sleep or a restart resets them."
+            )
+        self._summary_advice.setText(advice)
         states = tp.load_core_states(self._db, sid)
         under_test = {cs.core_id: cs.current_offset for cs in states.values() if cs.in_test}
         for core_id, value in tp.journal_suspects(self._db, sid):
@@ -2458,7 +2464,7 @@ class TunerTab(QWidget):
     def force_stop(self) -> None:
         """Force-stop the tuner engine and its worker — called on app exit."""
         if self._engine:
-            self._engine.abort()
+            self._engine.abort(ask=False)
 
     @property
     def is_running(self) -> bool:

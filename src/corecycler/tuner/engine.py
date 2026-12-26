@@ -51,11 +51,13 @@ from .config import TunerConfig
 from .state import CoreState, TunerPhase
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from corecycler.engine.backends.base import StressBackend
     from corecycler.engine.memory_budget import MemoryBudget
     from corecycler.engine.topology import CPUTopology
+    from corecycler.history.context import SystemContext
     from corecycler.history.db import HistoryDB
     from corecycler.smu.driver import RyzenSMU
 
@@ -404,7 +406,7 @@ class _SoakWorker(QThread):
             sleep_watch = SleepWatch()
             start = time.monotonic()
             events: list[MCEEvent] = []
-            while time.monotonic() - start < self._duration and not self._stop.is_set():
+            while time.monotonic() - start < self._duration and not self._stop.is_set() and not sleep_watch.slept():
                 events.extend(self.detector.check_mce())
                 if events:
                     break
@@ -412,6 +414,8 @@ class _SoakWorker(QThread):
             events.extend(self.detector.check_mce(final=True))
             elapsed = time.monotonic() - start
             fault = sleep_watch.fault()
+            if fault:  # waking up can log lines that look like a hardware error
+                events.clear()
             if fault is None and elapsed < self._duration:
                 fault = "Soak stopped before it was over: verdict unavailable"
             if events:
@@ -550,6 +554,9 @@ class TunerEngine(QObject):
         # for the session record; injectable for tests.
         self._apply_session_limits = session_limits.apply_session_limits
         self._read_igpu_cap = session_limits.read_igpu_cap
+        self._limits_before = session_limits.LimitsBefore("cpu", read=lambda: self._read_limits())
+        self._limits_slept = False
+        self._start_failed: Callable[[], None] = self._write_limits_back
 
         # Clamp max_offset to CPU generation range
         if smu is not None:
@@ -582,8 +589,6 @@ class TunerEngine(QObject):
         if blocked:
             self.log_message.emit(blocked)
             return
-        from corecycler.history.context import capture_system_context, find_or_create_context
-
         self._retest = None
         self._abort_requested = False
         self._paused = False
@@ -612,19 +617,7 @@ class TunerEngine(QObject):
         if not self._session_limits_applied():
             return
 
-        # Capture system context
-        num_cores = len(self._topology.cores)
-        ctx = capture_system_context(self._smu, num_cores)
-        context_id = find_or_create_context(self._db, ctx)
-
-        # Create session
-        self._session_id = tp.create_session(
-            self._db,
-            self._config,
-            bios_version=ctx.bios_version,
-            cpu_model=self._topology.model_name,
-            context_id=context_id,
-        )
+        ctx = self._new_session()
 
         # Initialize core states
         cores = self._get_cores_to_test()
@@ -694,8 +687,6 @@ class TunerEngine(QObject):
         their first planned tier; every other core keeps its tested value and
         is done. Validation runs only the planned stages.
         """
-        from corecycler.history.context import capture_system_context, find_or_create_context
-
         blocked = cpu_online.cores_blocked()
         if blocked:
             self.log_message.emit(blocked)
@@ -734,15 +725,7 @@ class TunerEngine(QObject):
         if not self._session_limits_applied():
             return
 
-        ctx = capture_system_context(self._smu, len(self._topology.cores))
-        context_id = find_or_create_context(self._db, ctx)
-        self._session_id = tp.create_session(
-            self._db,
-            self._config,
-            bios_version=ctx.bios_version,
-            cpu_model=self._topology.model_name,
-            context_id=context_id,
-        )
+        self._new_session()
         tp.set_session_retest(self._db, self._session_id, json.dumps(spec))
         self._retest = spec
 
@@ -779,15 +762,81 @@ class TunerEngine(QObject):
         self._note_ignored_igpu_clock()
         if not session_limits.wanted(self._config):
             return True
+        cfg = self._config
+        earlier = self._limits_before.load() is not None  # a session of this boot that never ended
         try:
-            ok, lines = self._apply_session_limits(self._config)
+            self._limits_before.remember(self._chosen_limits())
+            ok, lines = self._apply_session_limits(cfg)
         except Exception as e:
             ok, lines = False, [f"Session limits could not be applied: {e}"]
         for line in lines:
             self.log_message.emit(line)
+        self._limits_before.in_force()
+        self._start_failed = self._keep_started_limits if earlier else self._write_limits_back
         if not ok:
+            self._start_failed()  # one of them may have been set
             self.log_message.emit("Cannot start: the session's Fmax or power settings were not applied.")
         return ok
+
+    def _chosen_limits(self) -> list[str]:
+        """The limits this session sets itself."""
+        keys = ["fmax_mhz"] if self._config.session_fmax_mhz else []
+        return keys + (list(session_limits.POWER) if self._config.session_power_w else [])
+
+    def _new_session(self) -> SystemContext:
+        """Create the session's row; when that fails its limits do not stay behind."""
+        from corecycler.history.context import capture_system_context, find_or_create_context
+
+        try:
+            ctx = capture_system_context(self._smu, len(self._topology.cores))
+            context_id = find_or_create_context(self._db, ctx)
+            self._session_id = tp.create_session(
+                self._db,
+                self._config,
+                bios_version=ctx.bios_version,
+                cpu_model=self._topology.model_name,
+                context_id=context_id,
+            )
+        except Exception:
+            if session_limits.wanted(self._config):
+                self._start_failed()
+            raise
+        return ctx
+
+    def _keep_started_limits(self) -> None:
+        self.log_message.emit(
+            "The session's Fmax and power limits may still be set: an earlier session did not end, "
+            "so its core values may be in force. Resume and Stop that session, or restart the PC."
+        )
+
+    def _write_limits_back(self, *, ask: bool = True) -> None:
+        for line in self._limits_before.put_back(ask=ask)[1]:
+            self.log_message.emit(line)
+
+    def _put_limits_back(self, safe: dict[int, int] | None = None, *, ask: bool = True) -> None:
+        """Fmax and power from before the session: only with every core written back to its safe value
+        (its own baseline), because the tested offsets were never tried under other limits."""
+        if self._limits_before.load() is None:
+            return
+        if safe is None:
+            safe = {c: cs.baseline_offset for c, cs in self._core_states.items()}
+        if self._smu is not None and any(self._co_applied.get(c) != v for c, v in safe.items()):
+            self.log_message.emit(
+                "The session's Fmax and power limits stay set, because some cores could not be put back. "
+                "Sleep or a restart resets both."
+            )
+            return
+        self._write_limits_back(ask=ask)
+
+    def _keep_limits(self) -> None:
+        """A finished session leaves its offsets applied, so its limits stay with them."""
+        before = self._limits_before.text()
+        if before:
+            self.log_message.emit(
+                f"The session's Fmax and power limits stay set, because the values were proven with them. "
+                f"Before the session: {before}. Sleep or a restart resets the limits and the values."
+            )
+            self._limits_before.drop()
 
     def _note_ignored_igpu_clock(self) -> None:
         """Older sessions may carry an iGPU clock; the Auto-Tuner no longer sets it."""
@@ -920,6 +969,8 @@ class TunerEngine(QObject):
         # One reboot verdict drives the drift check, crash detection, and the
         # baseline restore below — they must agree on what world they are in.
         rebooted = _rebooted_since(self._db.latest_session_activity(session_id))
+        # A restart or an earlier Stop took the session's limits away: set before the next test.
+        self._limits_owed = self._limits_owed or rebooted or session_limits.wanted(self._config)
 
         # Check for CO drift — warn only when the SMU differs from what the
         # TUNER last wrote (the CO journal); validation deliberately leaves the
@@ -1125,9 +1176,14 @@ class TunerEngine(QObject):
         if self._session_id:
             tp.update_session_status(self._db, self._session_id, "paused")
         self.log_message.emit("Tuner paused — will stop after current test")
+        if self._limits_before.load() is not None and not self._limits_owed:
+            self.log_message.emit(
+                "The session's Fmax and power limits stay set while it is paused; Resume and then Stop puts them back."
+            )
 
-    def abort(self) -> None:
-        """Stop immediately, revert CO to baseline, save state."""
+    def abort(self, *, ask: bool = True) -> None:
+        """Stop immediately, revert CO to baseline, save state. ``ask`` False: no
+        password prompt (the window is closing); limits that need one stay, and the log says so."""
         self._abort_requested = True
         tested_core: int | None = None
         if self._worker is not None:
@@ -1160,6 +1216,7 @@ class TunerEngine(QObject):
             self._save_aborted()
         except sqlite3.Error as e:
             self.log_message.emit(f"The stopped session could not be saved: {e}")
+        self._put_limits_back(ask=ask)
         self._set_status("idle")
         self.log_message.emit("Tuner aborted")
 
@@ -2431,6 +2488,7 @@ class TunerEngine(QObject):
                 tp.update_session_status(self._db, self._session_id, "quarantined")
             except sqlite3.Error as e:
                 self.log_message.emit(f"The quarantine could not be saved: {e}")
+        self._put_limits_back(dict.fromkeys(self._core_states, 0))
         self._set_status("quarantined")
         self._emit_progress()
         self.log_message.emit(
@@ -3919,12 +3977,20 @@ class TunerEngine(QObject):
             tp.checkpoint(self._db)  # a freeze right after this must not lose it
             # Only a fully proven setup becomes the reference for later
             # re-tests: validation passed, or a re-test that planned none.
-            if validated or (self._retest is not None and not self._retest.get("stages")):
-                self._save_snapshot(profile)
+            try:
+                if validated or (self._retest is not None and not self._retest.get("stages")):
+                    self._save_snapshot(profile)
+                    tp.checkpoint(self._db)
+            except sqlite3.Error as e:  # the session is complete and saved: this must not undo it
+                self.log_message.emit(f"The tested setup could not be saved for a later re-test: {e}")
 
         self._validation_stage = 0
         self._validation_requeue = []
-        self._save_validation_pos()
+        try:
+            self._save_validation_pos()
+        except sqlite3.Error as e:
+            log.warning("validation position not cleared: %s", e)
+        self._keep_limits()
         self._set_status("idle")
         self._emit_progress()
         self.log_message.emit(f"Tuner complete — {len(profile)} cores confirmed")
@@ -4752,7 +4818,7 @@ class TunerEngine(QObject):
         if self._sleep.slept():
             self._sleep.reset()
             self._co_applied = {core_id: None for core_id in self._core_states}
-            self._limits_owed = True
+            self._limits_owed = self._limits_slept = True
             self.log_message.emit("The PC slept: offsets and limits are back at their defaults and are set again.")
         if not self._limits_owed:
             return True
@@ -4761,7 +4827,11 @@ class TunerEngine(QObject):
         if not limits:
             self._limits_owed = False
             return True
-        ok, lines = reapply_limits(limits)
+        # Limits the session did not choose are the user's own from its start: sleep reset those too.
+        chosen = self._chosen_limits()
+        known = {k: v for k, v in limits.items() if k not in chosen} if self._limits_slept else None
+        ok, lines = session_limits.reapply_recorded(limits, self._limits_before, reapply_limits, known)
+        self._limits_slept = self._limits_slept and not ok
         self._limits_owed = not ok  # tried again before the next slot
         for line in lines:
             self.log_message.emit(line)

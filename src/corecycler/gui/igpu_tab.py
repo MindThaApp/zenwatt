@@ -46,6 +46,7 @@ from corecycler.gui.widgets import limit_hint
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.power.limits_ranges import IGPU_MAX_MHZ, IGPU_MIN_MHZ, WATTS_MAX, WATTS_MIN
 from corecycler.tuner import igpu_tuner as igt
+from corecycler.tuner.session_limits import LimitsBefore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -283,8 +284,8 @@ class IgpuTab(QWidget):
         changed shows the value in force now, and that value is kept."""
         box = QGroupBox("Session clock and limits (applied when the session starts)")
         box.setToolTip(
-            "Set when the session starts and kept for all of it; the iGPU clock from before\n"
-            "goes back when a run ends, pauses or stops, and after a crash on the next run."
+            "Set when the session starts and kept for all of it; the iGPU clock and power limits from\n"
+            "before go back when a run ends, pauses or stops, and after a crash when ZenWatt starts."
         )
         form = QFormLayout(box)
         self._filling_session = False
@@ -621,7 +622,7 @@ class IgpuTab(QWidget):
         if not self._ask(
             "Apply result",
             f"Set the iGPU Curve Optimizer to the confirmed value {st.result_value} now?\n\n"
-            "It stays until the next reboot; it is not applied at boot.",
+            "It stays until the PC sleeps or restarts; it is not applied at boot.",
         ):
             return
         ok, msg = igt.apply_result(st, self._zen_obj())
@@ -636,14 +637,26 @@ class IgpuTab(QWidget):
         crashed, nothing rebooted): its value may still be applied. Set 0 now;
         Resume testing counts the value as failed later."""
         st = igt.load_state()
-        if st is None or not st.inflight or st.inflight.get("boot_id") != igt.boot_id():
+        boot = igt.boot_id()
+        testing = st is not None and bool(st.inflight) and st.inflight.get("boot_id") == boot
+        clocked = st is not None and bool(st.clock_before) and st.clock_before.get("boot_id") == boot
+        limits = LimitsBefore("igpu")
+        rec = limits.load()
+        power = rec is not None
+        to_zero = testing or (power and rec.get("igpu_at_zero") is False)
+        if not (testing or clocked or power):
             return
         lock = svc.acquire_tuner_lock()
         if lock is None:  # someone is tuning right now: theirs to handle
             return
         try:
-            ok, msg = self._zen_obj().run_write(igt.co_args(0))
-            clock = igt.put_clock_back(st, igt.boot_id())
+            ok, msg = self._zen_obj().run_write(igt.co_args(0)) if to_zero else (True, "")
+            if to_zero and ok:
+                limits.igpu_left(True)
+            # No password prompt while the window opens.
+            for line in limits.put_back(ask=False)[1] if power and ok else ():
+                self._append(line)
+            clock = igt.put_clock_back(st, boot) if clocked else ""
             if clock:
                 self._append(clock)
                 if st.clock_before is None:
@@ -653,6 +666,14 @@ class IgpuTab(QWidget):
                         self._append(f"Could not save the iGPU tuning state: {e}")
         finally:
             lock.unlock()
+        if not testing:
+            if to_zero:
+                self._append(
+                    "The last run could not set the iGPU back to 0: it is at 0 now"
+                    if ok
+                    else f"The iGPU could not be set to 0 ({msg}), so the last run's power limits stay set."
+                )
+            return
         self._append(
             f"An iGPU test at {st.inflight.get('value')} ended without cleaning up: "
             + ("the iGPU is set back to 0" if ok else f"setting it to 0 failed ({msg}); use Panic")

@@ -126,6 +126,9 @@ Run it as your normal user. It installs the system packages, builds
 loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
 (`install.sh deps`, `smu`, `app`, `cores`, `fans`), and `install.sh uninstall` removes hardware access,
 the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
+It also says which settings stay: values in force now last until a restart, and ZenSMU and LACT
+go on setting what you saved in them. To stop ZenSMU at start:
+`sudo systemctl disable zensmu-apply.service`.
 The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to a full commit id to build another.
 It is downloaded and built in a folder only root can change.
 
@@ -168,7 +171,8 @@ Both are optional and installed separately; without them only their own pages st
 
 - **LACT tab:** install [LACT](https://github.com/ilya-zlobintsev/LACT) and start its service. If the
   tab says your user may not use it, set `daemon.admin_user` to your user name in
-  `/etc/lact/config.yaml` and restart `lactd`.
+  `/etc/lact/config.yaml` and restart `lactd`. Settings you keep are saved in LACT, so they return
+  after sleep and a restart, also when ZenWatt is closed or removed.
 - **Power & Clocks and iGPU Tuning tabs:** install [ZenSMU](https://github.com/brauliobo/zensmu). For use
   without `sudo` its `zensmu` command must be in `/usr/bin` or `/usr/local/bin` and owned by root.
 

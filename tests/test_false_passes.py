@@ -18,7 +18,7 @@ from corecycler.engine.backends.base import StressBackend, StressConfig, StressM
 from corecycler.engine.backends.mprime import MprimeBackend
 from corecycler.engine.backends.stress_ng import StressNgBackend
 from corecycler.engine.backends.stressapptest import StressapptestBackend
-from corecycler.engine.containment import stop_leftover_scopes
+from corecycler.engine.containment import stop_leftover_scopes, stop_scope
 from corecycler.engine.execution import Lane, SleepWatch, Supervisor, ThermalWatch, watch_idle
 from corecycler.engine.scheduler import CoreScheduler, SchedulerConfig
 from corecycler.engine.topology import CPUTopology, PhysicalCore
@@ -288,6 +288,32 @@ class TestSleep:
         assert results[1][0].error_type == "startup" and "slept" in results[1][0].error_message
         assert sched.core_status[1].errors == 0
 
+    def test_errors_logged_on_waking_do_not_fail_the_core(self, tmp_path):
+        clock = Clock()
+        woke = SimpleNamespace(cpu=0, message="corrected error", core_id=0)
+        sup = supervisor(Tool(), sleep_watch=SleepWatch(clock), detector=Quiet([woke]))
+        threading.Timer(0.2, lambda: setattr(clock, "asleep", 600.0)).start()
+        verdict = run_one(sup, tmp_path, 30)
+        assert not verdict.passed and verdict.error_type == "startup" and "slept" in verdict.error_message
+
+    def test_a_soak_across_a_sleep_blames_no_core(self, monkeypatch):
+        import corecycler.tuner.engine as mod
+
+        clock = Clock()
+
+        def watch():
+            made = SleepWatch(clock)
+            clock.asleep = 60.0
+            return made
+
+        monkeypatch.setattr(mod, "SleepWatch", watch)
+        worker = mod._SoakWorker(0, 60)
+        worker.detector = Quiet([SimpleNamespace(cpu=1, message="corrected error")])
+        got = []
+        worker.finished.connect(lambda *a: got.append(a))
+        worker.run()
+        assert got[0][1] is False and got[0][3] == "startup" and "slept" in got[0][2]
+
     def test_the_tuner_writes_every_offset_again(self, db, simple_topology, mock_smu, mock_backend):
         from corecycler.tuner.engine import TunerEngine
         from corecycler.tuner.state import CoreState
@@ -329,9 +355,9 @@ class TestSleep:
         tuner = igt.IgpuTuner.__new__(igt.IgpuTuner)
         tuner._sleep_watch = SleepWatch(clock)
         hit = [gm.GpuWarning(gm.KERNEL, "GPU reset", "amdgpu: GPU reset begin!")]
-        assert tuner._verdict(hit, None, None, 0.0, 1.0).verdict == igt.FAIL
+        assert tuner._verdict(hit, None, None, 0.0, 0.0, 1.0).verdict == igt.FAIL
         clock.asleep = 60
-        assert tuner._verdict(hit, None, None, 0.0, 1.0).verdict == igt.PAUSE
+        assert tuner._verdict(hit, None, None, 0.0, 0.0, 1.0).verdict == igt.PAUSE
 
 
 class TestFullDisk:
@@ -482,6 +508,14 @@ class TestLeftoverLoads:
     def test_nothing_is_stopped_when_nothing_is_left(self, monkeypatch):
         run, calls = self._systemctl(monkeypatch, ["corecycler-22-1.scope"], alive={22})
         assert stop_leftover_scopes(run) == "" and len(calls) == 1
+
+    @pytest.mark.parametrize("unit", ["corecycler-11-1", "corecycler-11-1.scope"])
+    def test_a_load_is_stopped_by_its_full_name(self, monkeypatch, unit):
+        monkeypatch.undo()
+        monkeypatch.setattr(containment.shutil, "which", lambda name: f"/bin/{name}")
+        calls = []
+        stop_scope(unit, lambda argv, **_kw: calls.append(argv))
+        assert calls and all(c[-1] == "corecycler-11-1.scope" for c in calls)
 
     def test_children_of_a_tool_end_with_it(self, tmp_path):
         pid_file = tmp_path / "child"

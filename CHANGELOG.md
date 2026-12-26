@@ -9,6 +9,31 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Fixed (2026-12-26 nothing stays set without saying so)
+
+- Uninstalling, or removing hardware access, now says what stays set. If ZenSMU
+  still applies its saved profile at every start, it gives the command that
+  stops that. ZenSMU and LACT themselves are left alone.
+- Stopping the Auto-Tuner puts Fmax and the power limits back to what they were
+  before the session, and so does the end of an iGPU tuning run. After a crash
+  the iGPU limits go back when ZenWatt starts. A finished Auto-Tuner session
+  keeps its limits, because its values were proven with them, and says so.
+- Resuming a session sets its limits again before the next test.
+- Limits you changed yourself during a session are left as they are.
+- The LACT page says that kept settings also return after sleep and a restart,
+  without ZenWatt.
+- Texts about Curve Optimizer and iGPU clock values say that sleep resets them too.
+
+### Fixed (2026-12-26 a good core or value no longer fails for something else)
+
+- Errors that the PC logs while waking up no longer fail the core under test. The
+  run ends without a verdict.
+- A graphics reset from one iGPU test no longer fails the next value. ZenWatt
+  waits until the reset is over, and pauses if the errors go on.
+- A stress load left over at the end of a test is now really stopped.
+- The variable load test no longer starts a tool for its last few seconds.
+- A finished session stays finished when its setup cannot be saved.
+
 ### Fixed (2026-12-26 a core that was not fully tested no longer passes)
 
 - An error that a stress tool prints only when it is stopped now fails the core.
