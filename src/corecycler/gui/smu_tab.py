@@ -666,7 +666,7 @@ class SMUTab(QWidget):
         """
         self._tuner_active = running
         self._dry_run_cb.setEnabled(not running)
-        self._dry_run_cb.setToolTip("Stop or pause the tuning first." if running else DRY_RUN_TIP)
+        self._dry_run_cb.setToolTip("Stop the tuning first." if running else DRY_RUN_TIP)
 
         # When re-enabling, check that SMU is still available
         smu_ok = self._smu is not None and self._smu.is_available() if hasattr(self, "_smu") else False
