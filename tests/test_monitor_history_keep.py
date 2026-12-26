@@ -145,3 +145,32 @@ def test_a_lock_when_a_minute_ends_does_not_lose_that_minute(dialog, tmp_path):
     other.close()
     rec.flush()
     assert _rows(dialog) == 4
+
+
+def test_a_minute_that_could_not_be_saved_is_kept_for_the_next_try(dialog):
+    rec = dialog.recorder
+    real = rec.db
+
+    class DiskError:
+        def execute(self, sql, *args):
+            return real.execute(sql, *args)
+
+        def commit(self):
+            real.rollback()  # what SQLite does itself after a write error
+            raise sqlite3.OperationalError("disk I/O error")
+
+    rec._minute, rec._acc = int(time.time()) // 60, {1: [1.0, 1, 1.0]}
+    rec.db = DiskError()
+    with pytest.raises(sqlite3.OperationalError):
+        rec.flush()
+    rec.db = real
+    rec.flush()
+    assert _rows(dialog) == 4
+
+
+def test_a_closed_history_changes_nothing(dialog, monkeypatch):
+    told = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text: told.append(text))
+    dialog.recorder.close()
+    _choose(dialog, 7)
+    assert len(told) == 1 and dialog.keep.currentData() == dialog.keep_days == 30

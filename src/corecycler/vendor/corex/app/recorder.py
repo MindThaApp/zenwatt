@@ -84,8 +84,8 @@ class Recorder:
         if self._acc and self._minute is not None:
             row = (self._minute * 60, _pack(self._acc))
             self.db.execute("INSERT OR REPLACE INTO minutes (ts, data) VALUES (?, ?)", row)
-            self._acc = {}                               # only now: a locked file would lose the minute
         self.db.commit()
+        self._acc = {}                                   # only now: a failed write would lose the minute
         now = time.time()
         if now - self._purged > 3600:
             try:                                         # on its own: undoing it takes nothing else along
@@ -98,6 +98,8 @@ class Recorder:
 
     def older_than(self, days: int) -> tuple[int, float]:
         """How many recorded minutes keeping only `days` would delete, and when the first of them was."""
+        if self.db is None:
+            raise sqlite3.ProgrammingError("the history is closed")
         count, first = self.db.execute("SELECT COUNT(*), MIN(ts) FROM minutes WHERE ts < ?",
                                        (int(time.time() - days * 86400),)).fetchone()
         return count, first or 0.0
