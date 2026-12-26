@@ -340,6 +340,23 @@ def test_a_fan_that_goes_away_during_the_question_is_skipped(tab, service, monke
     assert service.settings == {"fan1": {"speed_fixed": 50}}
 
 
+def test_a_fan_set_elsewhere_during_the_question_is_left_alone(tab, service, monkeypatch):
+    """It was asked about its unapplied change only."""
+    service.settings = {"fan1": {"speed_fixed": 50}}
+    box = opened(tab)
+    pick(box["fan2"], cc.FIXED)
+
+    def set_elsewhere():
+        service.settings["fan2"] = {"speed_fixed": 80}
+        tab.refresh()
+        wait(lambda: not tab._reading)
+
+    answer(monkeypatch, "Yes", set_elsewhere)
+    tab.auto_btn.click()
+    wait(lambda: not tab._applying and "fan1" not in service.settings)
+    assert service.settings == {"fan2": {"speed_fixed": 80}}
+
+
 def test_the_page_shows_fans_and_applies_a_change(tab, service, monkeypatch):
     box = opened(tab)
     fan1 = box["fan1"]

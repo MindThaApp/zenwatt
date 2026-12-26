@@ -39,6 +39,13 @@ def test_a_failed_clean_up_does_not_take_the_history_away(monkeypatch, tmp_path,
     win._history_db = None
 
 
+@pytest.mark.parametrize("odd", [999999999, None])
+def test_an_odd_number_of_days_deletes_nothing(monkeypatch, tmp_path, old_run, odd):
+    win = _build(monkeypatch, tmp_path, db=old_run, settings=_settings(tmp_path, history_retention_days=odd))
+    assert win._history_db is old_run and len(old_run.list_runs()) == 1
+    win._history_db = None
+
+
 @pytest.mark.parametrize(("saved", "days"), [("", 0), ('"history_retention_days": 90', 0)])
 def test_the_old_default_keeps_everything(tmp_path, monkeypatch, saved, days):
     monkeypatch.setattr("corecycler.config.settings.CONFIG_DIR", tmp_path)

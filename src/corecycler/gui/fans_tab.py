@@ -461,11 +461,11 @@ class FansTab(ServicePage):
         edited = {k: b for k, b in self._boxes.items() if b.edited}
         if not driven or self._applying or not self._may_reset(list(driven.values()), list(edited.values())):
             return
-        # A reading may have come in while the question was open: only fans it named, and still there.
-        boxes = [b for k, b in self._boxes.items() if k in driven or k in edited]
-        for box in boxes:
+        # A reading may have come in while the question was open: only what it named, and still there.
+        for box in [b for k, b in self._boxes.items() if k in driven or k in edited]:
             box.drop_changes()
-        self._apply([(b.fan, cc.Plan()) for b in boxes if b.fan.plan.mode != cc.AUTO], [])
+        boxes = [b for k, b in self._boxes.items() if k in driven and b.fan.plan.mode != cc.AUTO]
+        self._apply([(b.fan, cc.Plan()) for b in boxes], [])
 
     def _may_reset(self, driven: list[FanBox], edited: list[FanBox]) -> bool:
         text = (

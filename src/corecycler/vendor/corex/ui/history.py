@@ -95,7 +95,7 @@ class HistoryDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.addWidget(QLabel("Keep history for"))
         self.keep = QComboBox()
-        for d in KEEP_DAYS:
+        for d in sorted({*KEEP_DAYS, keep_days}):         # the time in force is always in the list
             self.keep.addItem("1 year" if d == 365 else f"{d} days", d)
         self.keep.setCurrentIndex(max(0, self.keep.findData(keep_days)))
         self.keep.currentIndexChanged.connect(self._set_keep)

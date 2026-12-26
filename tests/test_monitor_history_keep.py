@@ -61,6 +61,11 @@ def test_no_keeps_every_reading_and_the_old_choice(dialog, monkeypatch):
     assert _rows(dialog) == 3
 
 
+def test_a_time_that_is_not_in_the_list_is_shown(dialog):
+    dlg = HistoryDialog(dialog.recorder, None, 60)
+    assert dlg.keep.currentText() == "60 days"
+
+
 def test_yes_deletes_only_what_is_older(dialog, monkeypatch):
     _answer(monkeypatch, QMessageBox.StandardButton.Yes)
     _choose(dialog, 7)
