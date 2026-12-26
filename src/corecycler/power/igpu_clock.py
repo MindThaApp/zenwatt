@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from corecycler.monitor.gpu_metrics import is_graphics_card
+
 log = logging.getLogger(__name__)
 
 _DRM = Path("/sys/class/drm")
@@ -32,7 +34,10 @@ class IgpuClock:
         self._dry = dry_run
 
     def find(self) -> Path | None:
-        """Device dir of the first amdgpu card that exposes pp_od_clk_voltage."""
+        """Device dir of the processor's own graphics (amdgpu, with pp_od_clk_voltage);
+        never a separate graphics card's. Where the kernel does not say which it
+        is, only a device that is alone counts."""
+        unknown = []
         try:
             cards = sorted(self._base.glob("card[0-9]*"))
         except OSError:
@@ -43,9 +48,14 @@ class IgpuClock:
                 driver = (dev / "driver").resolve().name
             except OSError:
                 continue
-            if driver == "amdgpu" and (dev / _OD).is_file():
+            if driver != "amdgpu" or not (dev / _OD).is_file():
+                continue
+            card_kind = is_graphics_card(dev)
+            if card_kind is False:
                 return dev
-        return None
+            if card_kind is None:
+                unknown.append(dev)
+        return unknown[0] if len(unknown) == 1 else None
 
     def read(self) -> IgpuClockState | None:
         dev = self.find()

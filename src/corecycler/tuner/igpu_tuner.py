@@ -212,10 +212,10 @@ def load_state(path: Path | None = None) -> IgpuState | None:
 
 
 def save_state(state: IgpuState, path: Path | None = None) -> None:
-    from corecycler.config.paths import atomic_write
+    from corecycler.config.paths import atomic_write, mkdir_for_user
 
     path = path or state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(path.parent)
     state.updated = time.time()
     atomic_write(path, json.dumps(state.to_dict(), indent=1))
 

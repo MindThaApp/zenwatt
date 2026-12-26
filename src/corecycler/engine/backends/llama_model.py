@@ -83,22 +83,20 @@ def download(
 ) -> tuple[bool, str]:
     """Fetch the model to ``dest``. (ok, message). An existing valid file is
     kept and reported as ready; any other existing file is left alone."""
-    from corecycler.config.paths import fix_sudo_ownership
+    from corecycler.config.paths import mkdir_for_user, rights_for
 
     dest = dest or default_path()
     if dest.exists():
         if is_valid(dest, size):
             return True, f"{dest} is already there"
         return False, f"{dest} exists and is not the expected model; it was left as it is"
-    created_dir = not dest.parent.exists()
     try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(dest.parent)
     except OSError as e:
         return False, f"Could not create {dest.parent}: {e}"
-    if created_dir:
-        fix_sudo_ownership(dest.parent)
     try:
-        part, out = _new_part(dest)
+        with rights_for(dest):
+            part, out = _new_part(dest)
     except OSError as e:
         return False, f"Could not write in {dest.parent}: {e}"
     try:
@@ -116,12 +114,12 @@ def download(
                 out.write(block)
                 if progress is not None:
                     progress(got, size)
-        if not is_valid(part, size):
-            raise OSError(f"the download is not the expected model ({got} of {size} bytes, or not a GGUF file)")
-        _place(part, dest)
+        with rights_for(dest):
+            if not is_valid(part, size):
+                raise OSError(f"the download is not the expected model ({got} of {size} bytes, or not a GGUF file)")
+            _place(part, dest)
     except Exception as e:  # noqa: BLE001 -- every failure removes only our own .part file
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError), rights_for(dest):
             part.unlink(missing_ok=True)
         return False, f"Download failed: {e}"
-    fix_sudo_ownership(dest)
     return True, f"Downloaded {dest}"

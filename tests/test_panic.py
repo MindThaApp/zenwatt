@@ -434,7 +434,7 @@ class TestSudoers:
         for f in (app / "__init__.py", app / "gui" / "x.py"):
             f.write_text("")
         monkeypatch.setattr(corecycler, "__file__", str(app / "__init__.py"))
-        monkeypatch.setattr(sys, "path", ["/usr/lib"])
+        monkeypatch.setattr(ps, "_import_folders", lambda _python: ["/usr/lib"])
         asked = []
         monkeypatch.setattr(ps, "_changeable_part", lambda p, _o: asked.append(str(p)))
         assert ps.changeable_path("/usr/bin/env") is None
@@ -447,6 +447,12 @@ class TestSudoers:
         monkeypatch.setattr(ps, "_changeable_part", lambda p, _o: str(p))
         assert ps.changeable_path("/usr/bin/env") == "/usr/bin/env"
         assert ps.changeable_path("/no/such/python") == "/no/such/python"
+
+    def test_only_the_folders_the_rule_itself_imports_from_count(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "path", ["", str(tmp_path), "/usr/lib"])
+        found = ps._import_folders(sys.executable)  # it runs with -I: no current folder, no PYTHONPATH
+        assert found and "" not in found and str(tmp_path) not in found
+        assert ps._import_folders("/usr/bin/false") == ["", str(tmp_path), "/usr/lib"]  # cannot tell: check all
 
     def test_a_rule_that_is_no_longer_safe_is_reported(self, monkeypatch, capsys):
         from types import SimpleNamespace

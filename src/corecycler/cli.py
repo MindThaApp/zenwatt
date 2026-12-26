@@ -153,6 +153,8 @@ def cmd_access(args: list[str]) -> int:
         if args[0] == "setup":
             path, sha = setup.source_description()
             print(f"Installing {path}\nChecksum (SHA-256): {sha}")
+            if not access.source_protected():
+                print(setup.UNPROTECTED_NOTE)
             ok, msg = setup.run_setup(expected_sha=sha)
         else:
             ok, msg = setup.run_uninstall()
@@ -493,19 +495,16 @@ def cmd_run(
     """Run one session to its end. The background service passes its already
     held ``tuner_lock``, skips the app lock (the window may stay open as a
     viewer) and polls ``pause_requested`` once a second."""
-    from PySide6.QtCore import QCoreApplication, QLockFile, QTimer
+    from PySide6.QtCore import QCoreApplication, QTimer
 
     from corecycler import service as svc
-    from corecycler.config.paths import user_home
 
     app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
 
     instance_lock = None
     if app_lock:
-        lock_dir = user_home() / ".local" / "share" / "corecycler"
-        lock_dir.mkdir(parents=True, exist_ok=True)
-        instance_lock = QLockFile(str(lock_dir / "corecycler.lock"))
-        if not instance_lock.tryLock(0):
+        instance_lock = svc.acquire_app_lock()
+        if instance_lock is None:
             print("corecycler: another instance is already running.", file=sys.stderr)
             return EXIT_LOCKED
     if tuner_lock is None:

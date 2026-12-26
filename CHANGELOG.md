@@ -28,6 +28,24 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - Package watts stay right when the energy counter starts again.
 - The stop temperature works with the zenpower5 driver.
 
+### Fixed (2026-12-26 the right core, card and module)
+
+- Core clock limits use the processor's own core numbers, as Curve Optimizer and
+  the test results do. On processors whose numbers have gaps, such as 0-5 and
+  8-13, limits filled in from a tuning result went to the wrong cores. If you
+  saved core clock limits on such a processor, check them again.
+- Limits for cores that are off wait until those cores are back.
+- Core power stays with its core when another core is off.
+- With an AMD graphics card next to AMD built-in graphics, the iGPU clock limit
+  and the power split always use the built-in graphics. For the limit at boot,
+  choose Install update under hardware access.
+- A memory module that stops giving its temperature shows "--" and no longer
+  takes the next module's place.
+- A peak current that cannot be read, and a chart without readings, show "--"
+  instead of 0.
+- The Curve Optimizer page no longer says it is connected when the driver gave no
+  values, and says so when it may not write.
+
 ### Documentation (2026-12-26)
 
 - Links and commands point at ZenWatt, tab and button names match the app, and the
@@ -44,7 +62,9 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   change what it runs. If an earlier version added it, remove it with
   `sudo corecycler panic --remove-sudoers`. Run as root, ZenWatt points it out.
 - Set up hardware access installs only the helper whose checksum was shown, and
-  says when that file is not protected.
+  says when that file is not protected, also on the command line.
+- Folders, lock files and history files that ZenWatt makes for a user while it
+  runs as root are made with that user's own rights too.
 
 ### Fixed (2026-12-26 removal and boot settings)
 

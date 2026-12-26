@@ -599,6 +599,19 @@ class TestInstall:
             h.install("alice", tmp_path, run)
         assert run.calls == [] and not (tmp_path / h.UDEV_RULE).exists()
 
+    @pytest.mark.parametrize("earlier", [False, True])
+    def test_a_refused_first_install_takes_its_programs_along(self, tmp_path, fake_group, earlier):
+        for name in h.PROGRAMS:  # put there just before by the setup
+            h.write_owned(tmp_path / h.LIB_DIR / name, f"# {h.MARKER}\n")
+        if earlier:  # an update of a setup that works: its programs stay
+            h.write_owned(tmp_path / h.UDEV_RULE, h.UDEV_RULE_TEXT)
+        rules = tmp_path / h.POLKIT_RULES
+        rules.parent.mkdir(parents=True)
+        rules.write_text("// local\n")
+        with pytest.raises(h.HelperError, match="nothing was set up"):
+            h.install("alice", tmp_path, Runner())
+        assert (tmp_path / h.LIB_DIR).exists() is earlier and rules.read_text() == "// local\n"
+
     def _boot_services(self, root):
         for rel in (*(f"{h.UNIT_DIR}/{u}" for u in h.APP_UNITS), *h.APP_FILES, h.PANIC_SUDOERS, h.IGPU_TARGET):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -840,7 +853,9 @@ class TestDetect:
     def test_other_helper_version_still_works_and_is_only_offered(self, tmp_path, monkeypatch):
         _install_fake_helper(tmp_path, b"old helper")
         st = self._detect(tmp_path, monkeypatch, sha=hashlib.sha256(b"new").hexdigest(), in_process=True)
-        assert st.ready and st.update_available and "update available" in st.summary
+        assert st.ready and st.update_available and "(another helper version is installed)" in st.summary
+        monkeypatch.setattr(access, "source_protected", lambda: True)
+        assert "(helper update available)" in st.summary
 
     def test_a_setup_that_stopped_halfway_is_not_ready(self, tmp_path, monkeypatch):
         _install_fake_helper(tmp_path, b"helper")
@@ -966,6 +981,23 @@ class TestSetupFlow:
         ok, msg = setup.run_uninstall(run, tmp_path)
         assert not ok and "nothing else was: no" in msg and len(run.calls) == 2
 
+    def test_a_helper_between_the_two_leaves_out_what_it_does_not_know(self, tmp_path, monkeypatch):
+        TestInstall()._boot_services(tmp_path)
+        monkeypatch.setattr(access, "installed_helper", lambda *a: Path(HW))
+        monkeypatch.setattr(access, "installed_sha256", lambda *a: "older")
+        sent = []
+
+        def run(argv, **kw):
+            text = kw.get("input") or ""
+            sent.append((argv[2], text))
+            refused = "igpu-target-clear" in text
+            err = "zenwatt-helper: command not allowed in a batch: igpu-target-clear" if refused else ""
+            return subprocess.CompletedProcess(argv, int(refused), "" if refused else "removed", err)
+
+        assert setup.run_uninstall(run, tmp_path) == (True, "removed")
+        assert [c for c, _ in sent] == ["batch", "batch", "uninstall"]
+        assert sent[1][1] and sent[0][1].startswith(sent[1][1])
+
     def test_a_helper_changed_after_it_was_shown_is_refused(self, monkeypatch):
         monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
         run = Runner()
@@ -978,8 +1010,14 @@ class TestSetupFlow:
         seen = {}
         monkeypatch.setattr(setup, "run_setup", lambda **kw: seen.update(kw) or (True, "ok"))
         monkeypatch.setattr(setup, "run_uninstall", lambda: (False, "no helper"))
+        monkeypatch.setattr(access, "source_protected", lambda: False)
         assert cli.cmd_access(["setup"]) == 0 and cli.cmd_access(["remove"]) == cli.EXIT_REFUSED
-        assert seen == {"expected_sha": access.helper_sha256()} and access.helper_sha256() in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert seen == {"expected_sha": access.helper_sha256()} and access.helper_sha256() in out
+        assert setup.UNPROTECTED_NOTE in out
+        monkeypatch.setattr(access, "source_protected", lambda: True)
+        cli.cmd_access(["setup"])
+        assert setup.UNPROTECTED_NOTE not in capsys.readouterr().out
 
     def test_restart_uses_sg(self, monkeypatch):
         monkeypatch.delenv("APPIMAGE", raising=False)
@@ -1160,9 +1198,9 @@ class TestDialog:
         started = MagicMock()
         monkeypatch.setattr(setup.subprocess, "run", started)
         dlg = ad.AccessSetupDialog(_state(), background=False)
-        assert ad.UNPROTECTED_NOTE in dlg._source.text()
+        assert setup.UNPROTECTED_NOTE in dlg._source.text()
         monkeypatch.setattr(access, "source_protected", lambda: True)
-        assert ad.UNPROTECTED_NOTE not in ad.source_text()
+        assert setup.UNPROTECTED_NOTE not in ad.source_text()
         source.write_text("swapped while the window was open")
         dlg.setup_btn.click()
         started.assert_not_called()

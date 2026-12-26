@@ -129,8 +129,7 @@ def resolve_work_dir(configured: str = "") -> Path:
 
 def ensure_work_dir(configured: str = "") -> Path:
     work = resolve_work_dir(configured)
-    work.mkdir(parents=True, exist_ok=True)
-    fix_sudo_ownership(work.parent, work)
+    mkdir_for_user(work)
     return work
 
 
@@ -226,9 +225,36 @@ def hand_back_tree(path: Path) -> None:
     fix_sudo_ownership(*(p for p in reversed(path.parents) if home in p.parents), path)
 
 
+def in_users_hands(path: Path) -> bool:
+    """Whether ``path`` lies in the user's home or in another folder of theirs, as
+    written: a link on the way is theirs too, wherever it leads."""
+    if user_home() in path.parents:
+        return True
+    ids = _user_ids()
+    if ids is None:
+        return False
+    for folder in path.parents:
+        with contextlib.suppress(OSError):
+            if folder.lstat().st_uid == ids[0]:
+                return True
+    return False
+
+
+def rights_for(path: Path) -> contextlib.AbstractContextManager[None]:
+    """The user's own rights for work on ``path`` where they can change the way
+    there, so a link they placed leads nowhere new; else no change."""
+    return as_user() if in_users_hands(Path(path)) else contextlib.nullcontext()
+
+
 def mkdir_for_user(path: Path) -> None:
-    """``mkdir -p`` that hands every folder it creates (and only those) back
-    to the invoking user under sudo. Raises OSError like ``Path.mkdir``."""
+    """``mkdir -p`` whose new folders belong to the invoking user, also under sudo.
+    Where that user can change the way there, it has only their rights, so a link
+    they placed leads nowhere new. Raises OSError like ``Path.mkdir``."""
+    if in_users_hands(Path(path)):
+        hand_back_tree(Path(path))
+        with as_user():
+            Path(path).mkdir(parents=True, exist_ok=True)
+        return
     created = []
     p = Path(path)
     while not p.exists() and p != p.parent:

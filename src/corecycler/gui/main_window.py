@@ -796,7 +796,7 @@ class MainWindow(QMainWindow):
         if st.ready:
             note = "" if st.msr_readable else "  \u26a0 MSR (clock stretch, per-core power) unavailable"
             if st.update_available:
-                note += "  helper update available"
+                note += f"  {st.update_text}"
             self._access_label.setText(note)
             self._access_label.setToolTip("MSR registers need root (CAP_SYS_RAWIO); everything else works")
         else:

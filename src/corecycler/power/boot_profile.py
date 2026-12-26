@@ -237,14 +237,11 @@ def _arm() -> None:
     reset right after must still find it)."""
     import os
 
+    from corecycler.config.paths import atomic_write, mkdir_for_user
+
     path = guard_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"boot_id": _boot_id()}))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    mkdir_for_user(path.parent)
+    atomic_write(path, json.dumps({"boot_id": _boot_id()}))
     fd = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(fd)

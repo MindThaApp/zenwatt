@@ -50,7 +50,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-HELPER_VERSION = 6
+HELPER_VERSION = 7
 MARKER = "Managed by zenwatt-helper"
 GROUP = "zenwatt"
 
@@ -371,13 +371,24 @@ if [ -f "$RUNT" ] && [ ! -L "$RUNT" ] && [ -O "$RUNT" ]; then
     fi
 fi
 find_dev() {
+    UNKNOWN=
     for d in "$SYS"/card[0-9]*/device; do
         [ -f "$d/pp_od_clk_voltage" ] || continue
         [ "$(basename "$(readlink -f "$d/driver")")" = amdgpu ] || continue
+        # Never a separate graphics card: only those have board_info, and format 1 of gpu_metrics.
+        [ -e "$d/board_info" ] && continue
+        case "$(od -An -tu1 -j2 -N1 "$d/gpu_metrics" 2>/dev/null | tr -d ' ')" in
+        1) continue ;;
+        "") UNKNOWN="$UNKNOWN $d"; continue ;;
+        esac
         echo "$d"
         return 0
     done
-    return 1
+    # The kernel does not say which it is: only a device that is alone counts.
+    case "$UNKNOWN" in
+    "" | " "*" "*) return 1 ;;
+    esac
+    echo "${UNKNOWN# }"
 }
 i=0
 while ! D=$(find_dev); do
@@ -1579,6 +1590,8 @@ def install(user: str, root: Path, run=subprocess.run) -> list[str]:
     for rel in (GROUP_CREATED, *SETUP_FILES):  # before anything changes: a refusal leaves no half setup
         path = root / rel
         if path.is_symlink() or (path.exists() and not _ours(path)):
+            if not any(_ours(root / f) for f in (GROUP_CREATED, *SETUP_FILES)):
+                remove_programs(root)  # a first setup put them here just before
             raise HelperError(f"{path} exists and was not written by ZenWatt; nothing was set up")
     if _gid() is None:
         _run(run, ["groupadd", "--system", GROUP])
@@ -1652,13 +1665,17 @@ def uninstall(user: str, root: Path, run=subprocess.run) -> list[str]:
         done.append(f"deleted group {GROUP}")
     remove_owned(root / GROUP_CREATED)
     remove_owned(root / LEGACY_HELPER)
+    with contextlib.suppress(OSError):
+        (root / SMU_LOCK).unlink()
+    remove_programs(root)
+    return done
+
+
+def remove_programs(root: Path) -> None:
     for name in PROGRAMS:
         remove_owned(root / LIB_DIR / name)
     with contextlib.suppress(OSError):
-        (root / SMU_LOCK).unlink()
-    with contextlib.suppress(OSError):
         (root / LIB_DIR).rmdir()  # only when empty
-    return done
 
 
 def _run(run, argv: list[str], check: bool = True) -> None:

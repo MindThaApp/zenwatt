@@ -600,7 +600,7 @@ class RyzenSMU:
     def _save_shadow(self) -> None:
         """Persist the shadow atomically. A failed save is logged, never
         raised: the hardware write it records has already succeeded."""
-        from corecycler.config.paths import atomic_write
+        from corecycler.config.paths import atomic_write, mkdir_for_user
 
         path = self._shadow_file()
         data = {
@@ -608,7 +608,7 @@ class RyzenSMU:
             "offsets": {str(k): v for k, v in sorted(self._shadow.items())},
         }
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_for_user(path.parent)
             atomic_write(path, json.dumps(data, indent=2))
         except OSError as exc:
             log.warning("Could not persist CO shadow to %s: %s", path, exc)

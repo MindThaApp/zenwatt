@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 
-from corecycler.config.paths import atomic_write, user_home
+from corecycler.config.paths import atomic_write, mkdir_for_user, user_home
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +51,7 @@ def start_tracking(base: Path | None = None) -> None:
     if path.exists():
         return
     try:
-        d.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(d)
         atomic_write(path, json.dumps({"boot_id": boot_id(), "uptime_s": uptime_s()}))
     except OSError as e:
         log.info("power write tracking not started: %s", e)
@@ -79,7 +78,7 @@ def mark(base: Path | None = None) -> None:
     global _UNMARKED
     d = base or data_dir()
     try:
-        d.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(d)
         atomic_write(d / MARKER_NAME, json.dumps({"boot_id": boot_id()}))
     except OSError as e:
         _UNMARKED = True

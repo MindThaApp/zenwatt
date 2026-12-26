@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import atomic_write
+from corecycler.config.paths import atomic_write, mkdir_for_user
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -272,7 +272,7 @@ def capture_record(
 def write_record(rec: dict, state: Path | None = None, now: datetime | None = None) -> Path:
     """A new file every time: an earlier record is never overwritten."""
     folder = records_dir(state)
-    folder.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(folder)
     path = _new_record_path(folder, now or datetime.now(UTC))
     atomic_write(path, json.dumps(rec, indent=2, sort_keys=True))
     return path

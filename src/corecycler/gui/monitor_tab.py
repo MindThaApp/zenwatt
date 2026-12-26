@@ -291,6 +291,7 @@ class MonitorTab(QWidget):
         self._ppt_label = QLabel("PPT: --/--W")
         self._tdc_label = QLabel("TDC: --/--A")
         self._edc_label = QLabel("EDC: --/--A")
+        self._edc_label.setToolTip("Peak current limit. The current itself is not known: ZenWatt cannot read it yet.")
 
         row0_labels = [
             self._tctl_label,
@@ -565,7 +566,9 @@ class MonitorTab(QWidget):
             return
 
         def fmt(label, name, value, limit, unit):
-            if limit > 0:
+            if limit > 0 and value is None:
+                label.setText(f"{name}: --/{limit:.0f}{unit}")
+            elif limit > 0:
                 pct = (value / limit) * 100 if value >= 0 else 0
                 label.setText(f"{name}: {value:.0f}/{limit:.0f}{unit} ({pct:.0f}%)")
             else:

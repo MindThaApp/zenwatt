@@ -204,7 +204,7 @@ class PMTableData:
     edc_limit_a: float = 0.0
     ppt_value_w: float = 0.0
     tdc_value_a: float = 0.0
-    edc_value_a: float = 0.0
+    edc_value_a: float | None = None  # not located in any known table
     tctl_c: float = 0.0
     tdie_c: float = 0.0
 
@@ -446,7 +446,6 @@ class PMTableReader:
             data.tdc_limit_a = floats[8]
             data.tdc_value_a = floats[9]
             data.edc_limit_a = floats[63]
-            data.edc_value_a = 0.0  # value slot not located — absent, not a guess
             data.tctl_c = floats[11]
             data.tdie_c = 0.0  # not located — absent, not a guess
             # PPT value IS the package power the limit governs.

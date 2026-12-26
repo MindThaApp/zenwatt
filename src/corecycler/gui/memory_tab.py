@@ -39,6 +39,10 @@ log = logging.getLogger(__name__)
 PART_NUMBER_COL = 6
 
 
+def _dimm_text(index: int, temp: float | None) -> str:
+    return f"DIMM {index + 1}: --" if temp is None else f"DIMM {index + 1}: {temp:.1f}C"
+
+
 class _StressWorker(QThread):
     """Runs memory stress test in background."""
 
@@ -367,7 +371,7 @@ class MemoryTab(QWidget):
                 lbl.deleteLater()
             self._temp_labels.clear()
             for i, temp in enumerate(temps):
-                lbl = QLabel(f"DIMM {i + 1}: {temp:.1f}C")
+                lbl = QLabel(_dimm_text(i, temp))
                 lbl.setFont(QFont("monospace", 10))
                 lbl.setStyleSheet("padding: 4px;")
                 temp_layout.addWidget(lbl)
@@ -434,7 +438,7 @@ class MemoryTab(QWidget):
         temps = self._spd_reader.read_temperatures()
         for i, temp in enumerate(temps):
             if i < len(self._temp_labels):
-                self._temp_labels[i].setText(f"DIMM {i + 1}: {temp:.1f}C")
+                self._temp_labels[i].setText(_dimm_text(i, temp))
 
     def _update_live_data(self) -> None:
         """Read PM table and DIMM temps in one tick."""

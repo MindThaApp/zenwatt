@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import as_user, atomic_write, hand_back_tree, user_home
+from corecycler.config.paths import as_user, atomic_write, hand_back_tree, mkdir_for_user, user_home
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -48,14 +48,24 @@ def state_dir() -> Path:
 # --- tuner lock ------------------------------------------------------------
 
 
+def acquire_app_lock():
+    """Hold the one-ZenWatt lock, or None when another one runs."""
+    from corecycler.config import paths
+
+    return _acquire_lock(paths.user_home() / ".local" / "share" / "corecycler" / "corecycler.lock", 0)
+
+
 def acquire_tuner_lock(wait_ms: int = 0):
     """Hold the one-tuner lock, or None when someone else holds it."""
+    return _acquire_lock(state_dir() / LOCK_NAME, wait_ms)
+
+
+def _acquire_lock(path: Path, wait_ms: int):
     from PySide6.QtCore import QLockFile
 
-    folder = state_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    lock = QLockFile(str(folder / LOCK_NAME))
-    hand_back_tree(folder / LOCK_NAME)
+    mkdir_for_user(path.parent)
+    lock = QLockFile(str(path))
+    hand_back_tree(path)
     with as_user():
         return lock if lock.tryLock(wait_ms) else None
 
@@ -120,7 +130,7 @@ def write_request(action: str, **fields) -> None:
     if action not in _ACTIONS:
         raise ValueError(f"unknown service request {action!r}")
     folder = state_dir()
-    folder.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(folder)
     data = {"action": action, "created": time.time(), "boot_id": _boot_id(), **fields}
     atomic_write(folder / REQUEST_NAME, json.dumps(data))
 
@@ -175,7 +185,7 @@ def take_request(now: float | None = None, boot_id: str | None = None) -> dict |
 
 def request_pause() -> None:
     folder = state_dir()
-    folder.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(folder)
     atomic_write(folder / PAUSE_NAME, "pause\n")
 
 

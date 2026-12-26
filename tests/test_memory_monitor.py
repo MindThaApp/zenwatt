@@ -728,7 +728,7 @@ class TestMemoryDriftEdges:
         (dev / "name").write_text("spd5118\n")
         (dev / "temp1_input").write_text("not-a-number\n")
         reader = SPD5118Reader(hwmon_base=tmp_path / "hwmon")
-        assert reader.read_temperatures() == []
+        assert reader.read_temperatures() == [None]  # its place is kept
 
 
 class TestDimmInfoReader:
