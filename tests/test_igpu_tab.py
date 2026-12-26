@@ -74,7 +74,8 @@ def _tab(zen=None, *, confirm=True, problems=(), answers=True, service=False):
         use_service=lambda: service,
         tuner_kw={
             "sleep": lambda _s: None,
-            "scan": lambda _s: None,
+            "scan": lambda _s, after=None: None,
+            "mark": lambda: 1.0,
             "boot_id": lambda: "b",
             "read_cap": lambda: None,
             "set_cap": lambda mhz: (True, "ok"),
@@ -234,6 +235,17 @@ def test_a_leftover_value_of_this_boot_is_set_back_to_zero_at_start():
     tab, zen, _ = _tab()
     assert zen.values == [0] and "set back to 0" in tab.log_view.toPlainText()
     assert igt.load_state().inflight is not None  # still counted as failed on resume
+
+
+@pytest.mark.parametrize("at_zero", [True, False])
+def test_only_a_run_that_could_not_reset_the_igpu_is_reset_at_start(at_zero):
+    from corecycler.tuner.session_limits import POWER, LimitsBefore
+
+    LimitsBefore("igpu").remember(POWER)
+    LimitsBefore("igpu").igpu_left(at_zero)
+    tab, zen, _ = _tab()
+    assert zen.values == ([] if at_zero else [0])  # an applied result is the user's own
+    assert ("it is at 0 now" in tab.log_view.toPlainText()) is not at_zero
 
 
 def test_a_leftover_from_an_earlier_boot_needs_nothing():

@@ -141,7 +141,7 @@ _INVALID = object()
 
 def cmd_access(args: list[str]) -> int:
     from corecycler import access
-    from corecycler.access import setup
+    from corecycler.access import leftovers, setup
 
     if not args:
         st = access.detect()
@@ -158,6 +158,8 @@ def cmd_access(args: list[str]) -> int:
             ok, msg = setup.run_setup(expected_sha=sha)
         else:
             ok, msg = setup.run_uninstall()
+            if ok:
+                msg = "\n".join([msg, *leftovers.lines()])
         print(msg, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else EXIT_REFUSED
     if args[:1] == ["launcher"] and len(args) == 3:
@@ -1063,7 +1065,13 @@ def cmd_service(
 
         limits = svc.parse_limits(session.limits_json)
         if rebooted and limits:
-            ok, lines = svc.reapply_limits(limits, zen=zen, read=read_limits)
+            from corecycler.tuner.session_limits import LimitsBefore, reapply_recorded
+
+            ok, lines = reapply_recorded(
+                limits,
+                LimitsBefore("cpu", read=read_limits, zen=zen),
+                lambda wanted: svc.reapply_limits(wanted, zen=zen, read=read_limits),
+            )
             for line in lines:
                 print(f"corecycler service: {line}", flush=True)
                 tp.log_event(db, sid, f"Background service: {line}", _read_boot_id())

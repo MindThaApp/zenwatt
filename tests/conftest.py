@@ -976,6 +976,20 @@ def _no_real_leftover_clean_up(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _limits_before_a_session_stay_in_the_test(monkeypatch, tmp_path):
+    """The record of earlier power limits is per test, and nothing is written back to this machine."""
+    from corecycler.tuner.session_limits import LimitsBefore
+
+    monkeypatch.setattr(
+        LimitsBefore, "path", property(lambda self: self._path or tmp_path / f"limits-before-{self.owner}.json")
+    )
+    real = LimitsBefore._write
+    monkeypatch.setattr(
+        LimitsBefore, "_write", lambda self, want, ask: real(self, want, ask) if self._zen else (False, "not in tests")
+    )
+
+
+@pytest.fixture(autouse=True)
 def _engines_end_with_their_test(monkeypatch):
     """A tuner step still queued in Qt when a test ends must not run in the next
     test that has an event loop: its database is closed by then."""

@@ -188,6 +188,63 @@ class TestSessionLimits:
         eng.start()
         assert eng.session_id is None and eng.status != "running"
 
+    def _limited(self, db, topo, backend, monkeypatch):
+        from corecycler.tuner.session_limits import LimitsBefore
+
+        eng = make_engine(db, topo, backend, session_fmax_mhz=4500)
+        now, wrote = [5000.0], []
+        eng._read_limits = lambda: (now[0], {})
+        eng._apply_session_limits = lambda cfg: (now.__setitem__(0, float(cfg.session_fmax_mhz)) or True, [])
+        monkeypatch.setattr(LimitsBefore, "_write", lambda _s, want, _ask: (wrote.append(want), (True, "Done"))[1])
+        logged: list[str] = []
+        eng.log_message.connect(logged.append)
+        eng.start()
+        assert eng.session_id is not None and wrote == []
+        return eng, wrote, logged
+
+    def test_stop_puts_the_earlier_limits_back(self, db, topo_single_ccd, mock_backend, monkeypatch):
+        eng, wrote, logged = self._limited(db, topo_single_ccd, mock_backend, monkeypatch)
+        eng.pause()
+        assert wrote == [] and any("while it is paused" in line for line in logged)
+        eng.abort()
+        assert wrote == [{"fmax_mhz": 5000.0}]
+
+    def test_a_session_that_cannot_be_created_leaves_no_limits(self, db, topo_single_ccd, mock_backend, monkeypatch):
+        from corecycler.history import context as mod
+
+        def full(*_a, **_k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(mod, "capture_system_context", full)
+        with pytest.raises(OSError):
+            self._limited(db, topo_single_ccd, mock_backend, monkeypatch)
+        from corecycler.tuner.session_limits import LimitsBefore
+
+        assert LimitsBefore("cpu").load() is None
+
+    def test_a_core_still_at_a_tested_value_keeps_the_limits(self, db, topo_single_ccd, mock_backend, monkeypatch):
+        eng, wrote, logged = self._limited(db, topo_single_ccd, mock_backend, monkeypatch)
+        eng._smu = eng._smu or object()
+        core = next(iter(eng._core_states))
+        eng._co_applied[core] = -30
+        eng._put_limits_back()
+        assert wrote == [] and any("some cores could not be put back" in line for line in logged)
+
+    def test_a_finished_session_says_that_its_limits_stay(self, db, topo_single_ccd, mock_backend, monkeypatch):
+        eng, wrote, logged = self._limited(db, topo_single_ccd, mock_backend, monkeypatch)
+        eng._keep_limits()
+        assert wrote == [] and any("Before the session: Fmax 5000 MHz" in line for line in logged)
+        assert eng._limits_before.load() is None
+
+    def test_resume_sets_the_limits_again(self, db, topo_single_ccd, mock_backend, monkeypatch):
+        eng, _wrote, _logged = self._limited(db, topo_single_ccd, mock_backend, monkeypatch)
+        sid = eng.session_id
+        eng.abort()
+        again = make_engine(db, topo_single_ccd, mock_backend, session_fmax_mhz=4500)
+        monkeypatch.setattr(again, "_run_next", lambda: None)
+        again.resume(sid)
+        assert again._limits_owed
+
     def test_apply_session_limits_writes_in_order(self):
         from corecycler.tuner.session_limits import apply_session_limits
 

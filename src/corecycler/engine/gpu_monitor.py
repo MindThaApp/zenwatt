@@ -184,21 +184,19 @@ def scan_since(
     patterns: list[tuple[str, re.Pattern]] | None = None,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    after: float | None = None,
 ) -> GpuWarning | None | bool:
     """The first amdgpu failure line in this boot's kernel log since a time.
 
-    Returns the warning, None when the log is clean, or False when the log
-    could not be read (the caller then cannot rule a failure out).
+    ``after`` is :func:`log_mark` from that moment: only lines newer than it
+    count, so an earlier test's failure is never found again. Returns the
+    warning, None when the log is clean, or False when the log could not be
+    read (the caller then cannot rule a failure out).
     """
     compiled = patterns if patterns is not None else compile_patterns()
-    jc = which("journalctl")
-    text = _journal_since(jc, since_epoch, run) if jc else None
-    if text is None:
-        lines = _dmesg_since(since_epoch)
-        if lines is None:
-            return False
-    else:
-        lines = text.splitlines()
+    lines = _lines_since(since_epoch, which, run, after)
+    if lines is None:
+        return False
     for line in lines:
         label = match_line(line, compiled)
         if label:
@@ -206,25 +204,43 @@ def scan_since(
     return None
 
 
-def _dmesg_since(since_epoch: float) -> list[str] | None:
-    """Kernel lines since a time, for a PC whose journal cannot be read. None: this cannot be read either."""
+def log_mark(
+    which: Callable[[str], str | None] = shutil.which,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> float | None:
+    """The kernel's own time of the newest line in its log; 0 for an empty log, None when it cannot be read."""
+    jc = which("journalctl")
+    out = _journal(jc, ["-n", "1"], run) if jc else None
+    lines = out.splitlines() if out else read_kernel_log()
+    if lines is None:
+        return None
+    return max((t for t in map(_line_time, lines) if t is not None), default=0.0)
+
+
+def _line_time(line: str) -> float | None:
+    m = re.match(r"\s*(?:<\d+>)?\[?\s*(\d+(?:\.\d+)?)", line)
+    return float(m.group(1)) if m else None
+
+
+def _lines_since(since_epoch: float, which, run, after: float | None) -> list[str] | None:
+    jc = which("journalctl")
+    text = _journal(jc, ["--since", f"@{int(since_epoch)}"], run) if jc else None
+    if text is not None:
+        lines = text.splitlines()
+        return lines if after is None else [ln for ln in lines if (t := _line_time(ln)) is None or t > after]
     lines = read_kernel_log()
     if lines is None:
         return None
-    since = since_epoch - (time.time() - time.monotonic()) - 1.0
-    out = []
-    for line in lines:
-        m = re.match(r"\s*\[?\s*([\d.]+)", line)
-        with contextlib.suppress(ValueError):
-            if m and float(m.group(1)) >= since:
-                out.append(line)
-    return out
+    if after is not None:
+        return [ln for ln in lines if (t := _line_time(ln)) is not None and t > after]
+    since = since_epoch - (time.time() - time.monotonic())
+    return [ln for ln in lines if (t := _line_time(ln)) is not None and t >= since]
 
 
-def _journal_since(jc: str, since_epoch: float, run: Callable[..., subprocess.CompletedProcess]) -> str | None:
+def _journal(jc: str, args: list[str], run: Callable[..., subprocess.CompletedProcess]) -> str | None:
     try:
         out = run(
-            [jc, "-k", "-b", "0", "--since", f"@{int(since_epoch)}", "-q", "--no-pager", "-o", "short-monotonic"],
+            [jc, "-k", "-b", "0", *args, "-q", "--no-pager", "-o", "short-monotonic"],
             capture_output=True,
             text=True,
             timeout=30,

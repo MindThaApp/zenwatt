@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING
 from corecycler.engine import gpu_monitor as gm
 from corecycler.engine.backends import gpu_load as gl
 from corecycler.engine.execution import SleepWatch
+from corecycler.tuner.session_limits import POWER, LimitsBefore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -48,6 +49,7 @@ BACKOFF = 2
 MAX_CRASH_STREAK = 3
 LOAD_EXIT_GRACE_S = 3.0
 FINAL_SCAN_DELAY_S = 2.0
+QUIET_S, QUIET_LOOKS = 5.0, 6  # before the next test the log is quiet for this long; looks before giving up
 _LOG_KEEP = 300
 
 RUNNING, PAUSED, STOPPED, COMPLETED, FAILED = "running", "paused", "stopped", "completed", "failed"
@@ -444,12 +446,14 @@ class IgpuTuner:
         wall: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
         boot_id: Callable[[], str] = boot_id,
-        scan: Callable[[float], object] = gm.scan_since,
+        scan: Callable[..., object] = gm.scan_since,
+        mark: Callable[[], float | None] = gm.log_mark,
         read_cap: Callable[[], int | None] = _read_cap,
         set_cap: Callable[[int], tuple[bool, str]] = _set_cap,
         reset_cap: Callable[[], tuple[bool, str]] = _reset_cap,
         card_max: Callable[[], int | None] = _card_max,
         apply_power: Callable[[list[int]], tuple[bool, list[str]]] | None = None,
+        limits_before: LimitsBefore | None = None,
         results_base: Path | None = None,
         on_log: Callable[[str], None] | None = None,
         pause_requested: Callable[[], bool] | None = None,
@@ -466,11 +470,13 @@ class IgpuTuner:
         self._sleep = sleep
         self._boot_id = boot_id
         self._scan = scan
+        self._mark = mark
         self._read_cap = read_cap
         self._set_cap = set_cap
         self._reset_cap = reset_cap
         self._card_max = card_max
         self._apply_power = apply_power or self._power_via_zen
+        self._limits_before = limits_before or LimitsBefore("igpu", zen=zen)
         self._results_base = results_base
         self._on_log = on_log
         self._pause_poll = pause_requested or (lambda: False)
@@ -531,10 +537,12 @@ class IgpuTuner:
                 st.status, st.note = PAUSED, f"Stopped by an error: {e}"
         finally:
             # Whatever happened, the iGPU leaves this run at 0 and its clock goes back.
-            if not self._write_zero("at the end of the run") and st.status == RUNNING:
+            zero = self._write_zero("at the end of the run")
+            if not zero and st.status == RUNNING:
                 st.status = PAUSED
             st.inflight = None
             self._leave_clock()
+            self._leave_power(zero)
             try:
                 self._save()
             except OSError as e:
@@ -576,11 +584,7 @@ class IgpuTuner:
             st.status = PAUSED
             st.note = f"Could not set the iGPU Curve Optimizer back to 0 ({self._zero_error}). Use Panic."
         if st.status == COMPLETED:
-            try:
-                self._store_result()
-            except OSError as e:
-                log.exception("iGPU result not stored")
-                st.note += f" Not stored as a result: {e}."
+            self._try_store_result()
         self._save()
 
     def _halt(self, why: str, reason: str) -> None:
@@ -595,7 +599,14 @@ class IgpuTuner:
     def run_slot(self, value: int, kind: str, seconds: float) -> SlotOutcome:
         st = self.state
         started_wall = self._wall()
-        st.inflight = {"value": value, "kind": kind, "started": started_wall, "boot_id": self._boot_id()}
+        mark = self._quiet_log(started_wall)
+        if mark is None:
+            return SlotOutcome(
+                PAUSE,
+                "The kernel log cannot be read, or the GPU still reports errors with the iGPU back at 0. "
+                "Nothing was tested; look at the log, then Resume.",
+            )
+        st.inflight = {"value": value, "kind": kind, "started": started_wall, "boot_id": self._boot_id(), "mark": mark}
         self._save()  # the journal entry lands BEFORE the value is written
         self._log(f"{kind} at iGPU CO {value} for {seconds / 60:g} min")
         tripped = threading.Event()
@@ -681,9 +692,27 @@ class IgpuTuner:
         if self._clock_error and not hits:
             reason, self._clock_error = self._clock_error, ""
             return SlotOutcome(PAUSE, reason, took)
-        return self._verdict(hits, interrupted, load, started_wall, took)
+        return self._verdict(hits, interrupted, load, started_wall, mark, took)
 
-    def _verdict(self, hits, interrupted, load, started_wall: float, took: float) -> SlotOutcome:
+    def _quiet_log(self, now: float) -> float | None:
+        """Where the kernel log ends before a test starts. A GPU reset goes on
+        logging for some seconds: after a failed test, wait until it is over, or
+        its last lines would fail the next value too. None: unreadable or not over."""
+        mark = self._mark()
+        last = self.state.tests[-1] if self.state.tests else {}
+        if last.get("verdict") != FAIL:
+            return mark
+        for _ in range(QUIET_LOOKS):
+            if mark is None:
+                return None
+            self._sleep(QUIET_S)
+            late = self._scan(now, after=mark)
+            if late is None:
+                return self._mark()
+            mark = self._mark()
+        return None
+
+    def _verdict(self, hits, interrupted, load, started_wall: float, mark: float, took: float) -> SlotOutcome:
         # First: waking up can log lines that look like a GPU failure.
         if self._sleep_watch.slept() and interrupted != STOP:
             return SlotOutcome(PAUSE, SLEPT, took)
@@ -697,7 +726,9 @@ class IgpuTuner:
         if interrupted is not None:
             return SlotOutcome(interrupted, "", took)
         self._sleep(FINAL_SCAN_DELAY_S)  # let late kernel lines reach the log
-        late = self._scan(started_wall)
+        late = self._scan(started_wall, after=mark)
+        if self._sleep_watch.slept():
+            return SlotOutcome(PAUSE, SLEPT, took)
         if isinstance(late, gm.GpuWarning):
             return SlotOutcome(FAIL, late.text(), took)
         if late is False:
@@ -732,7 +763,9 @@ class IgpuTuner:
         if inf.get("boot_id") and inf.get("boot_id") != self._boot_id():
             reason = f"The machine restarted during the {kind} at {value} (crash or reboot)"
         else:
-            hit = self._scan(float(inf.get("started") or 0))
+            mark = inf.get("mark")
+            after = float(mark) if isinstance(mark, (int, float)) and not isinstance(mark, bool) else None
+            hit = self._scan(float(inf.get("started") or 0), after=after)
             if isinstance(hit, gm.GpuWarning):
                 reason = f"GPU reset the kernel survived: {hit.text()}"
             else:
@@ -743,7 +776,7 @@ class IgpuTuner:
         st.status = RUNNING
         advance_fail(st, value)
         if st.status == COMPLETED:
-            self._store_result()
+            self._try_store_result()
         if st.status == RUNNING and st.crash_streak >= MAX_CRASH_STREAK:
             st.status = PAUSED
             st.note = f"{st.crash_streak} crashes in a row. Check the log, then Resume."
@@ -765,9 +798,11 @@ class IgpuTuner:
             return
         if cfg.session_power_w:
             try:
+                self._limits_before.remember(POWER)
                 ok, lines = self._apply_power(list(cfg.session_power_w))
             except Exception as e:
                 ok, lines = False, [f"Session power limits could not be set: {e}"]
+            self._limits_before.in_force()
             for line in lines:
                 self._log(line)
             if not ok:
@@ -830,6 +865,20 @@ class IgpuTuner:
             f"{st.note} " if st.note else ""
         ) + f"The iGPU clock from before the session ({_clock_text(mhz)}) could not be put back: {msg}"
 
+    def _leave_power(self, at_zero: bool) -> None:
+        """Put back the power limits from before the session, never while a tested value may be applied."""
+        if self._limits_before.load() is None:
+            return
+        self._limits_before.igpu_left(at_zero)
+        if at_zero:
+            ok, lines = self._limits_before.put_back()
+        else:
+            ok, lines = False, ["The session's power limits stay set until the iGPU is back at 0."]
+        for line in lines:
+            self._log(line)
+        if not ok:
+            self.state.note = f"{self.state.note} {lines[-1]}".strip()
+
     def _session_max(self) -> int | None:
         st = self.state
         return st.igpu_cap_mhz if st.igpu_cap_mhz is not None else self._card_max()
@@ -866,6 +915,13 @@ class IgpuTuner:
         return apply_power_limits(watts, self._zen)
 
     # --- result ---
+
+    def _try_store_result(self) -> None:
+        try:
+            self._store_result()
+        except OSError as e:
+            log.exception("iGPU result not stored")
+            self.state.note += f" Not stored as a result: {e}."
 
     def _store_result(self) -> None:
         st = self.state

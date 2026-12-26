@@ -104,7 +104,8 @@ def stop_scope(unit: str, run: Callable[..., subprocess.CompletedProcess] = subp
     base = _systemctl()
     if base:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            run([*base, "stop", unit], capture_output=True, text=True, timeout=10)
+            # Without its type systemctl looks for a service of that name.
+            run([*base, "stop", f"{unit.removesuffix('.scope')}.scope"], capture_output=True, text=True, timeout=10)
 
 
 def _systemctl() -> list[str]:

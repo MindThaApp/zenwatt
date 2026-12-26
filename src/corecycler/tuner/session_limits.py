@@ -6,12 +6,23 @@ chose, then recorded with the session like the limits read at start.
 
 from __future__ import annotations
 
+import json
+import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
     from corecycler.power.igpu_clock import IgpuClock
     from corecycler.power.zensmu import ZenSmu
     from corecycler.tuner.config import TunerConfig
+
+
+log = logging.getLogger(__name__)
+
+POWER = ("stapm_w", "slow_w", "fast_w")
+GROUPS = (("fmax_mhz",), POWER)
 
 
 def wanted(cfg: TunerConfig) -> bool:
@@ -82,3 +93,218 @@ def read_igpu_cap(igpu: IgpuClock | None = None) -> int | None:
     if st is None or st.level != "manual":
         return None
     return st.od_max
+
+
+def _number(v: object) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+class LimitsBefore:
+    """The Fmax and power limits from before a session set its own, kept in a
+    file so they survive a crash. They count for this boot only: a restart
+    resets every limit. They are put back only while the session's own values
+    are still in force; a sleep, a profile or the user may have changed them."""
+
+    def __init__(
+        self,
+        owner: str,
+        path: Path | None = None,
+        *,
+        read: Callable[[], tuple[float | None, dict]] | None = None,
+        boot: Callable[[], str] | None = None,
+        zen: ZenSmu | None = None,
+        asleep: Callable[[], float] | None = None,
+    ) -> None:
+        self.owner = owner  # "cpu" or "igpu": whose session it is
+        self._path = path
+        self._read = read
+        self._boot = boot
+        self._zen = zen
+        self._asleep = asleep
+
+    @property
+    def path(self) -> Path:
+        from corecycler.power.power_writes import data_dir
+
+        return self._path or data_dir() / f"limits-before-{self.owner}.json"
+
+    def _boot_id(self) -> str:
+        from corecycler.power.power_writes import boot_id
+
+        return (self._boot or boot_id)()
+
+    def _slept(self, rec: dict) -> bool:
+        """Whether the PC slept since the session's limits were last seen in force."""
+        was = _number(rec.get("asleep"))
+        return was is not None and self._asleep_s() > was + 1
+
+    def _asleep_s(self) -> float:
+        from corecycler.engine.execution import _suspended_seconds
+
+        return (self._asleep or _suspended_seconds)()
+
+    def _now(self) -> dict:
+        from corecycler.tuner.retest import read_limits
+
+        fmax, power = (self._read or read_limits)()
+        return {"fmax_mhz": fmax, **{k: power.get(k) for k in POWER}}
+
+    def load(self) -> dict | None:
+        """The record of this boot, or None."""
+        try:
+            rec = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(rec, dict) or not isinstance(rec.get("before"), dict):
+            return None
+        return rec if rec.get("boot_id") == self._boot_id() else None
+
+    def _save(self, rec: dict) -> None:
+        from corecycler.config.paths import atomic_write, mkdir_for_user
+
+        mkdir_for_user(self.path.parent)
+        atomic_write(self.path, json.dumps(rec))
+
+    def remember(self, keys: Iterable[str], known: dict | None = None) -> None:
+        """Call before the session writes these limits. What an earlier run of this
+        boot recorded stays, unless the limits were changed since that run set
+        them: then the new ones are the user's own. A sleep resets them, which is
+        not the user's change. ``known``: given after a sleep, the values from before
+        it for limits without a record. OSError when it cannot be saved."""
+        rec = self.load() or {"boot_id": self._boot_id(), "before": {}}
+        before, session, now = rec["before"], rec.get("session"), self._now()
+        slept = known is not None or self._slept(rec)
+        known = known or {}
+        for group in GROUPS:
+            wanted_keys = [k for k in group if k in keys]
+            changed = session is not None and not slept and not all(_same(k, session.get(k), now[k]) for k in group)
+            before.update({k: known.get(k, now[k]) for k in wanted_keys if k not in before or changed})
+        rec["owner"] = self.owner
+        rec.pop("session", None)
+        self._save(rec)
+
+    def in_force(self) -> None:
+        """Call once the session's limits are written: they are told apart from later changes."""
+        rec = self.load()
+        if rec is None:
+            return
+        rec["session"], rec["asleep"] = self._now(), self._asleep_s()
+        self._try_save(rec)
+
+    def igpu_left(self, at_zero: bool) -> None:
+        """Record whether the run left the iGPU at 0: only then may the limits go back."""
+        rec = self.load()
+        if rec is not None:
+            rec["igpu_at_zero"] = at_zero
+            self._try_save(rec)
+
+    def _try_save(self, rec: dict) -> None:
+        try:
+            self._save(rec)
+        except OSError as e:
+            log.warning("session limits not recorded: %s", e)
+
+    def drop(self) -> None:
+        from corecycler.config.paths import rights_for
+
+        try:
+            with rights_for(self.path):
+                self.path.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("could not remove %s: %s", self.path, e)
+
+    def text(self) -> str:
+        """The recorded values in words, '' without a record."""
+        rec = self.load()
+        return _limits_text(rec["before"]) if rec else ""
+
+    def put_back(self, *, ask: bool = True) -> tuple[bool, list[str]]:
+        """(ok, log lines). Not ok: something of the session's is still in force, and
+        the lines say what. ``ask`` False: write nothing that needs a password."""
+        rec = self.load()
+        if rec is None:
+            return True, []
+        before, session, now = rec["before"], rec.get("session") or {}, self._now()
+        lines: list[str] = []
+        ok = True
+        for group in GROUPS:
+            if not any(k in before for k in group):
+                continue
+            power = group is POWER
+            what = "power limits" if power else "Fmax"
+            want = {k: _number(before.get(k)) for k in group}
+            if all(want[k] is not None and _number(now[k]) is not None and _same(k, want[k], now[k]) for k in group):
+                continue
+            if not all(_same(k, session.get(k), now[k]) for k in group):
+                lines.append(
+                    f"{'The power limits were' if power else 'Fmax was'} changed since the session, by hand or "
+                    "by sleep, so "
+                    f"{'they stay as they are' if power else 'it stays as it is'}."
+                )
+                continue
+            if any(v is None for v in want.values()):
+                lines.append(
+                    f"The session's {what} may still be set: the earlier value could not be read. "
+                    f"Sleep or a restart resets {'them' if power else 'it'}."
+                )
+                continue
+            done, msg = self._write(want, ask)  # type: ignore[arg-type]
+            if done:
+                lines.append(f"Back to the values from before the session: {_limits_text(want)}")
+            else:
+                ok = False
+                lines.append(
+                    f"The session's {what} may still be set: {_limits_text(want)} could not be put back ({msg}). "
+                    f"Sleep or a restart resets {'them' if power else 'it'}."
+                )
+        if ok:
+            self.drop()
+        return ok, lines
+
+    def _write(self, want: dict[str, float], ask: bool) -> tuple[bool, str]:
+        from corecycler.power import zensmu as zs
+        from corecycler.service import needs_password, write_watts
+
+        zen = self._zen or zs.ZenSmu()
+        try:
+            if "fmax_mhz" in want:
+                return zen.run_write(zs.pbo_set_args({"fmax": round(want["fmax_mhz"])}))
+            if not ask and needs_password(want.values()):
+                return False, "limits over 100 W need the administrator password"
+            return write_watts(zen, {k.removesuffix("_w"): round(v) for k, v in want.items()})
+        except Exception as e:
+            return False, str(e)
+
+
+def reapply_recorded(
+    limits: dict,
+    before: LimitsBefore,
+    reapply: Callable[[dict], tuple[bool, list[str]]],
+    known: dict | None = None,
+) -> tuple[bool, list[str]]:
+    """Set a session's recorded limits again, with what is in force now kept for afterwards."""
+    try:
+        before.remember(limits, known)
+    except OSError as e:
+        return False, [f"The limits in force now could not be recorded: {e}"]
+    try:
+        return reapply(limits)
+    finally:
+        before.in_force()
+
+
+def _same(key: str, a: object, b: object) -> bool:
+    """Whether two readings are one setting; a missing one is taken as unchanged."""
+    x, y = _number(a), _number(b)
+    return x is None or y is None or abs(x - y) <= (15 if key == "fmax_mhz" else 1)
+
+
+def _limits_text(limits: dict) -> str:
+    parts = []
+    if "fmax_mhz" in limits:
+        v = _number(limits["fmax_mhz"])
+        parts.append("Fmax unknown" if v is None else f"Fmax {v:.0f} MHz")
+    if any(k in limits for k in POWER):
+        shown = ["?" if (v := _number(limits.get(k))) is None else f"{v:.0f}" for k in POWER]
+        parts.append(f"STAPM/Slow/Fast {'/'.join(shown)} W")
+    return ", ".join(parts)

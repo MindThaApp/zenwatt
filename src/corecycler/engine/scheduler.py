@@ -448,10 +448,13 @@ class CoreScheduler:
         start = time.monotonic()
         deadline = start + total_duration
         interval = self.config.variable_load_interval
-        load_on = True
+        load_on, ran = True, False
         while time.monotonic() < deadline and not self._stop_event.is_set():
             segment = min(interval, deadline - time.monotonic())
+            if load_on and segment < execution.STARTUP_WINDOW_SECONDS and segment < interval and ran:
+                break  # too short to start the tool again: it would only be stopped while starting
             if load_on:
+                ran = True
                 verdict = supervisor.run([lane], lambda _lane: self.stress_config, segment)[lane.core_id]
                 if verdict is not None and not verdict.passed:
                     if self.config.stop_on_error:

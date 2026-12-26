@@ -21,6 +21,7 @@ from corecycler.config.settings import AppSettings, save_settings
 from corecycler.history.db import HistoryDB
 from corecycler.tuner import persistence as tp
 from corecycler.tuner.config import TunerConfig
+from corecycler.tuner.session_limits import LimitsBefore
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -241,14 +242,17 @@ class TestLimitsAfterReboot:
     def test_reboot_reapplies_recorded_limits_before_resuming(self, db, monkeypatch):
         _settings()
         sid = _session(db, limits=LIMITS)
-        reads = iter([(4500.0, {"stapm_w": 30.0, "slow_w": 30.0, "fast_w": 30.0}), (5000.0, dict(LIMITS))])
         zen = FakeZen()
-        code, runner, _ = _service(db, monkeypatch=monkeypatch, rebooted=True, zen=zen, read=lambda: next(reads))
+        low = (4500.0, {"stapm_w": 30.0, "slow_w": 30.0, "fast_w": 30.0})
+        read = lambda: (5000.0, dict(LIMITS)) if zen.writes else low  # noqa: E731
+        code, runner, _ = _service(db, monkeypatch=monkeypatch, rebooted=True, zen=zen, read=read)
         assert code == cli.EXIT_COMPLETED
         assert runner.calls[0][0] == sid
         assert ["pbo", "set", "--fmax", "5000"] in zen.writes
         assert ["apu", "set", "--stapm", "54", "--slow", "65", "--fast", "80"] in zen.writes
         assert any("Re-applied Fmax 5000 MHz" in e["message"] for e in tp.get_events(db, sid))
+        # What the restart gave is what goes back later, not the session's own values.
+        assert LimitsBefore("cpu").load()["before"] == {"fmax_mhz": 4500.0, **low[1]}
 
     def test_no_reboot_writes_nothing(self, db, monkeypatch):
         _settings()
@@ -288,8 +292,7 @@ class TestLimitsAfterReboot:
     def test_read_back_mismatch_is_a_failure(self, db, monkeypatch):
         _settings()
         _session(db, limits={"fmax_mhz": 5000.0})
-        reads = iter([(4500.0, {}), (4500.0, {})])
-        code, runner, _ = _service(db, monkeypatch=monkeypatch, rebooted=True, read=lambda: next(reads))
+        code, runner, _ = _service(db, monkeypatch=monkeypatch, rebooted=True, read=lambda: (4500.0, {}))
         assert code == cli.EXIT_PAUSED
         assert runner.calls == []
 

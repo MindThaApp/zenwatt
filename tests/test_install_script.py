@@ -186,3 +186,19 @@ def test_a_cut_short_app_install_is_repaired(pc):
     assert f'Exec="{pc.home}/.local/bin/zenwatt"' in (menu / "corecycler.desktop").read_text()
     assert not list(menu.glob("*.new"))
     assert os.access(pc.home / ".local/bin/zenwatt", os.X_OK)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_uninstall_says_that_zensmu_still_sets_its_profile_at_every_start(pc, enabled):
+    _installed(pc)
+    folder = pc.app / "src/corecycler/access"
+    folder.mkdir(parents=True)
+    shutil.copy(SCRIPT.parent / "src/corecycler/access/leftovers.py", folder)
+    word = "enabled" if enabled else "disabled"
+    pc.tool("systemctl", f'echo "systemctl $*" >> {pc.log}; [ "$2" != zensmu-apply.service ] || echo {word}')
+    r = pc.run("uninstall")
+    assert r.returncode == 0, r.stderr
+    assert "stay until the PC restarts" in r.stdout
+    assert ("sudo systemctl disable zensmu-apply.service" in r.stdout) is enabled
+    assert "zensmu-enforce" not in r.stdout and "LACT" not in r.stdout
+    assert "disable" not in pc.log.read_text()  # it only says so
