@@ -23,7 +23,6 @@ import io
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -206,9 +205,6 @@ def run_steps_batched(
 
 # --- stop at boot ---------------------------------------------------------------
 
-_REFUSED = re.compile(r"dismissed|not authorized|exit 12[67]\b", re.I)  # the password prompt was cancelled
-
-
 def _try(fn: Callable[[], tuple[bool, str]]) -> str:
     """'' when ``fn`` went through, else why not."""
     try:
@@ -224,43 +220,62 @@ def stop_boot(zen, igpu_boot, boot_profile, run: Callable | None = None) -> tupl
 
     One part that fails, or ZenSMU being gone, never keeps the others on. What
     is still set is asked from systemd afterwards, not taken from the results.
-    Only a password prompt the user cancels ends it early."""
+    Only a password prompt that was not answered ends it early."""
     from corecycler.access.leftovers import ZENSMU_UNITS, unit_on
     from corecycler.power.zensmu import PERSIST_ACTIONS
-    from corecycler.systemd_files import batched
+    from corecycler.service import SERVICE_NAME
+    from corecycler.systemd_files import batched, one_refusal
 
     run = run or subprocess.run
     parts = (boot_profile, igpu_boot)
-    why, err = batched(lambda: [_try(p.disable) for p in parts])
-    refused = bool(err and _REFUSED.search(err)) or any(_REFUSED.search(w) for w in why)
-    if err:
-        why = [err, err]
-        if not refused:  # the first failure ended the one run for all: now each on its own
-            why = [_try(p.disable) if p.still_set() else "" for p in parts]
-            refused = any(_REFUSED.search(w) for w in why)
-    zen_why = ""
+    with one_refusal() as refusal:
+        why, err = batched(lambda: [_try(p.disable) for p in parts])
+        if err:  # the first failure ended the one run for all: now each on its own
+            why = [_try(p.disable) for p in parts]
+        refused = refusal()
+
+    def zensmu_units() -> dict[str, bool | None]:
+        return {u: unit_on(u, run) for u in ZENSMU_UNITS}
+
+    def persist(action: str) -> str:
+        return _try(lambda: zen.run_write(list(PERSIST_ACTIONS[action])))
+
     if not zen.available():
         zen_why = "ZenSMU is not installed"
     elif refused:
         zen_why = "not tried"
     else:
-        zen_why = _try(lambda: zen.run_write(list(PERSIST_ACTIONS["disable"])))
+        zen_why = persist("disable")
+        if not zen_why and zensmu_units()["zensmu-enforce.service"]:
+            zen_why = persist("enforce-disable")
 
-    left = []
+    left, notes = [], []
     for part, reason in zip(parts, why, strict=True):
-        if what := part.still_set():
-            left.append(f"{what}: {reason or 'systemd still starts it'}")
-    state = {u: unit_on(u, run) for u in ZENSMU_UNITS}
-    units = [u for u, on in state.items() if on]
-    if units:
-        how = f"To stop that: sudo systemctl disable {' '.join(units)}"
-        left.append(f"what ZenSMU saved: {zen_why or 'systemd still starts it'}. {how}")
-    elif zen_why and None in state.values():
-        left.append(f"perhaps what ZenSMU saved: {zen_why}, and systemd cannot be asked")
-    if not left:
-        return True, "Off at boot and after sleep. What is in force now stays until the PC sleeps or restarts."
-    head = "The password was not given. " if refused else ""
-    return False, head + "Still set at boot:\n" + "\n".join(f"- {line}" for line in left) + "\nThe rest is off."
+        if on := part.units_on():
+            left.append(f"{part.sets()}: {reason or 'systemd still starts it'}. {_by_hand(on)}")
+        elif files := part.files_left():
+            names = ", ".join(str(f) for f in files)
+            notes.append(f"Not removed: {names} ({reason or 'unknown reason'}). Nothing starts it.")
+    state = zensmu_units()
+    if on := [u for u, is_on in state.items() if is_on]:
+        left.append(f"what ZenSMU saved: {zen_why or 'systemd still starts it'}. {_by_hand(on)}")
+    elif None in state.values():
+        left.append(f"perhaps what ZenSMU saved: systemd cannot be asked{f' ({zen_why})' if zen_why else ''}")
+    if unit_on(SERVICE_NAME, run):
+        notes.append(
+            "An unfinished tuning still goes on by itself after a restart. To stop that, untick "
+            "Continue automatically after a crash in the Auto-Tuner."
+        )
+    if left:
+        head = ["The password was not given or not accepted."] if refused else []
+        head += ["Still set at boot:", *(f"- {line}" for line in left), "The rest is off."]
+    else:
+        head = ["Off at boot and after sleep. What is in force now stays until the PC sleeps or restarts."]
+    return not left, "\n".join(head + notes)
+
+
+def _by_hand(units: list[str]) -> str:
+    return f"To stop that: sudo systemctl disable {' '.join(units)}"
 
 
 # --- use at boot ----------------------------------------------------------------

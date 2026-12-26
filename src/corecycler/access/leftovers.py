@@ -5,6 +5,7 @@ own, when ZenWatt's Python no longer works. It reads and changes nothing."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from typing import TYPE_CHECKING
@@ -22,7 +23,8 @@ LIVE = (
 def unit_on(unit: str, run: Callable[..., subprocess.CompletedProcess]) -> bool | None:
     """Whether systemd starts ``unit`` by itself; None when it cannot be asked."""
     try:
-        proc = run(["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=10, check=False)
+        env = {**os.environ, "LC_ALL": "C"}  # its words are compared below
+        proc = run(["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=10, check=False, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
     state = (proc.stdout or "").strip()

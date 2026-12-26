@@ -733,8 +733,9 @@ class ZenSmuTab(QWidget):
 
     def _show_boot_summary(self) -> None:
         note = co_skip_note(self._boot_prof, self._last_persist)
-        self._boot_summary.setText(summary_text(self._boot_prof, self._boot, self._zensmu_on, note))
         units = self._boot_prof.name is not None and self._boot_profile.has_units()
+        prof = self._boot_prof if units else self._boot_prof._replace(cpu_mhz=None, core_mhz=None, core_co=None)
+        self._boot_summary.setText(summary_text(prof, self._boot, self._zensmu_on, note))
         again = _after_sleep_text(units, bool(self._boot_prof.core_co))
         self._boot_summary.setToolTip(
             "What ZenWatt applies at every boot. It all comes from the profile used at boot (Profiles > Use at boot). "
@@ -876,6 +877,9 @@ class ZenSmuTab(QWidget):
         ok = self._zen.available()
         self._caps = caps
         self._missing.setVisible(not ok)
+        if not ok:  # the slow readings need ZenSMU; what ZenWatt itself sets at boot does not
+            self._boot_prof = self._boot_profile.status()
+            self._show_igpu_boot(self._igpu_boot.status())
 
         def gate(key: str, supported: bool) -> None:
             box = self._groups[key]
@@ -1236,6 +1240,8 @@ class ZenSmuTab(QWidget):
         if QMessageBox.question(self, "Stop at boot", text) != QMessageBox.StandardButton.Yes:
             return
         ok, text = zenwatt_profile.stop_boot(self._zen, self._igpu_boot, self._boot_profile)
+        if self._workload_panel.switches_by_itself():
+            text += "\nSwitch profiles automatically is still on: it applies its profile when ZenWatt is open."
         self._say(text)
         self._boot, self._boot_prof = self._igpu_boot.status(), self._boot_profile.status()
         if ok:

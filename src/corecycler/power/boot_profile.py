@@ -440,10 +440,14 @@ class BootProfile(SystemdManaged):
         """Remove the boot profile record and units: one helper run (one password)."""
         return self._batched(self._disable)
 
-    def still_set(self) -> str:
-        """What this still sets at boot, in words; '' when nothing."""
-        if not self._any_on(_ENABLED, _UNIT_DIR):
-            return ""
+    def units_on(self) -> list[str]:
+        return self._still_on(_ENABLED, _UNIT_DIR)
+
+    def files_left(self) -> list[Path]:
+        return [p for p in self._all_paths() if self._ours(p)]
+
+    def sets(self) -> str:
+        """What the units set at boot, in words."""
         st = self.status()
         bits = [f"the CPU clock limit ({st.cpu_mhz} MHz)"] if st.cpu_mhz else []
         if st.core_mhz or st.core_invalid:
@@ -455,7 +459,7 @@ class BootProfile(SystemdManaged):
     def _disable(self) -> tuple[bool, str]:
         self._systemctl("disable", *_ENABLED)  # absent when no limit was set
         try:
-            for p in self._all_paths():
+            for p in reversed(self._all_paths()):  # the units first: without them the record sets nothing
                 self._remove_ours(p)
         except OSError as e:
             return False, f"Could not remove startup files: {e}"

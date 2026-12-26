@@ -826,6 +826,10 @@ class ProfilesPanel(QGroupBox):
         for key, w in self._rows_w.items():
             w.setEnabled(not caps or self._caps_of[key] in caps)
 
+    def switches_by_itself(self) -> bool:
+        """Auto-switch is on: it applies profiles while the app is open."""
+        return self._auto.isChecked()
+
     def set_pbo_details(self, text: str) -> None:
         self._sections["pbo"].toggle.setToolTip(text)
 

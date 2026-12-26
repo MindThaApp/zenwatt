@@ -34,7 +34,7 @@ class Pc(Pkexec):
             return subprocess.CompletedProcess(argv, 0 if on else 4, "enabled\n" if on else "not-found\n", "")
         if argv[:1] == ["pkexec"] and self.dismissed:
             self.calls.append(list(argv))
-            return subprocess.CompletedProcess(argv, 126, "", "Error executing command as another user: Request dismissed")
+            return subprocess.CompletedProcess(argv, 126, "", "Request dismissed")
         real = h.system_remove
 
         def remove(rel, root):
@@ -73,10 +73,11 @@ def _stop(zen, run, ig, bp):
 
 def test_everything_goes_off_with_one_password(tmp_path, as_user):  # noqa: F811
     run, ig, bp = _set_up(tmp_path)
-    assert "4000 MHz" in bp.still_set() and "Curve Optimizer" in bp.still_set() and "2650 MHz" in ig.still_set()
+    assert "4000 MHz" in bp.sets() and "Curve Optimizer" in bp.sets() and "2650 MHz" in ig.sets()
+    assert len(bp.units_on()) == len(ig.units_on()) == 3
     ok, text = _stop(_zen(), run, ig, bp)
     assert ok, text
-    assert ig.still_set() == bp.still_set() == ""
+    assert ig.units_on() == bp.units_on() == []
     assert run.privileged() == [["pkexec", ADMIN, "batch"]]
     assert not (tmp_path / h.BOOT_CONF).exists() and not (tmp_path / h.IGPU_CONF).exists()
 
@@ -85,7 +86,7 @@ def test_everything_goes_off_with_one_password(tmp_path, as_user):  # noqa: F811
 def test_the_other_parts_go_off_without_zensmu(tmp_path, as_user, installed):  # noqa: F811
     run, ig, bp = _set_up(tmp_path, zensmu_on=ZEN[:1])
     ok, text = _stop(_zen(installed, (False, "smu busy")), run, ig, bp)
-    assert not ok and ig.still_set() == bp.still_set() == ""
+    assert not ok and ig.units_on() == bp.units_on() == []
     assert ("smu busy" if installed else "ZenSMU is not installed") in text
     assert "sudo systemctl disable zensmu-apply.service" in text and "enforce" not in text
     assert "iGPU" not in text and "Curve Optimizer" not in text
@@ -98,7 +99,7 @@ def test_zensmu_that_is_gone_with_its_service_is_no_failure(tmp_path, as_user): 
 
 @pytest.mark.parametrize(
     ("stuck", "still", "off"),
-    [(h.IGPU_CONF, "iGPU", "Curve Optimizer"), (h.CPU_CLOCK_UNIT, "Curve Optimizer", "iGPU")],
+    [(h.IGPU_UNIT, "iGPU", "Curve Optimizer"), (h.CPU_CLOCK_UNIT, "Curve Optimizer", "iGPU")],
 )
 def test_one_part_that_fails_does_not_keep_the_other_on(tmp_path, as_user, stuck, still, off):  # noqa: F811
     run, ig, bp = _set_up(tmp_path, stuck=(stuck,))
@@ -139,3 +140,77 @@ def test_the_page_says_what_is_left(tmp_path, as_user, qapp):  # noqa: F811
     assert len(told) == 1 and "zensmu-apply.service" in told[0]
     summary = tab._boot_summary.text()
     assert "no ZenWatt profile" in summary and "iGPU automatic" in summary and "Curve Optimizer" not in summary
+
+
+def test_units_without_the_apps_mark_are_not_called_off(tmp_path, as_user):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path, dismissed=True)
+    for unit in (*bp.units_on(), *ig.units_on()):
+        (tmp_path / h.UNIT_DIR / unit).write_text("[Unit]\n")
+    ok, text = _stop(_zen(), run, ig, bp)
+    assert not ok and h.CPU_CLOCK_UNIT in text and h.IGPU_UNIT in text
+
+
+def test_an_older_helper_asks_once_when_the_password_is_refused(tmp_path, as_user, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("corecycler.systemd_files._helper_can_batch", lambda: False)
+    run, ig, bp = _set_up(tmp_path, dismissed=True)
+    ok, text = _stop(_zen(), run, ig, bp)
+    assert not ok and len(run.privileged()) == 1 and "2650 MHz" in text and "4000 MHz" in text
+
+
+def test_a_file_that_stays_is_named_but_sets_nothing(tmp_path, as_user):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path, stuck=(h.BOOT_CONF,))
+    ok, text = _stop(_zen(), run, ig, bp)
+    assert ok and h.BOOT_CONF in text and "Nothing starts it" in text and bp.units_on() == []
+
+
+def test_zensmu_that_cannot_be_checked_is_not_called_off(tmp_path, as_user):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path, no_systemd=True)
+    ok, text = _stop(_zen(), run, ig, bp)
+    assert not ok and "perhaps what ZenSMU saved" in text
+
+
+def test_enforce_is_switched_off_too(tmp_path, as_user):  # noqa: F811
+    from corecycler.power.zensmu import PERSIST_ACTIONS
+
+    run, ig, bp = _set_up(tmp_path, zensmu_on=ZEN)
+    zen = _zen()
+
+    def write(args):
+        run.zensmu_on.discard(ZEN[1] if args == list(PERSIST_ACTIONS["enforce-disable"]) else ZEN[0])
+        return True, ""
+
+    zen.run_write.side_effect = write
+    ok, text = _stop(zen, run, ig, bp)
+    assert ok, text
+
+
+def test_a_tuning_that_goes_on_after_a_restart_is_mentioned(tmp_path, as_user):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path, zensmu_on=["corecycler-tuner.service"])
+    ok, text = _stop(_zen(), run, ig, bp)
+    assert ok and "Continue automatically after a crash" in text
+
+
+def test_the_page_shows_the_boot_state_without_zensmu(tmp_path, as_user, qapp):  # noqa: F811
+    _run, ig, bp = _set_up(tmp_path)
+    tab = _tab(ig)
+    tab._boot_profile, tab._zen = bp, _zen(installed=False)
+    tab._zen.capabilities.return_value = frozenset()
+    from corecycler.power.zensmu import ZenInfo
+
+    tab._apply_caps(frozenset(), ZenInfo())
+    assert "Daily" in tab._boot_summary.text() and "2650" in tab._boot_summary.text()
+
+
+def test_a_password_prompt_left_open_is_not_repeated(tmp_path, as_user):  # noqa: F811
+    run, ig, bp = _set_up(tmp_path)
+    asked = []
+
+    def slow(argv, **kw):
+        if argv[:1] == ["pkexec"]:
+            asked.append(argv)
+            raise subprocess.TimeoutExpired(argv, 600)
+        return run(argv, **kw)
+
+    ig._run = bp._run = slow
+    ok, _text = _stop(_zen(), run, ig, bp)
+    assert not ok and len(asked) == 1

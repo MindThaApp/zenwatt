@@ -164,10 +164,14 @@ class IgpuBoot(SystemdManaged):
         """Remove the startup cap, its re-check and target: one helper run (one password)."""
         return self._batched(self._disable)
 
-    def still_set(self) -> str:
-        """What this still sets at boot, in words; '' when nothing."""
-        if not self._any_on((_SVC, _RESUME, _TIMER), _UNIT_DIR):
-            return ""
+    def units_on(self) -> list[str]:
+        return self._still_on((_SVC, _RESUME, _TIMER), _UNIT_DIR)
+
+    def files_left(self) -> list[Path]:
+        return [p for p in self._all_paths() if self._ours(p)]
+
+    def sets(self) -> str:
+        """What the units set at boot, in words."""
         mhz = self.status().mhz
         return "the iGPU clock" + (f" ({mhz} MHz)" if mhz else "")
 
@@ -207,7 +211,7 @@ class IgpuBoot(SystemdManaged):
         if not ok:
             problems.append(err)
         try:
-            for p in self._all_paths():
+            for p in reversed(self._all_paths()):  # the units first: without them the rest sets nothing
                 self._remove_ours(p)
             self._clear_target()
         except OSError as e:
