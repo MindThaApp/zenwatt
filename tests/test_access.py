@@ -949,6 +949,23 @@ class TestSetupFlow:
         ok, msg = setup.run_uninstall(run, tmp_path)
         assert not ok and "cancelled" in msg and len(run.calls) == 1
 
+    def test_the_first_helpers_get_one_command_at_a_time(self, tmp_path, monkeypatch):
+        TestInstall()._boot_services(tmp_path)
+        own = tmp_path / h.UNIT_DIR / h.TUNER_UNIT
+        own.write_text("[Unit]\nDescription=somebody else's\n")
+        monkeypatch.setattr(access, "installed_helper", lambda *a: Path(HW))
+        monkeypatch.setattr(access, "installed_sha256", lambda *a: "older")
+        refused = (1, "", "zenwatt-helper: command not allowed for admin: batch")
+        run = Runner({("pkexec", ADMIN, "batch"): refused}, default=(0, "removed", ""))
+        assert setup.run_uninstall(run, tmp_path) == (True, "removed")
+        assert run.calls[-1] == ["pkexec", ADMIN, "uninstall"]
+        sent = [c[2:] for c in run.calls[1:-1]]
+        assert {c[0] for c in sent} == {"systemctl", "system-remove"}
+        assert not any(h.TUNER_UNIT in arg for c in sent for arg in c)  # not ours: left alone
+        run = Runner({("pkexec", ADMIN, "batch"): refused}, default=(1, "", "no"))
+        ok, msg = setup.run_uninstall(run, tmp_path)
+        assert not ok and "nothing else was: no" in msg and len(run.calls) == 2
+
     def test_a_helper_changed_after_it_was_shown_is_refused(self, monkeypatch):
         monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
         run = Runner()

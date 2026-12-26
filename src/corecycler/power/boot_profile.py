@@ -279,6 +279,10 @@ class BootProfile(SystemdManaged):
     def _all_paths(self) -> list[Path]:
         return [self._p(_CONF), *(self._unit_p(u) for u in _UNITS)]
 
+    def has_units(self) -> bool:
+        """The boot units are there, also for a profile that only needs them after sleep."""
+        return self._unit_p(_SVC).exists()
+
     def helper_too_old(self) -> bool:
         """True when boot files go through an installed helper older than this
         app's (it cannot write the per-core line of the boot conf)."""

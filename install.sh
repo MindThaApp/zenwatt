@@ -147,7 +147,8 @@ uninstall_app() {
   # First, while its program is still here: root helpers, rules and boot services.
   if [ -e "$ADMIN_HELPER" ]; then
     say "Hardware access and boot services (asks for your password)"
-    if [ -x "$VENV/bin/corecycler" ]; then
+    if [ -e "${ADMIN_HELPER%admin}hw" ] && [ -e "${ADMIN_HELPER%admin}extreme" ] &&
+      "$VENV/bin/python" -c "import corecycler.cli" 2>/dev/null; then
       "$VENV/bin/corecycler" access remove || die "hardware access was not removed, so nothing else was. Run this again."
     else
       pkexec "$ADMIN_HELPER" uninstall || die "hardware access was not removed, so nothing else was. Run this again."

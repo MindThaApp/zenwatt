@@ -141,6 +141,74 @@ def test_a_boot_profile_with_automatic_igpu_turns_the_startup_cap_off(tmp_path):
     igpu_boot.disable.assert_called_once()
 
 
+class _Igpu:
+    """A startup cap whose removal fails when there is none, like systemctl's."""
+
+    def __init__(self, state=None):
+        self.state = state or BootStatus(False, None)
+
+    def status(self):
+        return self.state
+
+    def enable(self, mhz, minutes=5):
+        self.state = BootStatus(True, mhz, minutes)
+        return True, "ok"
+
+    def disable(self):
+        if not self.state.enabled:
+            return False, "no such unit"
+        self.state = BootStatus(False, None)
+        return True, "off"
+
+
+def _boot(tmp_path, name, extras, igpu, bp, persist=lambda: (True, "")):
+    return zenwatt_profile.set_boot(_profile(tmp_path / "profiles", name, extras), persist, igpu, bp, SPEC)
+
+
+def test_put_back_works_when_no_igpu_cap_was_set_before(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    assert _boot(tmp_path, "old", Extras(4000, None), igpu, bp).ok
+    res = _boot(tmp_path, "new", Extras(5000, None), igpu, bp, lambda: (False, "cancelled"))
+    assert "were put back" in res.message()
+    assert (bp.status().name, bp.status().cpu_mhz) == ("old", 4000)
+
+
+def test_a_failing_first_part_is_put_back_too(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    assert _boot(tmp_path, "old", Extras(4000, 1000), igpu, bp).ok
+    systemctl, failed = bp._systemctl, []
+
+    def once(*args):
+        if args[0] == "enable" and not failed:
+            failed.append(args)
+            return False, "refused"
+        return systemctl(*args)
+
+    bp._systemctl = once
+    res = _boot(tmp_path, "new", Extras(5000, 2000), igpu, bp)
+    assert not res.ok and "were put back" in res.message()
+    assert (bp.status().name, bp.status().cpu_mhz, igpu.state.mhz) == ("old", 4000, 1000)
+
+
+def test_a_cancel_that_changed_nothing_puts_nothing_back(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    assert _boot(tmp_path, "old", Extras(4000, None), igpu, bp).ok
+    asked = []
+    bp.enable = lambda *a, **k: asked.append(a) or (False, "cancelled")
+    res = _boot(tmp_path, "new", Extras(5000, None), igpu, bp)
+    assert not res.ok and len(asked) == 1 and "put back" not in res.message()
+
+
+def test_put_back_keeps_the_units_when_the_old_profile_file_is_gone(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    toml = _profile(tmp_path / "profiles", "old")
+    toml.write_text(toml.read_text().replace("igpu = 0", "all = -10"))
+    assert zenwatt_profile.set_boot(toml, lambda: (True, ""), igpu, bp, SPEC).ok and bp.has_units()
+    toml.unlink()
+    assert "were put back" in _boot(tmp_path, "new", Extras(5000, None), igpu, bp, lambda: (False, "no")).message()
+    assert bp.status().name == "old" and bp.has_units()
+
+
 def test_boot_writes_zensmu_last_and_reports_its_failure(tmp_path):
     toml = _profile(tmp_path / "profiles", "daily", Extras(3550, 2600))
     bp = BootProfile(tmp_path / "root", Runner())
@@ -157,7 +225,9 @@ def test_boot_writes_zensmu_last_and_reports_its_failure(tmp_path):
 def test_a_failed_use_at_boot_puts_the_earlier_profile_back(tmp_path, restorable):
     bp = BootProfile(tmp_path / "root", Runner())
     igpu_boot = MagicMock()
-    igpu_boot.enable.return_value = (True, "ok")
+    igpu_boot.enable.side_effect = lambda mhz, minutes: (
+        setattr(igpu_boot.status, "return_value", BootStatus(True, mhz, minutes)) or (True, "ok")
+    )
     igpu_boot.status.return_value = BootStatus(False, None, 5)
     old = _profile(tmp_path / "profiles", "old", Extras(5200, 2900))
     assert zenwatt_profile.set_boot(old, lambda: (True, ""), igpu_boot, bp, SPEC).ok

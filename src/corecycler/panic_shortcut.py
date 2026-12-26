@@ -75,7 +75,8 @@ def _changeable_part(path: str | Path, owners: tuple[int, ...]) -> str | None:
         try:
             st = cur.lstat()
         except FileNotFoundError:
-            return None  # nobody else can create it: its folder was checked
+            # nobody else can create it, unless its folder lets everyone add files
+            return str(cur.parent) if cur.parent.stat().st_mode & 0o022 else None
         except OSError:
             return str(cur)
         if st.st_uid not in owners:
@@ -106,8 +107,8 @@ def changeable_path(python: str, owners: tuple[int, ...] = (0,)) -> str | None:
     for p in (exe, exe.with_name("pyvenv.cfg"), exe.parent.parent / "pyvenv.cfg", package, *sys.path):
         if found := _changeable_part(p, owners):
             return found
-    for folder, _, files in os.walk(package):
-        for name in ("", *files):
+    for folder, folders, files in os.walk(package):
+        for name in ("", *folders, *files):
             if found := _changeable_part(Path(folder) / name, owners):
                 return found
     return None
@@ -117,6 +118,16 @@ def refusal(found: str) -> str:
     return (
         f"Not added: {found} can be changed without administrator rights, so any program could run as root "
         "through this rule. With hardware access set up, a shortcut can run 'corecycler panic' without sudo."
+    )
+
+
+def unsafe_rule(rule: PanicSudoers) -> str | None:
+    """What to say when a rule from an earlier version lets any program run as root."""
+    if not rule.installed() or not (found := changeable_path(panic_command()[0])):
+        return None
+    return (
+        f"The panic shortcut that needs no password is not safe: {found} can be changed without administrator "
+        f"rights, so any program could run as root through it. Remove it: sudo rm /{SUDOERS_REL}"
     )
 
 

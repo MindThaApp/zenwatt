@@ -108,7 +108,7 @@ def _installed(pc) -> list[Path]:
         pc.home / ".local/share/icons/hicolor/scalable/apps/corecycler.svg",
     ]
     helper = pc.system / "usr/local/lib/zenwatt/zenwatt-admin"
-    for f in (*files, helper):
+    for f in (*files, helper, helper.with_name("zenwatt-hw"), helper.with_name("zenwatt-extreme")):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("")
     return files
@@ -123,6 +123,7 @@ def test_uninstall_removes_the_root_parts_first_or_nothing(pc, program, works):
     if program:
         (pc.app / ".venv/bin").mkdir(parents=True)
         pc.tool("../app/.venv/bin/corecycler", body)
+        pc.tool("../app/.venv/bin/python", "exit 0")
     else:
         pc.tool("pkexec", body)
     r = pc.run("uninstall")
@@ -133,6 +134,20 @@ def test_uninstall_removes_the_root_parts_first_or_nothing(pc, program, works):
         assert "boot services" in r.stdout
     else:
         assert "nothing else was" in r.stderr
+
+
+@pytest.mark.parametrize("fault", ["python", "helper"])
+def test_uninstall_works_with_a_broken_program_or_half_a_setup(pc, fault):
+    files = _installed(pc)
+    (pc.app / ".venv/bin").mkdir(parents=True)
+    pc.tool("../app/.venv/bin/corecycler", "exit 1")
+    pc.tool("../app/.venv/bin/python", f"exit {1 if fault == 'python' else 0}")
+    if fault == "helper":
+        (pc.system / "usr/local/lib/zenwatt/zenwatt-extreme").unlink()
+    r = pc.run("uninstall")
+    assert r.returncode == 0, r.stderr
+    assert pc.log.read_text().splitlines()[0].endswith("zenwatt-admin uninstall")
+    assert not any(f.exists() for f in files)
 
 
 def test_uninstall_without_hardware_access_asks_for_nothing(pc):

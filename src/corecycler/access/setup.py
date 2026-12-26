@@ -167,13 +167,25 @@ def run_setup(
         stage.rmdir()
 
 
-def _boot_service_removal(root: Path) -> str:
-    """Batch lines for an older installed helper, whose own undo leaves the boot services behind."""
+def _boot_service_removal(root: Path) -> list[list[str]]:
+    """Admin commands for an older installed helper, whose own undo leaves the boot services behind."""
     helper = access.helper
-    units = [u for u in helper.APP_UNITS if (root / helper.UNIT_DIR / u).exists()]
-    files = [f"{helper.UNIT_DIR}/{u}" for u in units] + [f for f in helper.APP_FILES if (root / f).exists()]
+    units = [u for u in helper.APP_UNITS if helper._app_file_ours(root / helper.UNIT_DIR / u)]
+    files = [f"{helper.UNIT_DIR}/{u}" for u in units] + [f for f in helper.APP_FILES if helper._app_file_ours(root / f)]
     ops = [["systemctl", "disable", "--now", u] for u in units] + [["system-remove", f] for f in files]
-    return "".join(json.dumps(op) + "\n" for op in [*ops, ["igpu-target-clear"]]) if ops else ""
+    return [*ops, ["igpu-target-clear"]] if ops else []
+
+
+def _remove_boot_services(ops: list[list[str]], run: Run) -> str | None:
+    """The reason when it failed. The first helpers have no batch: they get one command at a time."""
+    batch = "".join(json.dumps(op) + "\n" for op in ops)
+    code, _, err = run_helper(["batch"], run, timeout=PKEXEC_TIMEOUT_S, role="admin", stdin=batch)
+    if code != 0 and "not allowed for admin: batch" in err:
+        for op in ops[:-1]:  # they never wrote what igpu-target-clear removes
+            code, _, err = run_helper(op, run, timeout=PKEXEC_TIMEOUT_S, role="admin")
+            if code != 0:
+                break
+    return None if code == 0 else err.strip() or str(code)
 
 
 def run_uninstall(run: Run | None = None, root: Path = Path("/")) -> tuple[bool, str]:
@@ -181,10 +193,9 @@ def run_uninstall(run: Run | None = None, root: Path = Path("/")) -> tuple[bool,
     run = run or subprocess.run
     if access.installed_helper() is None:
         return False, "Hardware access is not set up (no helper installed)"
-    if access.installed_sha256() != access.helper_sha256() and (batch := _boot_service_removal(root)):
-        code, _, err = run_helper(["batch"], run, timeout=PKEXEC_TIMEOUT_S, role="admin", stdin=batch)
-        if code != 0:
-            return False, f"The boot services could not be removed, so nothing else was: {err.strip() or code}"
+    if access.installed_sha256() != access.helper_sha256() and (ops := _boot_service_removal(root)):
+        if error := _remove_boot_services(ops, run):
+            return False, f"The boot services could not be removed, so nothing else was: {error}"
     try:
         proc = run(
             helper_argv("admin", "uninstall"), capture_output=True, text=True, timeout=PKEXEC_TIMEOUT_S, check=False

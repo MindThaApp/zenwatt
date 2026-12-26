@@ -182,6 +182,18 @@ class TestZenSmuTab:
         assert seen == [{"new_fmax": 5300, "new_igpu": None, "cpu_result": None}]
         zen.run_write.assert_not_called()
 
+    def test_an_unsafe_rule_from_an_earlier_version_is_shown(self, monkeypatch):
+        from corecycler import panic_shortcut as ps
+        from tests.test_zensmu_settings import _tab as zen_tab
+
+        monkeypatch.setattr(ps, "unsafe_rule", lambda _rule: "not safe: /home/alice/app")
+        monkeypatch.setattr(ps.PanicSudoers, "installed", lambda _self: True)
+        monkeypatch.setattr(ps.PanicSudoers, "remove", lambda _self: (True, "Removed"))
+        tab, _ = zen_tab(_qapp(), frozenset())
+        assert "/home/alice/app" in tab._panic_warning.text() and not tab._panic_warning.isHidden()
+        tab._panic_chk.setChecked(False)
+        assert tab._panic_warning.isHidden()
+
     def test_panic_checkbox_installs_after_confirm_and_removes(self, monkeypatch):
         from corecycler import panic_shortcut as ps
         from corecycler.gui import zensmu_tab as zt

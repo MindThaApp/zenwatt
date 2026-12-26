@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from corecycler.config.paths import as_user, hand_back_tree
 from corecycler.engine import containment
 from corecycler.engine.backends.base import KILLED_BY_US_CODES, StressResult
 
@@ -270,7 +271,9 @@ class Supervisor:
     def _launch(self, run: _LaneRun, cfg: StressConfig, batch_start: float) -> bool:
         lane = run.lane
         try:
-            self.backend.prepare(lane.work_dir, cfg)
+            hand_back_tree(lane.work_dir)  # one an older run left to root
+            with as_user():
+                self.backend.prepare(lane.work_dir, cfg)
             self.backend.assert_prepared(lane.work_dir)
             contained = self._containment_for(lane.cpus)
             prefix = contained.prefix if contained is not None else []

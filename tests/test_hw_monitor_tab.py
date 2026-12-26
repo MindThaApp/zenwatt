@@ -210,3 +210,13 @@ def test_vendored_engine_needs_no_third_party_package():
 
     for banned in ("psutil", "numpy", "pyqtgraph", "pynvml", "distro", "colorama"):
         assert banned not in _sys.modules
+
+
+def test_the_monitor_icons_are_not_written_to_a_shared_folder(monkeypatch, tmp_path):
+    import tempfile
+
+    from corecycler.vendor.corex.ui import theme
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    theme.apply()
+    assert list(tmp_path.iterdir()) == [] and str(tmp_path) not in theme.STYLESHEET

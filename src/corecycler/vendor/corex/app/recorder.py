@@ -143,7 +143,9 @@ class Recorder:
             name = f"{device} · {label}" + (f" ({unit})" if unit else "")
             header += [name + " average", name + " highest"] if single else [name]
         rows = 0
-        with open(path, "w", newline="", encoding="utf-8") as f:
+        with as_user():
+            f = open(path, "w", newline="", encoding="utf-8")
+        with f:
             w = csv.writer(f)
             w.writerow(header)
             for t, blob in self.db.execute("SELECT ts, data FROM minutes WHERE ts >= ? ORDER BY ts", (int(since),)):

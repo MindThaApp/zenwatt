@@ -184,6 +184,9 @@ import logging, os, shutil, sys, tempfile
 from pathlib import Path
 from corecycler.config import paths
 import corecycler.main as main
+from corecycler.engine.backends.base import StressConfig
+from corecycler.engine.backends.mprime import MprimeBackend
+from corecycler.history import export
 from corecycler.history.db import HistoryDB
 
 base = Path(tempfile.mkdtemp(prefix="zenwatt-test-", dir="/tmp"))
@@ -208,6 +211,13 @@ try:
     plant(data / "linked", system)
     plant(data / "state.json", system / "secret")
     plant(data / "h.db", system / "from-db")
+    core = data / "work" / "core_0"
+    core.mkdir(parents=True)
+    for p in (core.parent, core):
+        os.chown(p, 1000, 1000)
+    plant(core / "prime.txt", system / "secret")
+    plant(core / "local.txt", system / "from-tool")
+    plant(data / "run.csv", system / "secret")
     main.setup_logging()
     for attempt in (
         lambda: paths.atomic_write(data / "linked" / "from-write", "x"),
@@ -220,6 +230,15 @@ try:
             pass
     assert sorted(p.name for p in system.iterdir()) == ["secret"], list(system.iterdir())
     assert (system / "secret").stat().st_uid == 0
+    try:
+        export._write(data / "run.csv", "x")
+    except OSError:
+        pass
+    with paths.as_user():
+        MprimeBackend().prepare(core, StressConfig())
+    assert (core / "prime.txt").stat().st_uid == 1000 and not (core / "prime.txt").is_symlink()
+    assert sorted(p.name for p in system.iterdir()) == ["secret"], list(system.iterdir())
+    assert (system / "secret").read_text() == "root's"
 
     # Normal use still works, also over files an older run left to root.
     (data / "old").mkdir()

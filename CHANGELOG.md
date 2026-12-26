@@ -14,10 +14,11 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - `install.sh smu` downloads and builds the ryzen_smu driver in a folder only
   root can change.
 - When ZenWatt runs as root for a user, it opens and creates that user's logs,
-  database, settings and profiles with the user's own rights.
+  database, settings, profiles, exports and test files with the user's own
+  rights, and keeps its icons in a private folder.
 - The panic shortcut that needs no password is refused when anyone but root can
   change what it runs. If an earlier version added it, remove it with
-  `sudo corecycler panic --remove-sudoers`.
+  `sudo corecycler panic --remove-sudoers`. Run as root, ZenWatt points it out.
 - Set up hardware access installs only the helper whose checksum was shown, and
   says when that file is not protected.
 
@@ -31,6 +32,8 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   put back.
 - Per-core Curve Optimizer values are not applied at boot without their crash
   guard. Choose Use at boot again if the log says so.
+- Removing works with the first helper versions, and when ZenWatt's own Python
+  no longer runs.
 - `install.sh` repairs an app install that was cut short, and says when
   `RYZEN_SMU_REF` was not used.
 

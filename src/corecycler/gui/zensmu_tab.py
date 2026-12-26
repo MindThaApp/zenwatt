@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -481,7 +481,7 @@ class ZenSmuTab(QWidget):
         outer.addLayout(bottom)
 
     def _build_panic_shortcut(self) -> None:
-        from corecycler.panic_shortcut import PanicSudoers
+        from corecycler.panic_shortcut import PanicSudoers, unsafe_rule
 
         box = QGroupBox("Panic shortcut")
         v = QVBoxLayout(box)
@@ -494,6 +494,11 @@ class ZenSmuTab(QWidget):
         self._panic_chk.setChecked(self._panic_sudoers.installed())
         self._panic_chk.toggled.connect(self._toggle_panic_shortcut)
         v.addWidget(self._panic_chk)
+        if warning := unsafe_rule(self._panic_sudoers):
+            self._panic_warning = QLabel(warning)
+            self._panic_warning.setWordWrap(True)
+            self._panic_warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v.addWidget(self._panic_warning)
         self._body.addWidget(box)
 
     def _toggle_panic_shortcut(self, checked: bool) -> None:
@@ -509,6 +514,8 @@ class ZenSmuTab(QWidget):
             self._say(msg)
             if not ok:
                 revert()
+            elif hasattr(self, "_panic_warning"):
+                self._panic_warning.hide()
             return
         user = ps.invoking_user()
         cmd = " ".join(ps.panic_command())

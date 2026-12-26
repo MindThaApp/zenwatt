@@ -7,6 +7,7 @@ import re
 import textwrap
 from typing import TYPE_CHECKING
 
+from corecycler.config.paths import atomic_write
 from corecycler.engine.backends import register_backend
 
 from .base import (
@@ -142,7 +143,8 @@ class MprimeBackend(StressBackend):
         # per detected core; EnableSetAffinity=0 stops it re-pinning its
         # threads to core 0's SMT pair, so the load stays where it was placed.
         local_txt = work_dir / "local.txt"
-        local_txt.write_text(
+        atomic_write(
+            local_txt,
             textwrap.dedent(f"""\
                 ErrorCheck=1
                 SumInputsErrorCheck=1
@@ -160,7 +162,8 @@ class MprimeBackend(StressBackend):
         )
 
         prime_txt = work_dir / "prime.txt"
-        prime_txt.write_text(
+        atomic_write(
+            prime_txt,
             textwrap.dedent(f"""\
                 V30OptionsConverted=1
                 StressTester=1

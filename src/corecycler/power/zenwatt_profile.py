@@ -324,11 +324,11 @@ def set_boot(
     return _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras, {}, smu)
 
 
-def _restore_boot(igpu_boot, boot_profile, spec, igpu_changed: bool, old_igpu, old, smu) -> str | None:
+def _restore_boot(igpu_boot, boot_profile, spec, old_igpu, old, had_units: bool, smu) -> str | None:
     """Set the boot files back to what they were; the reason when that failed."""
 
     def igpu_step() -> tuple[bool, str]:
-        if not igpu_changed:
+        if igpu_boot.status() == old_igpu:
             return True, ""
         return igpu_boot.enable(old_igpu.mhz, old_igpu.check_minutes) if old_igpu.enabled else igpu_boot.disable()
 
@@ -349,13 +349,22 @@ def _restore_boot(igpu_boot, boot_profile, spec, igpu_changed: bool, old_igpu, o
             pythonpath=spec.pythonpath,
             owner=spec.owner,
             core_mhz=dict(old.core_mhz or {}),
-            has_co=_sets_cpu_co(Path(old.source or "")),
+            has_co=had_units,
             **({"core_co": co, "co_range": tuple(smu.commands.co_range), "extreme": held} if co and smu else {}),
         )
 
     if co and not smu:
         return "the SMU driver that set its Curve Optimizer is not available"
-    res = run_steps_batched([("iGPU startup cap", igpu_step), ("CPU clock limit at boot", clock_step)])
+    def both() -> tuple[bool, str]:
+        """One part that fails must not keep the other from coming back."""
+        errors = [
+            f"{name}: {why}"
+            for name, (ok, why) in (("iGPU startup cap", igpu_step()), ("CPU clock limit at boot", clock_step()))
+            if not ok
+        ]
+        return not errors, "; ".join(errors)
+
+    res = run_steps_batched([("startup files", both)])
     if not res.ok:
         boot_profile.discard_pending()
     elif held:
@@ -366,12 +375,12 @@ def _restore_boot(igpu_boot, boot_profile, spec, igpu_changed: bool, old_igpu, o
 def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras: Extras, co, smu) -> Steps:
     """set_boot's steps once every check passed (``co``: per-core CO for the clock units)."""
 
-    old_igpu, old_boot = igpu_boot.status(), boot_profile.status()
+    old_igpu, old_boot, had_units = igpu_boot.status(), boot_profile.status(), boot_profile.has_units()
 
     def put_back(res: Steps) -> Steps:
         """The boot files changed but a later part did not go through: bring the
         earlier ones back, so the PC never starts on half of each profile."""
-        error = _restore_boot(igpu_boot, boot_profile, spec, extras.igpu_set, old_igpu, old_boot, smu)
+        error = _restore_boot(igpu_boot, boot_profile, spec, old_igpu, old_boot, had_units, smu)
         name, why = res.failed
         if error:
             why += f". The earlier boot settings could not be put back ({error}): use a profile at boot again"
@@ -438,7 +447,9 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
         if held:
             boot_profile.discard_pending()
         res.skipped.append(zen)
-        return res
+        # a cancelled password changed nothing, so it needs no second one
+        same = (igpu_boot.status(), boot_profile.status()) == (old_igpu, old_boot)
+        return res if same else put_back(res)
     if held:
         res = run_steps([("Curve Optimizer past the safe limit at boot", boot_profile.finish_pending)], res)
         if not res.ok:

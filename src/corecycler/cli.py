@@ -261,6 +261,8 @@ def cmd_panic(args: list[str], *, hardware=None, installer=None) -> int:
     if args:
         print("usage: corecycler panic [--install-sudoers | --remove-sudoers]", file=sys.stderr)
         return EXIT_REFUSED
+    if warning := panic_shortcut.unsafe_rule(installer or panic_shortcut.PanicSudoers()):
+        print(warning, file=sys.stderr)
     smu, db = hardware if hardware is not None else _panic_hardware()
     try:
         report = panic.panic(smu=smu, db=db)

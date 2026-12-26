@@ -421,6 +421,7 @@ class TestSudoers:
         real.chmod(0o755)
         assert check(folder / "python", mine) is None and check(folder, mine) == str(folder)
         assert check(folder / "loop", mine) is not None
+        assert check(folder / "missing" / "x", mine) == str(folder)  # anyone could add it
         folder.chmod(0o000)
         assert check(folder / "python", mine) is not None
         folder.chmod(0o755)
@@ -439,11 +440,31 @@ class TestSudoers:
         assert ps.changeable_path("/usr/bin/env") is None
         assert {"/usr/bin/env", "/usr/bin/pyvenv.cfg", "/usr/pyvenv.cfg", "/usr/lib", str(app)} <= set(asked)
         assert str(app / "gui" / "x.py") in asked
+        (app / "linked").symlink_to(tmp_path)
+        assert ps.changeable_path("/usr/bin/env") is None and str(app / "linked") in asked
         monkeypatch.setattr(ps, "_changeable_part", lambda p, _o: str(p) if str(p).endswith("x.py") else None)
         assert ps.changeable_path("/usr/bin/env") == str(app / "gui" / "x.py")
         monkeypatch.setattr(ps, "_changeable_part", lambda p, _o: str(p))
         assert ps.changeable_path("/usr/bin/env") == "/usr/bin/env"
         assert ps.changeable_path("/no/such/python") == "/no/such/python"
+
+    def test_a_rule_that_is_no_longer_safe_is_reported(self, monkeypatch, capsys):
+        from types import SimpleNamespace
+
+        from corecycler import cli, panic
+
+        rule = SimpleNamespace(installed=lambda: True)
+        monkeypatch.setattr(ps, "changeable_path", lambda _p: "/home/alice/app")
+        assert "sudo rm /etc/sudoers.d/corecycler-panic" in ps.unsafe_rule(rule)
+        report = SimpleNamespace(lines=lambda: [], ok=True)
+        monkeypatch.setattr(panic, "panic", lambda **_kw: report)
+        assert cli.cmd_panic([], hardware=(None, None), installer=rule) == 0
+        assert "/home/alice/app" in capsys.readouterr().err
+        rule.installed = lambda: False
+        assert ps.unsafe_rule(rule) is None
+        rule.installed = lambda: True
+        monkeypatch.setattr(ps, "changeable_path", lambda _p: None)
+        assert ps.unsafe_rule(rule) is None
 
     def test_help_names_the_sudo_command(self):
         assert "sudo -n /usr/bin/python3 -I -m corecycler.main panic" in ps.shortcut_help("/usr/bin/python3")
