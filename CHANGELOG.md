@@ -57,7 +57,8 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - The Power & Clocks page shows what ZenWatt sets at boot also when ZenSMU was removed.
 - **Continue automatically after a crash** can test again: the background service gets its
   own place to lock a test to one core. Before, it depended on a desktop login it does not
-  have. The service is updated the next time you turn it on or start tuning with it.
+  have. Update hardware access first; the service itself is then updated the next time
+  you turn it on or start tuning with it.
 - Logging out ends ZenWatt also when it is kept in the top bar, after it stopped its tests
   and put their values back. A stress test ended that way is listed as stopped, not crashed.
 - Closing the window no longer lifts the clock limit of a tuning run in the background service.

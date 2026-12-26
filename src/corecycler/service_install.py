@@ -19,6 +19,11 @@ log = logging.getLogger(__name__)
 
 _UNIT_DIR = "etc/systemd/system"
 
+HELPER_TOO_OLD = (
+    "The installed hardware access differs from this ZenWatt, so it cannot set up a background service that "
+    "works. Update hardware access first, then try again."
+)
+
 
 @dataclass(frozen=True)
 class ServiceSpec:
@@ -98,6 +103,12 @@ class TunerService(SystemdManaged):
     def _write(self, spec: ServiceSpec) -> None:
         self._install("tuner", *install_fields(spec))
 
+    def _has(self, text: str) -> bool:
+        try:
+            return self.unit_path.read_text() == text
+        except OSError:
+            return False
+
     def _refuse_foreign(self) -> str | None:
         p = self.unit_path
         if (p.exists() or p.is_symlink()) and not self._ours(p):
@@ -122,9 +133,11 @@ class TunerService(SystemdManaged):
         if refusal:
             return False, refusal
         try:
-            unit_text(spec)
+            text = unit_text(spec)
         except ValueError as e:
             return False, f"Cannot install the service: {e}"
+        if self.helper_too_old() and not self._has(text):
+            return False, HELPER_TOO_OLD
         try:
             self._write(spec)
         except OSError as e:
@@ -149,6 +162,8 @@ class TunerService(SystemdManaged):
         try:
             if self.unit_path.read_text() == text:
                 return True, ""
+            if self.helper_too_old():
+                return False, HELPER_TOO_OLD
             self._write(spec)
         except OSError as e:
             return False, f"Could not update {self.unit_path}: {e}"

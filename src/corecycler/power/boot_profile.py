@@ -280,19 +280,6 @@ class BootProfile(SystemdManaged):
         """The boot units are there, also for a profile that only needs them after sleep."""
         return self._unit_p(_SVC).exists()
 
-    def helper_too_old(self) -> bool:
-        """True when boot files go through an installed helper older than this
-        app's (it cannot write the per-core line of the boot conf)."""
-        if not self._via_helper():
-            return False
-        from corecycler import access
-
-        try:
-            return access.detect().update_available
-        except Exception as e:  # unknown: the install itself reports a failure
-            log.info("hardware access state unreadable: %s", e)
-            return False
-
     def status(self) -> BootProfileStatus:
         conf = self._p(_CONF)
         if not self._ours(conf):

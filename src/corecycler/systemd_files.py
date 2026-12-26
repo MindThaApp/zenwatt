@@ -124,6 +124,19 @@ class SystemdManaged:
 
         return access.use_helper() is not None
 
+    def helper_too_old(self) -> bool:
+        """True when boot files go through an installed helper that differs from
+        this app's: it builds them from its own, maybe older, templates."""
+        if not self._via_helper():
+            return False
+        from corecycler import access
+
+        try:
+            return access.detect().update_available
+        except Exception as e:  # unknown: the install itself reports a failure
+            log.info("hardware access state unreadable: %s", e)
+            return False
+
     def _helper(self, *args: str, role: str = "admin") -> tuple[bool, str]:
         """One admin-helper command (queued inside batched()). Another
         ``role`` (the extreme program: its password every time) runs at once."""

@@ -1585,23 +1585,37 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_memory_tab"):
             self._memory_tab.force_stop()
 
-        reapplier = getattr(self, "_co_reapplier", None)
-        if reapplier is not None:
-            reapplier.stop()
+        self.shut_down()
+        event.accept()
 
+    def shut_down(self) -> None:
+        """Save and end everything of this window, once. One step that fails does not stop the others."""
+        if getattr(self, "_shut", False):
+            return
+        self._shut = True
+        reapplier = getattr(self, "_co_reapplier", None)
+        steps = [
+            reapplier.stop if reapplier is not None else None,
+            self._save_size,
+            self._monitor_tab.stop_monitoring,
+            self._hw_monitor_tab.shutdown,
+            self._lact_tab.shutdown,
+            self._fans_tab.shutdown,
+            self._msr.close if self._msr else None,
+            self._history_db.close if self._history_db else None,
+        ]
+        for step in steps:
+            if step is None:
+                continue
+            try:
+                step()
+            except Exception:
+                log.exception("a part of the window did not end cleanly")
+
+    def _save_size(self) -> None:
         # save window size on top of the settings as stored now: tabs save
         # their own values (e.g. the CPU stop temperature) while the app runs.
         current = load_settings()
         current.window_width = self.width()
         current.window_height = self.height()
         save_settings(current)
-
-        self._monitor_tab.stop_monitoring()
-        self._hw_monitor_tab.shutdown()
-        self._lact_tab.shutdown()
-        self._fans_tab.shutdown()
-        if self._msr:
-            self._msr.close()
-        if self._history_db:
-            self._history_db.close()
-        event.accept()

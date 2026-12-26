@@ -10,11 +10,13 @@ binds to the app.
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -32,6 +34,7 @@ MECHANISM_SYSTEM = "systemd-system-scope"
 MECHANISM_SERVICE = "service-cgroup"  # the background service: works without a login
 
 _CGROUPS = Path("/sys/fs/cgroup")
+_LANE_KEPT_S = 60.0  # an empty lane this young may still be waiting for its test
 _SERVICE_MAIN = "main"  # where the service itself goes: a cgroup with children holds no processes
 
 _PROBE_TIMEOUT = 10.0
@@ -45,6 +48,7 @@ NOT_ENFORCED = (
 )
 
 
+SERVICE_CANNOT = "the background service cannot lock a test to one core"
 OLD_SERVICE = (
     "the background service was set up by an older ZenWatt and cannot lock a test to one core. Turn "
     "Continue automatically after a crash off and on again in the Auto-Tuner"
@@ -188,18 +192,32 @@ def _take_over(own: Path) -> None:
     """Get the cgroup systemd handed to the service ready for lanes. OSError: it was not handed over."""
     main = own / _SERVICE_MAIN
     main.mkdir(exist_ok=True)
-    for pid in (own / "cgroup.procs").read_text().split():
-        with contextlib.suppress(ProcessLookupError):
-            (main / "cgroup.procs").write_text(pid)
-    (own / "cgroup.subtree_control").write_text("+cpuset")
+    for attempt in range(5):
+        for pid in (own / "cgroup.procs").read_text().split():
+            with contextlib.suppress(ProcessLookupError):
+                (main / "cgroup.procs").write_text(pid)
+        try:
+            (own / "cgroup.subtree_control").write_text("+cpuset")
+            return
+        except OSError as exc:  # busy: a program was started while the others moved
+            if exc.errno != errno.EBUSY or attempt == 4:
+                raise
+            time.sleep(0.1)
+
+
+_lanes: dict[str, float] = {}  # when each lane of this process was made
 
 
 def _service_lane(own: Path, unit: str, cpus: list[int]) -> list[str]:
     """A new cgroup held to ``cpus``, and the prefix that enters it. Entering fails: nothing is started."""
     for old in own.glob("corecycler-*.scope"):
+        if time.monotonic() - _lanes.get(old.name, float("-inf")) < _LANE_KEPT_S:
+            continue
         with contextlib.suppress(OSError):  # still in use
             old.rmdir()
+            _lanes.pop(old.name, None)
     lane = own / f"{unit}.scope"
+    _lanes[lane.name] = time.monotonic()
     lane.mkdir()
     (lane / "cpuset.cpus").write_text(cpu_list(cpus))
     return ["/bin/sh", "-c", 'echo $$ > "$0" && exec "$@"', str(lane / "cgroup.procs")]
@@ -212,12 +230,14 @@ def _probe_service(own: Path) -> Probe:
         result = subprocess.run(
             [*prefix, "cat", "/proc/self/status"], capture_output=True, text=True, timeout=_PROBE_TIMEOUT
         )
-    except (OSError, subprocess.SubprocessError) as exc:
+    except PermissionError as exc:  # systemd did not hand it over: the unit does not ask for it
         log.warning("the service cannot use its own cgroup: %s", exc)
         return Probe(None, None, OLD_SERVICE)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return Probe(None, None, f"{SERVICE_CANNOT}: {exc}")
     if result.returncode != 0 or _allowed_cpus(result.stdout) != {0}:
-        log.warning("the service's own cgroup does not hold a test: %s", result.stderr.strip()[:200])
-        return Probe(None, None, OLD_SERVICE)
+        why = result.stderr.strip()[:200] or "the kernel did not keep a trial program on its core"
+        return Probe(None, None, f"{SERVICE_CANNOT}: {why}")
     return Probe(MECHANISM_SERVICE, f"/{own.relative_to(_CGROUPS)}")
 
 
@@ -305,7 +325,7 @@ def contain(cpus: set[int] | tuple[int, ...] | list[int]) -> Containment:
         try:
             prefix = _service_lane(own, unit, cpuset) if own is not None else []
         except OSError as exc:
-            raise ContainmentUnavailable(f"the service cannot lock a test to its cores: {exc}") from exc
+            raise ContainmentUnavailable(f"{SERVICE_CANNOT}: {exc}") from exc
         if not prefix:
             raise ContainmentUnavailable("the service's own cgroup disappeared")
         return Containment(prefix=[*prefix, *_bound_to_us()], unit=unit)

@@ -416,6 +416,11 @@ def _stop_everything(window) -> None:
     except Exception as e:
         print(f"exit cleanup: per-core clock limits not put back: {e}", file=sys.stderr)
 
+    try:  # last: what was stopped above still writes to the history
+        window.shut_down()
+    except Exception as e:
+        print(f"exit cleanup: the window did not end cleanly: {e}", file=sys.stderr)
+
 
 def _on_exit(app, clean_up) -> None:
     """Run ``clean_up`` once: when a signal (logout, Ctrl+C) asks to stop, else when Python ends.

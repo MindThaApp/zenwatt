@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import sqlite3
@@ -66,6 +67,18 @@ def test_closing_leaves_the_clock_limit_of_a_service_run(monkeypatch, service_ru
     window._tuner_tab.needs_stop = False
     app_main._stop_everything(window)
     assert bool(restored) is not service_runs
+    window.shut_down.assert_called_once()
+
+
+def test_every_part_of_the_window_ends_also_when_one_fails():
+    from corecycler.gui.main_window import MainWindow
+
+    window = MagicMock(_shut=False)
+    window._hw_monitor_tab.shutdown.side_effect = RuntimeError("stuck")
+    MainWindow.shut_down(window)
+    MainWindow.shut_down(window)
+    for part in (window._co_reapplier.stop, window._fans_tab.shutdown, window._history_db.close, window._save_size):
+        part.assert_called_once()
 
 
 def test_a_manual_test_ended_by_a_logout_is_not_a_crash(monkeypatch):
@@ -158,10 +171,59 @@ def test_the_service_locks_cores_without_a_login(service_cgroup, monkeypatch):
 @pytest.mark.parametrize("fault", ["ignored", "not handed over"])
 def test_a_service_that_cannot_lock_says_what_to_do(service_cgroup, monkeypatch, fault):
     monkeypatch.setattr(containment.subprocess, "run", lambda *_a, **_k: _status("0-15"))
+    says = "did not keep a trial program"
     if fault == "not handed over":
+        says = "off and on again"
         monkeypatch.setattr(containment, "_take_over", MagicMock(side_effect=PermissionError("cgroup.procs")))
-    with pytest.raises(containment.ContainmentUnavailable, match="off and on again"):
+    with pytest.raises(containment.ContainmentUnavailable, match=says):
         containment.contain((0,))
+
+
+def test_a_lane_that_waits_for_its_test_is_not_removed(service_cgroup, monkeypatch):
+    removed = []
+    monkeypatch.setattr(containment.Path, "rmdir", lambda path: removed.append(path.name))
+    clock = [1000.0]
+    monkeypatch.setattr(containment.time, "monotonic", lambda: clock[0])
+    containment._service_lane(service_cgroup, "corecycler-1-1", [0])
+    containment._service_lane(service_cgroup, "corecycler-1-2", [1])
+    assert removed == []
+    clock[0] += containment._LANE_KEPT_S + 1
+    containment._service_lane(service_cgroup, "corecycler-1-3", [2])
+    assert sorted(removed) == ["corecycler-1-1.scope", "corecycler-1-2.scope"]
+
+
+def test_a_program_started_during_the_hand_over_is_moved_too(tmp_path, monkeypatch):
+    (tmp_path / "cgroup.procs").write_text("4242\n")
+    real, tries = containment.Path.write_text, []
+
+    def write(path, text):
+        if path.name == "cgroup.subtree_control":
+            tries.append(text)
+            if len(tries) == 1:
+                raise OSError(errno.EBUSY, "busy")
+        return real(path, text)
+
+    monkeypatch.setattr(containment.Path, "write_text", write)
+    monkeypatch.setattr(containment.time, "sleep", lambda _s: None)
+    containment._take_over(tmp_path)
+    assert len(tries) == 2
+
+
+def test_an_older_helper_is_not_asked_for_a_service_that_cannot_test(tmp_path, monkeypatch):
+    from corecycler import service_install as si
+    from tests.test_service_install import SPEC
+
+    run = MagicMock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+    service = si.TunerService(root=tmp_path, run=run)
+    monkeypatch.setattr(service, "helper_too_old", lambda: True)
+    assert service.enable(SPEC) == (False, si.HELPER_TOO_OLD)
+    assert not service.unit_path.exists()
+    service.unit_path.parent.mkdir(parents=True)
+    service.unit_path.write_text(si.unit_text(SPEC).replace("Delegate=cpu cpuset memory pids\n", ""))
+    assert service.start(SPEC) == (False, si.HELPER_TOO_OLD)
+    run.assert_not_called()
+    service.unit_path.write_text(si.unit_text(SPEC))  # already right: the helper has nothing to build
+    assert service.start(SPEC)[0]
 
 
 def test_a_payload_that_cannot_enter_its_lane_never_starts(tmp_path):

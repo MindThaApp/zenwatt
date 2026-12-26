@@ -56,6 +56,7 @@ def as_user(monkeypatch):
     """A desktop user with this app's helper installed; files live under a fake root."""
     monkeypatch.setattr(systemd_files.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(systemd_files, "_helper_can_batch", lambda: True)
+    monkeypatch.setattr(systemd_files.SystemdManaged, "helper_too_old", lambda _s: False)
     monkeypatch.setattr(systemd_files.SystemdManaged, "_via_helper", lambda self: not self._dry)
 
 
