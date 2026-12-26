@@ -119,12 +119,28 @@ git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 Run it as your normal user. It installs the system packages, builds
 [ryzen_smu](https://github.com/amkillam/ryzen_smu) through DKMS so kernel updates rebuild it,
 loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
-(`install.sh deps`, `smu`, `app`), and `install.sh uninstall` removes the menu entry and the
+(`install.sh deps`, `smu`, `app`, `cores`), and `install.sh uninstall` removes the menu entry and the
 `zenwatt` command. The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to build another.
 
 ZenWatt runs through XWayland on Wayland desktops, for a normal title bar and a desktop widget
 that can stay on top. That needs `libxcb-cursor0` and the other `libxcb` packages the script
 installs; without them it falls back to native Wayland. `QT_QPA_PLATFORM=wayland` forces that.
+
+### Core locking
+
+Every stress process runs in a systemd scope locked to the cores under test. As a normal user
+that needs the `cpuset` controller, which many systems do not give to a login by default.
+Without it systemd ignores the lock, so ZenWatt refuses to start a test and says why.
+`install.sh cores` sets it up on Ubuntu and Debian. By hand, on any distro with systemd:
+
+```bash
+sudo mkdir -p /etc/systemd/system/user@.service.d
+printf '[Service]\nDelegate=cpu cpuset memory pids\n' \
+  | sudo tee /etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf
+sudo systemctl daemon-reload
+```
+
+Then restart the PC once. A run as root does not need this.
 
 ### Fedora
 

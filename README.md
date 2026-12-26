@@ -84,7 +84,7 @@ git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 ~/zenwatt/install.sh
 ```
 
-Then open **ZenWatt** from your app menu. The script asks for your password when it needs it, and runs three
+Then open **ZenWatt** from your app menu. The script asks for your password when it needs it, and runs four
 steps you can also run one at a time:
 
 | Command | Installs |
@@ -92,6 +92,7 @@ steps you can also run one at a time:
 | `~/zenwatt/install.sh deps` | System packages, including the stress tests ZenWatt runs (stress-ng, stressapptest) |
 | `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
 | `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
+| `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
   download is for Windows only.

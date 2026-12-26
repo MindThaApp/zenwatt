@@ -14,9 +14,17 @@ from pathlib import Path
 
 import pytest
 
+from corecycler.engine import containment
 from corecycler.engine.backends.mprime import MprimeBackend
 from corecycler.engine.scheduler import CoreScheduler, SchedulerConfig
 from corecycler.engine.topology import CPUTopology, PhysicalCore
+
+
+@pytest.fixture(autouse=True)
+def _core_lock():
+    """The real path refuses to launch where the host drops the core lock."""
+    if containment.available_mechanism(refresh=True) is None:
+        pytest.skip("this host does not enforce a cgroup core lock")
 
 
 def _single_core_topology() -> CPUTopology:

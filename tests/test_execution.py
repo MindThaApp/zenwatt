@@ -717,7 +717,7 @@ class TestContainment:
 
     def test_contain_refuses_when_no_mechanism_probes(self):
         with (
-            patch.object(containment, "available_mechanism", return_value=None),
+            patch.object(containment, "_probe", return_value=containment.Probe(None, None)),
             pytest.raises(containment.ContainmentUnavailable, match="refusing"),
         ):
             containment.contain((0,))

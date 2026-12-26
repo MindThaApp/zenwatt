@@ -22,7 +22,7 @@ ALLOWED = (0, 1)
 
 def _require_mechanism() -> None:
     if containment.available_mechanism(refresh=True) is None:
-        pytest.skip("no systemd cgroup scope available on this host")
+        pytest.skip("this host does not enforce a cgroup core lock")
 
 
 def test_a_contained_child_cannot_escape_its_cpuset():

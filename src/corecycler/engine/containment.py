@@ -25,6 +25,14 @@ MECHANISM_SYSTEM = "systemd-system-scope"
 
 _PROBE_TIMEOUT = 10.0
 
+# systemd accepts AllowedCPUs and then ignores it when the user's session was
+# never given the cpuset controller, which is the default on Ubuntu and Debian.
+NOT_ENFORCED = (
+    "this system does not let ZenWatt lock a test to one core. On Ubuntu and Debian, run "
+    "install.sh cores from the ZenWatt folder once, then restart the PC; other systems: "
+    "see Core locking in docs/installation.md"
+)
+
 
 class ContainmentUnavailable(RuntimeError):
     """No kernel boundary can be established; launching uncontained is refused."""
@@ -40,6 +48,7 @@ class Containment:
 class Probe:
     mechanism: str | None
     lane_cgroup_parent: str | None
+    reason: str | None = None
 
 
 _probe_cache: dict[str, Probe] = {}
@@ -96,7 +105,7 @@ def _probe_mechanism() -> Probe:
     cmd = [systemd_run, "--scope", "--quiet", "--collect", "-p", "AllowedCPUs=0"]
     if user_mode:
         cmd.insert(1, "--user")
-    cmd += ["--", "cat", "/proc/self/cgroup"]
+    cmd += ["--", "cat", "/proc/self/cgroup", "/proc/self/status"]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -109,7 +118,18 @@ def _probe_mechanism() -> Probe:
             (result.stderr or result.stdout).strip()[:200],
         )
         return Probe(None, None)
-    return Probe(MECHANISM_USER if user_mode else MECHANISM_SYSTEM, _parent_of(unified_cgroup_path(result.stdout)))
+    parent = _parent_of(unified_cgroup_path(result.stdout))
+    if _allowed_cpus(result.stdout) != {0}:
+        log.warning("containment probe: AllowedCPUs was accepted but not enforced")
+        return Probe(None, parent, NOT_ENFORCED)
+    return Probe(MECHANISM_USER if user_mode else MECHANISM_SYSTEM, parent)
+
+
+def _allowed_cpus(status: str) -> set[int]:
+    for line in status.splitlines():
+        if line.startswith("Cpus_allowed_list:"):
+            return _parse_cpu_ranges(line.split(":", 1)[1].strip())
+    return set()
 
 
 def _parent_of(cgroup_path: str | None) -> str | None:
@@ -145,6 +165,9 @@ def contain(cpus: set[int] | tuple[int, ...] | list[int]) -> Containment:
         raise ContainmentUnavailable(f"invalid CPU set {cpus!r}")
     mechanism = available_mechanism()
     if mechanism is None:
+        reason = _probe().reason
+        if reason is not None:
+            raise ContainmentUnavailable(reason)
         raise ContainmentUnavailable(
             "no cgroup cpuset mechanism available (systemd-run scope probe failed); "
             "refusing to launch an uncontained stress process"

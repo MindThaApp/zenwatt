@@ -31,6 +31,9 @@ class Event:
         self.raw_ts = 0.0
 
 
+LOCKED = "Name:\tcat\nCpus_allowed_list:\t0\n"
+
+
 class TestContainmentProbe:
     def test_no_systemd_run_probes_to_nothing(self):
         with patch.object(containment, "_systemd_run_path", return_value=None):
@@ -53,7 +56,9 @@ class TestContainmentProbe:
 
     def test_a_green_probe_names_the_user_mechanism_and_the_lanes_cgroup(self):
         good = SimpleNamespace(
-            returncode=0, stdout="0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-u12.scope\n", stderr=""
+            returncode=0,
+            stdout="0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-u12.scope\n" + LOCKED,
+            stderr="",
         )
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
@@ -63,10 +68,10 @@ class TestContainmentProbe:
             probe = containment._probe_mechanism()
         assert probe.mechanism == containment.MECHANISM_USER
         assert probe.lane_cgroup_parent == "/user.slice/user-1000.slice/user@1000.service/app.slice"
-        assert run.call_args[0][0][-2:] == ["cat", "/proc/self/cgroup"]
+        assert run.call_args[0][0][-3:] == ["cat", "/proc/self/cgroup", "/proc/self/status"]
 
     def test_a_green_probe_as_root_names_the_system_mechanism_and_the_system_slice(self):
-        good = SimpleNamespace(returncode=0, stdout="0::/system.slice/run-u5.scope\n", stderr="")
+        good = SimpleNamespace(returncode=0, stdout="0::/system.slice/run-u5.scope\n" + LOCKED, stderr="")
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
             patch.object(containment.subprocess, "run", return_value=good),
@@ -77,7 +82,7 @@ class TestContainmentProbe:
         assert probe.lane_cgroup_parent == "/system.slice"
 
     def test_a_scope_at_the_root_names_the_root(self):
-        good = SimpleNamespace(returncode=0, stdout="0::/run-u5.scope\n", stderr="")
+        good = SimpleNamespace(returncode=0, stdout="0::/run-u5.scope\n" + LOCKED, stderr="")
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
             patch.object(containment.subprocess, "run", return_value=good),
@@ -86,7 +91,7 @@ class TestContainmentProbe:
             assert containment._probe_mechanism().lane_cgroup_parent == "/"
 
     def test_a_probe_without_a_unified_hierarchy_knows_no_lane_cgroup(self):
-        good = SimpleNamespace(returncode=0, stdout="12:cpuset:/system.slice/run-u5.scope\n", stderr="")
+        good = SimpleNamespace(returncode=0, stdout="12:cpuset:/system.slice/run-u5.scope\n" + LOCKED, stderr="")
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
             patch.object(containment.subprocess, "run", return_value=good),
@@ -96,8 +101,31 @@ class TestContainmentProbe:
         assert probe.mechanism == containment.MECHANISM_SYSTEM
         assert probe.lane_cgroup_parent is None
 
+    @pytest.mark.parametrize("status", ["Name:\tcat\nCpus_allowed_list:\t0-23\n", ""])
+    def test_a_scope_that_ignores_allowed_cpus_is_no_mechanism_and_says_why(self, status):
+        """Ubuntu's default: systemd-run succeeds, but the core lock is silently dropped."""
+        unlocked = SimpleNamespace(returncode=0, stdout="0::/user.slice/run-u5.scope\n" + status, stderr="")
+        with (
+            patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
+            patch.object(containment.subprocess, "run", return_value=unlocked),
+        ):
+            probe = containment._probe_mechanism()
+        assert probe.mechanism is None
+        assert probe.lane_cgroup_parent == "/user.slice"
+        assert probe.reason == containment.NOT_ENFORCED
+
 
 class TestContainRefusals:
+    def test_an_ignored_core_lock_refuses_with_the_fix(self):
+        containment._probe_cache.clear()
+        probe = containment.Probe(None, "/user.slice", containment.NOT_ENFORCED)
+        with (
+            patch.object(containment, "_probe_mechanism", return_value=probe),
+            pytest.raises(containment.ContainmentUnavailable, match=r"install\.sh cores"),
+        ):
+            containment.contain((0,))
+        containment._probe_cache.clear()
+
     def test_systemd_run_vanishing_after_the_probe_refuses(self):
         with (
             patch.object(containment, "available_mechanism", return_value=containment.MECHANISM_USER),

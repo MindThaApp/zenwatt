@@ -5,6 +5,7 @@
 #   ./install.sh deps       system packages, with the stress tests ZenWatt runs
 #   ./install.sh smu        ryzen_smu kernel driver (Curve Optimizer on AMD Ryzen)
 #   ./install.sh app        ZenWatt itself, with its app menu entry
+#   ./install.sh cores      let your login lock a stress test to one core
 #   ./install.sh uninstall  remove the app menu entry and the zenwatt command
 set -euo pipefail
 
@@ -18,6 +19,7 @@ ICON="$DATA/icons/hicolor/scalable/apps/corecycler.svg"
 SMU_REPO="https://github.com/amkillam/ryzen_smu.git"
 SMU_REF="${RYZEN_SMU_REF:-d2983668300dd2a598e5a7dc40e71ce0678cc270}"
 SMU_SRC="$DATA/zenwatt/ryzen_smu"
+CORES_CONF="/etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
 
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -104,10 +106,34 @@ install_app() {
   say "Done. Open ZenWatt from your app menu."
 }
 
+cores_ready() {
+  grep -qw cpuset "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers" 2>/dev/null
+}
+
+install_cores() {
+  if cores_ready; then
+    say "Core locking already works for your login."
+    return
+  fi
+  command -v systemctl >/dev/null || die "this step needs systemd"
+  if [ ! -f "$CORES_CONF" ]; then
+    say "Core locking for the per-core tests (asks for your password)"
+    # Without cpuset, systemd accepts AllowedCPUs for a user's programs and then ignores it.
+    sudo mkdir -p "$(dirname "$CORES_CONF")"
+    printf '%s\n' '# Lets ZenWatt lock a stress test to one core. Delete this file to undo.' \
+      '[Service]' 'Delegate=cpu cpuset memory pids' | sudo tee "$CORES_CONF" >/dev/null
+    sudo systemctl daemon-reload
+  fi
+  say "Restart the PC once so the per-core tests can lock to a core."
+}
+
 uninstall_app() {
   rm -f "$LAUNCHER" "$DESKTOP" "$ICON"
   echo "Removed the app menu entry and the zenwatt command."
   echo "Your settings, the ryzen_smu driver and $APP_DIR are still there."
+  if [ -f "$CORES_CONF" ]; then
+    echo "So is the core locking setting. To remove it: sudo rm $CORES_CONF"
+  fi
 }
 
 [ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed"
@@ -117,10 +143,12 @@ case "${1:-all}" in
     install_deps
     install_smu
     install_app
+    install_cores
     ;;
   deps) install_deps ;;
   smu) install_smu ;;
   app) install_app ;;
+  cores) install_cores ;;
   uninstall) uninstall_app ;;
-  *) die "unknown step '$1' (use: deps, smu, app, uninstall, or nothing for everything)" ;;
+  *) die "unknown step '$1' (use: deps, smu, app, cores, uninstall, or nothing for everything)" ;;
 esac
