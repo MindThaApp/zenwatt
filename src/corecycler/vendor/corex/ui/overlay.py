@@ -150,7 +150,8 @@ def entries_from(snap: Snapshot | None, ids: list[str], names: dict[str, str]) -
         if r is None:
             out.append(Entry(rid, names.get(rid, ""), color=theme.MUTED))
             continue
-        name = names[rid] = _short_name(dev.kind, dev.name, r.label, r.kind, dev.id.split("/")[-1] if several else "")
+        card = dev.id.split("/")[-1].removeprefix("0000:") if several else ""
+        name = names[rid] = _short_name(dev.kind, dev.name, r.label, r.kind, card)
         color = theme.level_color(r.kind, r.value, r.id)
         pct = max(0.0, min(100.0, r.value or 0.0)) if r.kind in (Kind.LOAD, Kind.FAN_PCT) else None
         out.append(Entry(rid, name, format_value(r.kind, r.value, r.text), color, pct, r.kind,

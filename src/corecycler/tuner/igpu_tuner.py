@@ -724,9 +724,11 @@ class IgpuTuner:
                 st.note = (f"{st.note} " if st.note else "") + (
                     f"The state could not be saved ({e}), so the last test may count as failed on Resume."
                 )
-            self._log(f"iGPU tuning {st.status}" + (f": {st.note}" if st.note else ""))
-            if guard is not None:
-                guard.done()
+            try:
+                self._log(f"iGPU tuning {st.status}" + (f": {st.note}" if st.note else ""))
+            finally:
+                if guard is not None:
+                    guard.done()
         return st.status
 
     def _one_slot(self) -> None:

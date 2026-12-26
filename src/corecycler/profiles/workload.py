@@ -656,8 +656,11 @@ def apply(
     chip supports a per-core set (app_co): no ZenSMU, no password, and the CO
     shadow follows. Values below CO_SOFT_MIN are still asked about first. Every
     ZenSMU write that needs ``--allow-extreme`` goes in one privileged run."""
+    from corecycler import service as svc
+
     if (is_tuning or default_is_tuning)():
-        return ApplyReport(False, "A tuning session is running; profiles cannot be applied now", refused=True)
+        text = "A tuning session is running; profiles cannot be applied now"
+        return ApplyReport(False, svc.CLEANING_UP if svc.cleaning_up() else text, refused=True)
     results = list_results() if results is None else list(results)
     plan = plan_apply(profile, results, current, allow_unproven, card_max_mhz, cpu_base, capper)
     if plan.refused:
@@ -707,6 +710,36 @@ def apply(
         report.needs_extreme = soft
         report.message = "Values go past the safe limits; nothing was changed"
         return report
+    write = lambda: _write_all(  # noqa: E731
+        report, profile, zensmu, igpu, steps, direct, escalated, allow_extreme, cpu_base, capper, smu
+    )
+    if not any(s.co_all is not None or s.co_cores is not None or "--igpu" in (s.argv or ()) for s in steps):
+        return write()
+    # Core or iGPU values: the helper of a killed run, or the timed re-apply, must not write in between.
+    lock, why = svc.lock_for_a_write()
+    if why:
+        return ApplyReport(False, why, refused=True)
+    try:
+        return write()
+    finally:
+        if lock is not None:
+            lock.unlock()
+
+
+def _write_all(
+    report: ApplyReport,
+    profile: WorkloadProfile,
+    zensmu: ZenSmu,
+    igpu: IgpuClock,
+    steps: tuple[Step, ...],
+    direct: RyzenSMU | None,
+    escalated: set[int],
+    allow_extreme: bool,
+    cpu_base: Path | None,
+    capper: FreqCapper | None,
+    smu: RyzenSMU | None,
+) -> ApplyReport:
+    """The checked steps, in order; what was written goes back when one fails."""
     before_cores = core_limits.current(capper) if any(s.core_mhz is not None for s in steps) else {}
     co_cores = {c for s in steps if s.co_cores is not None and s.argv is None for c, _ in s.co_cores}
     co_before = _co_now(direct, co_cores) if co_cores else {}

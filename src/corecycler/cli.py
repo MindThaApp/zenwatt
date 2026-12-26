@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import sys
@@ -23,6 +24,7 @@ EXIT_REFUSED = 5
 EXIT_ENGINE_ABORTED = 6
 EXIT_LOCKED = 7
 EXIT_SIGNAL = 130
+SIGNAL_POLL_MS = 200  # how soon a run notices a stop signal
 
 USAGE = """\
 corecycler headless commands:
@@ -607,7 +609,7 @@ def cmd_run(
             outcome.setdefault("exit", code)
         app.quit()
 
-    engine.log_message.connect(lambda m: print(m, flush=True))
+    engine.log_message.connect(_say)
     engine.session_completed.connect(lambda _p: finish(EXIT_COMPLETED, force=True))
 
     def finish_after_test(code: int) -> None:
@@ -628,20 +630,40 @@ def cmd_run(
 
     engine.status_changed.connect(on_status)
 
-    def on_signal(signum, _frame) -> None:
-        print(f"corecycler: signal {signum} — aborting (offsets revert)", flush=True)
-        outcome["exit"] = EXIT_SIGNAL
-        engine.abort()
-        app.quit()
+    asked: list[int] = []
 
-    signal.signal(signal.SIGINT, on_signal)
-    signal.signal(signal.SIGTERM, on_signal)
+    def stop_when_asked() -> bool:
+        """Stops the run after a signal. Called between steps, never from inside one."""
+        if not asked:
+            return False
+        if "exit" not in outcome or outcome["exit"] != EXIT_SIGNAL:
+            outcome["exit"] = EXIT_SIGNAL
+            _say(f"corecycler: signal {asked[0]} — aborting (offsets revert)")
+            try:
+                engine.abort()
+            finally:
+                app.quit()
+        return True
+
+    # The handler only takes note: it can come in the middle of a write to the processor or to the history.
+    previous_handlers = {
+        sig: signal.signal(sig, lambda signum, _frame: asked.append(signum)) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
+
+    def restore_handlers() -> None:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+
+    signal_watch = QTimer()
+    signal_watch.setInterval(SIGNAL_POLL_MS)
+    signal_watch.timeout.connect(stop_when_asked)
 
     def on_uncaught(exc_type, exc, tb) -> None:
         # Qt only prints an error raised in a slot and carries on: a full disk
         # would leave every offset applied with nothing running.
-        previous_hook(exc_type, exc, tb)
-        print(f"corecycler: internal error ({exc}) -- aborting (offsets revert)", file=sys.stderr, flush=True)
+        with contextlib.suppress(OSError, ValueError):
+            previous_hook(exc_type, exc, tb)
+        _say(f"corecycler: internal error ({exc}) -- aborting (offsets revert)", error=True)
         try:
             engine.abort()
         finally:
@@ -654,6 +676,7 @@ def cmd_run(
     lifted_ok, note = core_limits.suspend_for_run()
     if not lifted_ok:
         print(f"corecycler: {note}", file=sys.stderr)
+        restore_handlers()
         return EXIT_REFUSED
     if note:
         print(f"corecycler: {note}", flush=True)
@@ -664,9 +687,7 @@ def cmd_run(
             # is an app setting: use the current one.
             engine.stop_temperature_c = load_settings().tuner_stop_temp_c
             engine.limits_approved = limits_approved
-        if resume_id is not None:
-            engine.resume(resume_id)
-        elif auto_resume:
+        if auto_resume and resume_id is None:
             session = tp.pick_auto_resume_session(db)
             if session is None:
                 sessions = db.list_resumable_tuner_sessions()
@@ -674,13 +695,19 @@ def cmd_run(
                     print("corecycler: no resumable session", file=sys.stderr)
                     return EXIT_REFUSED
                 session = sessions[0]
-            engine.resume(session.id)
-        elif retest_spec is not None:
-            engine.start_retest(retest_spec)
-        else:
-            engine.start()
+            resume_id = session.id
+        try:
+            if resume_id is not None:
+                engine.resume(resume_id)
+            elif retest_spec is not None:
+                engine.start_retest(retest_spec)
+            else:
+                engine.start()
+        except BaseException:
+            engine.abort()  # it may have set the first values already
+            raise
 
-        if "exit" in outcome:
+        if stop_when_asked() or "exit" in outcome:
             return outcome["exit"]
         if engine.status not in ("running", "validating", "hunting"):
             print(
@@ -696,7 +723,7 @@ def cmd_run(
 
             def poll_pause() -> None:
                 if pause_requested() and engine.status in ("running", "validating", "hunting"):
-                    print("corecycler: pause requested -- pausing after the current test", flush=True)
+                    _say("corecycler: pause requested -- pausing after the current test")
                     engine.pause()
 
             poller = QTimer()
@@ -705,9 +732,13 @@ def cmd_run(
             poller.start()
 
         reapplier = start_reapplier(smu, trust, reapply_minutes)
+        signal_watch.start()
         try:
             app.exec()
+            if engine.status in ("running", "validating", "hunting"):
+                stop_when_asked()  # it came as the loop ended
         finally:
+            signal_watch.stop()
             if poller is not None:
                 poller.stop()
             if reapplier is not None:
@@ -719,7 +750,14 @@ def cmd_run(
         sys.excepthook = previous_hook
         back_ok, back = core_limits.put_back()
         if back:
-            print(f"corecycler: {back}", file=sys.stdout if back_ok else sys.stderr, flush=True)
+            _say(f"corecycler: {back}", error=not back_ok)
+        restore_handlers()
+
+
+def _say(text: str, error: bool = False) -> None:
+    """A line for the terminal. One that is gone (``| tee`` ended) must not end or upset the run."""
+    with contextlib.suppress(OSError, ValueError):
+        print(text, file=sys.stderr if error else sys.stdout, flush=True)
 
 
 # --- iGPU tuning --------------------------------------------------------------------
@@ -845,16 +883,18 @@ def run_igpu(
         zen=zen,
         load_factory=load_factory,
         monitor_factory=monitor_factory,
-        on_log=lambda m: print(m, flush=True),
+        on_log=_say,
         pause_requested=pause_requested,
         **{"guard": igpu_guard.start, **(tuner_kw or {})},
     )
     stopped: dict[str, int] = {}
 
     def on_signal(signum, _frame) -> None:
-        print(f"corecycler: signal {signum} -- stopping; the iGPU goes back to 0", flush=True)
         stopped["signal"] = signum
         tuner.request_stop()
+        # Not print(): the signal can come while a line is being printed, and that is an error.
+        with contextlib.suppress(OSError):
+            os.write(1, f"corecycler: signal {signum} -- stopping; the iGPU goes back to 0\n".encode())
 
     previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import sqlite3
 import time
 import zlib
@@ -22,6 +23,7 @@ from corecycler.config.paths import as_user, hand_back_tree, mkdir_for_user, mon
 from corecycler.vendor.corex.core.model import Kind, Snapshot, UNITS
 
 KEEP_DAYS = (7, 30, 90, 365)
+EARLIER = re.compile(r"(?<=.)#\d+$")
 GAP_S = 150          # two minute rows further apart than this were not recorded in between
 
 
@@ -43,6 +45,9 @@ class Recorder:
         # reading id -> [num, label, kind, device]
         self.sensors = {row[1]: [row[0], row[2], row[3], row[4]]
                         for row in self.db.execute("SELECT num, id, label, kind, device FROM sensors")}
+        self._older: dict[str, list[int]] = {}       # reading id -> nums of its earlier parts (monitor/card_ids.py)
+        for rid in [r for r in self.sensors if r.startswith("gpu/") and EARLIER.search(r)]:
+            self._older.setdefault(EARLIER.sub("", rid), []).append(self.sensors.pop(rid)[0])
         self._acc: dict[int, list[float]] = {}       # num -> [sum, count, highest]
         self._minute: int | None = None
         self._purged = 0.0
@@ -128,6 +133,7 @@ class Recorder:
         if s is None:
             return [], [], []
         num = s[0]
+        nums = [num, *self._older.get(reading_id, [])]
         ts, avg, top = [], [], []
         rows = list(self.db.execute("SELECT ts, data FROM minutes WHERE ts >= ? ORDER BY ts", (int(since),)))
         if self._acc and self._minute is not None:
@@ -138,7 +144,8 @@ class Recorder:
                 found = (a[0] / a[1], a[2]) if a else None
             else:
                 flat = _unpack(blob)
-                found = next(((flat[i + 1], flat[i + 2]) for i in range(0, len(flat), 3) if flat[i] == num), None)
+                values = {flat[i]: (flat[i + 1], flat[i + 2]) for i in range(0, len(flat), 3) if flat[i] in nums}
+                found = next((values[n] for n in nums if n in values), None)
             if found:
                 ts.append(t + 30.0)                      # middle of the minute
                 avg.append(found[0])
@@ -171,8 +178,8 @@ class Recorder:
                 flat = _unpack(blob)
                 values = {flat[i]: (flat[i + 1], flat[i + 2]) for i in range(0, len(flat), 3)}
                 line = [time.strftime("%Y-%m-%d %H:%M", time.localtime(t))]
-                for _, (num, *_rest) in nums:
-                    v = values.get(num)
+                for rid, (num, *_rest) in nums:
+                    v = next((values[n] for n in [num, *self._older.get(rid, [])] if n in values), None)
                     line += ([v[0], v[1]] if v else ["", ""]) if single else [v[0] if v else ""]
                 w.writerow(line)
                 rows += 1

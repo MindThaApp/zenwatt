@@ -195,7 +195,7 @@ def test_no_value_is_set_while_another_tuner_runs(what, monkeypatch):
     monkeypatch.setattr(svc, "START_LOCK_WAIT_MS", 0)
     before = list(zen.values)
     getattr(tab, what)()
-    assert zen.values == before and "tuner is running" in warnings[-1]
+    assert zen.values == before and "Stop it first" in warnings[-1]
     lock.unlock()
     getattr(tab, what)()
     assert zen.values[-1] == -6 and tab.last_igpu_co == -6
@@ -238,7 +238,7 @@ import json, sys
 from corecycler.tuner import igpu_guard
 
 class Zen:
-    def run_write(self, args):
+    def run_write(self, args, prompt=True):
         with open(sys.argv[1], "a") as f:
             f.write(json.dumps(["guard", *args]) + "\\n")
         return True, ""
@@ -343,7 +343,7 @@ def test_the_guard_names_no_value_it_does_not_know():
 def test_the_guard_outlives_a_logout(monkeypatch):
     ignored = {}
     monkeypatch.setattr(igpu_guard.signal, "signal", ignored.__setitem__)
-    monkeypatch.setattr(igpu_guard, "watch", lambda *_a: False)
+    monkeypatch.setattr(igpu_guard, "watch", lambda *_a, **_k: False)
     monkeypatch.setattr(sys, "argv", ["igpu_guard", "--now"])
     assert igpu_guard.main() == 0
     assert ignored == dict.fromkeys((signal.SIGINT, signal.SIGTERM, signal.SIGHUP), signal.SIG_IGN)
@@ -457,3 +457,228 @@ def test_the_warning_is_shown_when_the_igpu_draws_the_desktop(cards, file, text,
     tab.show()
     assert tab.desktop_label.isHidden() is not drawn
     tab.close()
+
+
+# -- the helper after a kill: what fails is said, and the user's own value stays ----
+
+
+def test_a_helper_that_fails_leaves_word(tmp_path):
+    _left(tmp_path)
+    zen, said = MagicMock(), []
+    zen.run_write.return_value = (False, "SMU busy")
+    assert not igpu_guard.watch(io.BytesIO(), zen, sleep=lambda _s: None, failed=said.append)
+    note = igt.load_state().note
+    assert "could not be set back to 0" in note and "SMU busy" in note and "-8" in note
+    assert len(said) == 1 and "Restart the PC" in said[0]
+    assert igt.left_off_zero(igt.load_state(), igt.boot_id())  # the next start still tries again
+
+
+def test_the_failed_helper_logs_and_notifies(tmp_path, monkeypatch):
+    from corecycler import main, notify
+    from corecycler.power import zensmu
+
+    _left(tmp_path)
+    zen, sent, logged = MagicMock(), [], []
+    zen.run_write.return_value = (False, "SMU busy")
+    monkeypatch.setattr(zensmu, "ZenSmu", lambda: zen)
+    monkeypatch.setattr(main, "setup_logging", lambda: logged.append(1))
+    monkeypatch.setattr(notify, "desktop_notify", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(igpu_guard, "RETRY_S", 0)
+    monkeypatch.setattr(igpu_guard.signal, "signal", lambda *_a: None)
+    monkeypatch.setattr(sys, "argv", ["igpu_guard"])
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO()))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=io.BytesIO(), close=lambda: None))
+    assert igpu_guard.main() == 1
+    assert logged and len(sent) == 1 and "may still be set" in sent[0][1]
+
+
+def test_a_clock_that_does_not_go_back_is_noted(monkeypatch):
+    monkeypatch.setattr(igt, "_reset_cap", lambda: (False, "refused"))
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.clock_before = {"mhz": None, "boot_id": igt.boot_id()}
+    igt.save_state(st)
+    igpu_guard.watch(io.BytesIO(), MagicMock())
+    assert "Could not put the iGPU max clock back" in igt.load_state().note
+
+
+def test_a_state_file_that_vanishes_is_no_crash(tmp_path):
+    _left(tmp_path)
+    zen = MagicMock()
+    zen.run_write.side_effect = lambda *_a, **_k: (igt.state_path().unlink(), (True, ""))[1]
+    assert igpu_guard.watch(io.BytesIO(), zen)
+
+
+def test_why_a_helper_does_not_start_is_said():
+    with pytest.raises(OSError, match="no such thing"):
+        START([sys.executable, "-c", "raise ImportError('no such thing')"])
+
+
+@pytest.mark.parametrize("how", ["manual", "restore", "result"])
+def test_the_users_value_is_noted_before_the_helper_can_write(tmp_path, monkeypatch, how):
+    _paused_session()
+    st = igt.load_state()
+    st.not_at_zero = igt.boot_id()
+    st.status, st.result_value = igt.COMPLETED, -5
+    tab, zen, _ = _tab()  # opens with the leftover set to 0; it comes back below
+    igt.save_state(st)
+    free, real = [], igt.left_dealt_with
+
+    def noted(value, *a):
+        lock = svc.acquire_tuner_lock()
+        free.append(lock is not None)
+        if lock is not None:
+            lock.unlock()
+        real(value, *a)
+
+    monkeypatch.setattr(igt, "left_dealt_with", noted)
+    {"manual": lambda: tab.apply_manual(-5), "restore": tab.restore_good, "result": tab.apply_result}[how]()
+    assert free == [False]
+
+
+def test_a_profile_with_an_igpu_value_waits_for_the_helper(monkeypatch):
+    from corecycler.profiles import workload as wl
+
+    steps = (wl.Step("iGPU", tuple(igt.co_args(-5))),)
+    monkeypatch.setattr(wl, "plan_apply", lambda *_a: SimpleNamespace(refused="", steps=steps))
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.not_at_zero = igt.boot_id()
+    igt.save_state(st)
+    held = []
+
+    def write(*_a, **_k):
+        lock = svc.acquire_tuner_lock()
+        held.append(lock is None)
+        if lock is not None:
+            lock.unlock()
+        return True, "ok"
+
+    zen = MagicMock(dry_run=False)
+    zen.run_write.side_effect = write
+    got = wl.apply(wl.WorkloadProfile("P"), zen, MagicMock(), [], preview=False)
+    assert got.ok and held == [True] and not igt.left_off_zero(igt.load_state(), igt.boot_id())
+    lock = svc.acquire_tuner_lock()
+    try:
+        monkeypatch.setattr(wl, "default_is_tuning", lambda: False)
+        assert wl.apply(wl.WorkloadProfile("P"), zen, MagicMock(), [], preview=False).refused
+    finally:
+        lock.unlock()
+
+
+def test_restore_after_panic_waits_for_the_helper(monkeypatch):
+    from corecycler import panic
+
+    held = []
+
+    def write(*_a, **_k):
+        lock = svc.acquire_tuner_lock()
+        held.append(lock is None)
+        if lock is not None:
+            lock.unlock()
+        return True, "ok"
+
+    zen = MagicMock()
+    zen.run_write.side_effect = write
+    assert panic.restore_good(panic.RestorePlan(igpu_co=-5), zen=zen, igpu=MagicMock()).ok
+    assert held == [True]
+
+
+def test_a_helper_that_ended_early_is_reaped_and_said(caplog):
+    guard = START([sys.executable, "-c", "print('ready', flush=True)"])
+    time.sleep(0.5)
+    guard.done()
+    assert guard._proc.returncode is not None and guard._proc.stdin.closed and "already ended" in caplog.text
+
+
+def test_a_helper_that_hangs_is_stopped(monkeypatch):
+    guard = START([sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(60)"])
+    wait = guard._proc.wait
+    monkeypatch.setattr(guard._proc, "wait", lambda timeout=None: wait(0.2 if timeout else 10))
+    try:
+        guard.done()
+        assert guard._proc.poll() is not None
+    finally:
+        guard._proc.kill()
+
+
+def test_a_hung_write_does_not_hold_the_lock_for_long(tmp_path):
+    _left(tmp_path)
+    zen, now = MagicMock(), [0.0]
+
+    def hung(*_a, **_k):
+        now[0] += 125
+        return False, "no answer"
+
+    zen.run_write.side_effect = hung
+    igpu_guard.watch(io.BytesIO(), zen, sleep=lambda _s: None, clock=lambda: now[0])
+    assert zen.run_write.call_count == 1 and zen.run_write.call_args.kwargs["prompt"] is False
+
+
+def test_no_time_for_a_password_where_nobody_is_asked(monkeypatch):
+    from corecycler.power import zensmu
+
+    waited = []
+    monkeypatch.setattr(zensmu, "helper_write_argv", lambda _a: (["true"], None))
+    monkeypatch.setattr(zensmu.ZenSmu, "binary", lambda _s: "true")
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(zensmu.subprocess, "run", lambda *_a, timeout, **_k: waited.append(timeout) or done)
+    zensmu.ZenSmu().run_write(igt.co_args(0), prompt=False)
+    zensmu.ZenSmu().run_write(igt.co_args(0))
+    assert zensmu.HELPER_WRITE_CAP_S < waited[0] < 150 and waited[1] >= zensmu.PROMPT_GRACE_S
+
+
+def test_the_helper_is_told_also_when_the_log_fails(tmp_path):
+    hw = Hw(tmp_path, start=-2, floor=-2)
+    tuner, guard = hw.tuner_for(hw.new()), MagicMock()
+    tuner._start_guard = lambda: guard
+    log = tuner._log
+
+    def closed(text):
+        if text.startswith("iGPU tuning "):
+            raise BrokenPipeError
+        log(text)
+
+    tuner._log = closed
+    with pytest.raises(BrokenPipeError):
+        tuner.run()
+    guard.done.assert_called_once()
+
+
+def _no_lock_file(monkeypatch, tmp_path):
+    """Where nothing can be written, no run can hold the lock either."""
+    folder = tmp_path / "closed"
+    folder.mkdir()
+    folder.chmod(0o500)
+    monkeypatch.setattr(svc, "state_dir", lambda: folder)
+
+
+def test_no_lock_file_is_not_called_a_tuning_run(monkeypatch, tmp_path):
+    from corecycler import panic
+    from corecycler.profiles import workload as wl
+
+    steps = (wl.Step("iGPU", tuple(igt.co_args(-5))),)
+    monkeypatch.setattr(wl, "plan_apply", lambda *_a: SimpleNamespace(refused="", steps=steps))
+    _no_lock_file(monkeypatch, tmp_path)
+    zen = MagicMock(dry_run=False)
+    zen.run_write.return_value = (True, "ok")
+    assert wl.apply(wl.WorkloadProfile("P"), zen, MagicMock(), [], preview=False).ok
+    assert panic.restore_good(panic.RestorePlan(igpu_co=-5), zen=zen, igpu=MagicMock()).ok
+    assert _tab()[0].apply_manual(-5)
+
+
+def test_the_helpers_clean_up_is_named_and_not_called_a_tuning_run(monkeypatch):
+    from corecycler import panic
+    from corecycler.gui import igpu_tab
+    from corecycler.profiles import workload as wl
+
+    tab, warned = _tab()[0], []
+    monkeypatch.setattr(igpu_tab.QMessageBox, "warning", lambda *a: warned.append(a[2]))
+    lock = svc.acquire_tuner_lock()
+    monkeypatch.setattr(svc, "_lock_args", lambda _p: (1, ["python", "-m", "corecycler.tuner.igpu_guard"]))
+    try:
+        got = wl.apply(wl.WorkloadProfile("P"), MagicMock(), MagicMock(), [], is_tuning=lambda: True)
+        assert got.refused and got.message == svc.CLEANING_UP
+        got = panic.restore_good(panic.RestorePlan(igpu_co=-5), zen=MagicMock(), igpu=MagicMock())
+        assert not got.ok and svc.CLEANING_UP in str(got.steps)
+        assert not tab.apply_manual(-5) and warned == [svc.CLEANING_UP]
+    finally:
+        lock.unlock()

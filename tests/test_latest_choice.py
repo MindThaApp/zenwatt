@@ -320,7 +320,7 @@ def test_no_reset_while_a_run_holds_the_cores(tab):  # noqa: F811
     try:
         for args in (RESET_STOCK, RESET_BASELINE, ROLLBACK):
             reset_with(tab, chip, args, STOCK)
-            assert "holds the cores" in tab._status.text()
+            assert "Nothing was changed" in tab._status.text()
     finally:
         lock.unlock()
     assert chip.live == live and CoresBefore().load() == record

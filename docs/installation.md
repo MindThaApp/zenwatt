@@ -265,8 +265,8 @@ Each helper program does one class of work and has its own polkit action:
 | `zenwatt-admin` | boot services, the zensmu boot profile, setup and undo | administrator (kept for a few minutes) |
 
 Group `zenwatt` gets write access (owner stays root) to `cpuN/cpufreq/scaling_max_freq`,
-`cpuN/online` (the workload profile's Cores option) and, on amdgpu, `pp_od_clk_voltage` and
-`power_dpm_force_performance_level`. The SMU mailbox (`smu_args`, `rsmu_cmd`, `mp1_smu_cmd`,
+`cpuN/online` (the workload profile's Cores option) and, for the AMD graphics inside the processor only,
+`pp_od_clk_voltage` and `power_dpm_force_performance_level`. A separate graphics card gets none of this. The SMU mailbox (`smu_args`, `rsmu_cmd`, `mp1_smu_cmd`,
 `hsmp_smu_cmd`) and `smn` stay root-only: every SMU command goes through `zenwatt-hw`, so a
 program running as you can send only the listed commands with in-range values. `smt/control`
 stays root-only (SMT off switches the sibling threads off one by one) and so does the RAPL

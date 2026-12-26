@@ -25,6 +25,21 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-26 two graphics cards, and a stop at a bad moment)
+
+- History, alerts, charts and widget values of a graphics card stay with that card
+  when the system numbers the cards differently, for example after changing the
+  first display in the BIOS. What was recorded under a number moves to the card it
+  was about. Two cards of the same name are shown with their place in the PC.
+- Hardware access opens the clock files of the graphics inside the processor only.
+  Those of a separate graphics card are closed again. Install update applies this.
+- Stopping a command-line or background run no longer interrupts a write halfway:
+  the run stops right after the step it is in, and sets the cores back.
+- When ZenWatt is killed during an iGPU test and the iGPU cannot be set back to 0,
+  a desktop message and the iGPU page say so.
+- An iGPU value you apply, by hand, from a result, with a profile or with Restore
+  last known good, can no longer be replaced by the clean-up of an earlier run.
+
 ### Fixed (2026-12-26 your latest core values win)
 
 - After an undervolt check that was cut off, Reset to stock or Reset to boot on

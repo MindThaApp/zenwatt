@@ -16,7 +16,7 @@ from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
 from corecycler.gui.power_panel import PowerPanel
-from corecycler.monitor import limits
+from corecycler.monitor import card_ids, limits
 from corecycler.monitor.hw_source import PowerSource
 from corecycler.power.zensmu import ZenSmu
 from corecycler.vendor.corex.app import alerts, report
@@ -24,6 +24,7 @@ from corecycler.vendor.corex.app.poller import History, Poller
 from corecycler.vendor.corex.app.recorder import Recorder
 from corecycler.vendor.corex.app.settings import Settings
 from corecycler.vendor.corex.core.engine import Engine
+from corecycler.vendor.corex.core.sysfs import Roots
 from corecycler.vendor.corex.ui import pick, theme
 from corecycler.vendor.corex.ui.about import AboutDialog
 from corecycler.vendor.corex.ui.dashboard import MonitorView
@@ -52,10 +53,15 @@ class MonitorController(QObject):
         db_path: Path | None = None,
         engine: Engine | None = None,
         telemetry: limits.TelemetryPoller | None = None,
+        roots: Roots | None = None,
     ):
         super().__init__(parent)
         self._settings_path, self._db_path = settings_path, db_path
         self.settings = Settings.load(settings_path)
+        try:
+            card_ids.move(self.settings, settings_path, db_path, roots or Roots())
+        except (OSError, sqlite3.Error) as e:  # tried again at the next start; the values themselves are kept
+            log.warning("readings of the graphics cards not moved to their new names: %s", e)
         self.history = History()
         self.alerts = alerts.AlertWatcher()
         self.telemetry = telemetry if telemetry is not None else limits.TelemetryPoller(ZenSmu().binary())

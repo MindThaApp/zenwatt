@@ -81,7 +81,7 @@ def details_text(state: access.AccessState, sha: str | None = None) -> str:
     """Every file, rule and command the setup installs, and what works now."""
     files = "\n".join(f"  /{p}  group mode {g:o}" for p, g, _ in helper.PERM_FILES)
     gpu = "\n".join(
-        f"  /sys/class/drm/card*/device/{n}  group mode {g:o} (amdgpu only)" for n, g, _ in helper.GPU_FILES
+        f"  /sys/class/drm/card*/device/{n}  group mode {g:o} (processor graphics only)" for n, g, _ in helper.GPU_FILES
     )
     return (
         "Files that group zenwatt gets (owner stays root):\n"

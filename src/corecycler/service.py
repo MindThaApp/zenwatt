@@ -64,13 +64,42 @@ def acquire_tuner_lock(wait_ms: int = 0):
 
 
 def _acquire_lock(path: Path, wait_ms: int):
+    return _try_lock(path, wait_ms)[0]
+
+
+def _try_lock(path: Path, wait_ms: int) -> tuple[object | None, bool]:
+    """(the lock or None, whether somebody else has it)."""
     from PySide6.QtCore import QLockFile
 
     mkdir_for_user(path.parent)
     lock = QLockFile(str(path))
     hand_back_tree(path)
     with as_user():
-        return lock if lock.tryLock(wait_ms) else None
+        if lock.tryLock(wait_ms):
+            return lock, False
+        return None, lock.error() == QLockFile.LockError.LockFailedError
+
+
+CLEANING_UP = "ZenWatt is still setting the iGPU back to 0 after a run that was cut off. Try again in a few minutes."
+
+
+def cleaning_up(proc_root: Path = Path("/proc")) -> bool:
+    """The helper of a killed iGPU run holds the tuner lock: there is nothing to stop."""
+    got = _lock_args(proc_root)
+    return got is not None and any("igpu_guard" in a for a in got[1])
+
+
+def lock_for_a_write() -> tuple[object | None, str]:
+    """The tuner lock for a value the user sets, and why it cannot be set now. (None, "") where no lock
+    file can be made (a full disk, no rights): then no run can hold it either, and the value may be set."""
+    try:
+        lock, taken = _try_lock(state_dir() / LOCK_NAME, START_LOCK_WAIT_MS)
+    except OSError as e:
+        log.warning("no tuner lock: %s", e)
+        return None, ""
+    if lock is not None or not taken:
+        return lock, ""
+    return None, CLEANING_UP if cleaning_up() else "A tuning run or undervolt check is going on. Stop it first."
 
 
 def _lock_args(proc_root: Path) -> tuple[int, list[str]] | None:

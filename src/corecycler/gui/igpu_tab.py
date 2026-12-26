@@ -597,12 +597,11 @@ class IgpuTab(QWidget):
             "This is the last proven value; a value that was under test is never used.",
         ):
             return
-        got = self._locked("Restore last known good", lambda: igt.restore_session_value(st, self._zen_obj()))
+        got = self._locked("Restore last known good", lambda: igt.restore_session_value(st, self._zen_obj()), value)
         if got is None:
             return
         ok, text = got
         if ok:
-            igt.left_dealt_with(value)
             self.last_igpu_co = value
         self._append(text)
         if not ok:
@@ -621,13 +620,12 @@ class IgpuTab(QWidget):
             f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING} It resets when the PC sleeps or restarts.",
         ):
             return False
-        got = self._locked("iGPU Curve Optimizer", lambda: self._zen_obj().run_write(igt.co_args(value)))
+        got = self._locked("iGPU Curve Optimizer", lambda: self._zen_obj().run_write(igt.co_args(value)), value)
         if got is None:
             return False
         ok, msg = got
         self._append(f"Manual iGPU CO {value}: {'done' if ok else msg}")
         if ok:
-            igt.left_dealt_with(value)
             self.last_igpu_co = value
         else:
             QMessageBox.warning(self, "iGPU Curve Optimizer", msg)
@@ -645,29 +643,32 @@ class IgpuTab(QWidget):
             "It stays until the PC sleeps or restarts; it is not applied at boot.",
         ):
             return
-        got = self._locked("Apply result", lambda: igt.apply_result(st, self._zen_obj()))
+        got = self._locked("Apply result", lambda: igt.apply_result(st, self._zen_obj()), st.result_value)
         if got is None:
             return
         ok, msg = got
         self._append(f"Apply result: iGPU CO {st.result_value}: {'done' if ok else msg}")
         if ok:
-            igt.left_dealt_with(st.result_value)
             self.last_igpu_co = st.result_value
         else:
             QMessageBox.warning(self, "Apply result", msg)
 
     # --- helpers ---
 
-    def _locked(self, title: str, write: Callable[[], tuple[bool, str]]) -> tuple[bool, str] | None:
-        """``write`` while no tuner can start; None when one is running."""
-        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
-        if lock is None:
-            QMessageBox.warning(self, title, "Another tuner is running; stop it first.")
+    def _locked(self, title: str, write: Callable[[], tuple[bool, str]], value: int) -> tuple[bool, str] | None:
+        """``write`` sets the iGPU to ``value`` while no tuner can start; None when one is running."""
+        lock, why = svc.lock_for_a_write()
+        if why:
+            QMessageBox.warning(self, title, why)
             return None
         try:
-            return write()
+            ok, text = write()
+            if ok:  # still locked: the helper of a killed run may be waiting to set 0
+                igt.left_dealt_with(value)
+            return ok, text
         finally:
-            lock.unlock()
+            if lock is not None:
+                lock.unlock()
 
     def showEvent(self, event) -> None:
         self.desktop_label.setVisible(igt.draws_desktop())  # a cable or the BIOS setting can change it

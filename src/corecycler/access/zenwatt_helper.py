@@ -50,7 +50,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-HELPER_VERSION = 7
+HELPER_VERSION = 8
 MARKER = "Managed by zenwatt-helper"
 GROUP = "zenwatt"
 
@@ -111,7 +111,7 @@ PERM_FILES: tuple[tuple[str, int, int], ...] = (
     ("sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq", 0o664, 0o644),
     ("sys/devices/system/cpu/cpu[0-9]*/online", 0o664, 0o644),
 )
-# amdgpu only: checked through the device's driver link.
+# Only on the graphics inside the processor (processor_gpus), never on a separate card.
 GPU_FILES: tuple[tuple[str, int, int], ...] = (
     ("pp_od_clk_voltage", 0o664, 0o644),
     ("power_dpm_force_performance_level", 0o664, 0o644),
@@ -1329,14 +1329,51 @@ def perm_targets(root: Path) -> list[tuple[Path, int, int]]:
     out: list[tuple[Path, int, int]] = []
     for pattern, grant, stock in PERM_FILES:
         out += [(p, grant, stock) for p in sorted(root.glob(pattern))]
-    for dev in sorted(root.glob("sys/class/drm/card[0-9]*/device")):
-        try:
-            if os.path.basename(os.path.realpath(dev / "driver")) != "amdgpu":
-                continue
-        except OSError:
-            continue
+    for dev in processor_gpus(root):
         out += [(dev / name, grant, stock) for name, grant, stock in GPU_FILES if (dev / name).exists()]
     return out
+
+
+def _amdgpu_devices(root: Path) -> list[Path]:
+    return [
+        dev
+        for dev in sorted(root.glob("sys/class/drm/card[0-9]*/device"))
+        if os.path.basename(os.path.realpath(dev / "driver")) == "amdgpu"
+    ]
+
+
+def processor_gpus(root: Path) -> list[Path]:
+    """The graphics inside the processor. Only separate cards have board_info, and format 1 of
+    gpu_metrics. Where the kernel does not say, only a device that is alone counts (as in IgpuClock)."""
+    own, unknown = [], []
+    for dev in _amdgpu_devices(root):
+        if (dev / "board_info").exists():
+            continue
+        try:
+            with open(dev / "gpu_metrics", "rb") as f:
+                head = f.read(4)
+        except OSError:
+            head = b""
+        if len(head) < 4:
+            unknown.append(dev)
+        elif head[2] != 1:
+            own.append(dev)
+    return own or (unknown if len(unknown) == 1 else [])
+
+
+def restore_cards(root: Path, group_gid: int) -> int:
+    """Take back what versions before 8 gave the group on separate cards."""
+    n, granted = 0, processor_gpus(root)
+    for dev in _amdgpu_devices(root):
+        if dev in granted:
+            continue
+        for name, _grant, stock in GPU_FILES:
+            try:
+                if (dev / name).lstat().st_gid == group_gid:
+                    n += _set(dev / name, 0, stock)
+            except OSError:
+                continue
+    return n
 
 
 # Files version 1 gave the group; uninstall and install put them back to stock.
@@ -1371,6 +1408,8 @@ def apply_perms(root: Path, gid: int | None = None, restore: bool = False) -> in
     if gid is None:
         gid = 0 if restore else grp.getgrnam(GROUP).gr_gid
     n = 0
+    if not restore:
+        restore_cards(root, gid)
     for path, grant, stock in perm_targets(root):
         n += _set(path, gid, stock if restore else grant)
     return n
@@ -1655,7 +1694,8 @@ def uninstall(user: str, root: Path, run=subprocess.run) -> list[str]:
     _run(run, ["udevadm", "control", "--reload"], check=False)
     _run(run, ["systemctl", "daemon-reload"], check=False)
     restore_legacy(root, _gid())
-    done.append(f"restored {apply_perms(root, restore=True)} hardware files to root")
+    cards = 0 if (gid := _gid()) is None else restore_cards(root, gid)
+    done.append(f"restored {apply_perms(root, restore=True) + cards} hardware files to root")
     try:
         members = grp.getgrnam(GROUP).gr_mem
     except KeyError:

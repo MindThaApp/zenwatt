@@ -150,9 +150,15 @@ class ZenSmu:
         return proc.returncode, proc.stdout or "", proc.stderr or ""
 
     def run_write(
-        self, args: list[str], allow_extreme: bool = False, preview: bool = False, timeout: int = SET_TIMEOUT_S
+        self,
+        args: list[str],
+        allow_extreme: bool = False,
+        preview: bool = False,
+        timeout: int = SET_TIMEOUT_S,
+        prompt: bool = True,
     ) -> tuple[bool, str]:
-        """The one door for every zensmu write.
+        """The one door for every zensmu write. ``prompt`` False: nobody is there to type
+        a password, so wait no longer than the helper itself does.
 
         Always ``-y`` (the GUI confirms itself), never a shell, never in
         app dry-run mode. ``preview`` swaps ``-q`` for zensmu's own
@@ -169,7 +175,7 @@ class ZenSmu:
             routed = helper_write_argv(argv[1:])
             if routed is not None:
                 argv, stdin = routed
-                timeout += PROMPT_GRACE_S
+                timeout = timeout + PROMPT_GRACE_S if prompt else HELPER_WRITE_CAP_S + 5
         if self.dry_run:
             log.info("dry run: %s", " ".join(argv))
             return True, "dry run: nothing changed"

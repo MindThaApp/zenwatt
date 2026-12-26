@@ -643,15 +643,30 @@ def restore_good(
     read_limits: Callable[[], tuple[float | None, dict]] | None = None,
 ) -> Report:
     """Apply a RestorePlan. Refused while any process is tuning."""
+    from corecycler import service as svc
+
+    report = Report()
+    lock, why = None, "a tuning session is running; stop it first"
+    if lock_holder(state, proc_root) is None:
+        lock, why = svc.lock_for_a_write()
+    elif svc.cleaning_up():
+        why = svc.CLEANING_UP
+    if why:
+        report.add("Restore", False, why)
+        return report
+    try:  # locked: the helper of a killed iGPU run must not set 0 in between
+        return _restore(report, plan, smu, zen, igpu, read_limits)
+    finally:
+        if lock is not None:
+            lock.unlock()
+
+
+def _restore(report: Report, plan: RestorePlan, smu, zen, igpu, read_limits) -> Report:
     from corecycler.power import zensmu as zs
     from corecycler.power.igpu_clock import IgpuClock
     from corecycler.service import parse_limits, reapply_limits
     from corecycler.tuner.igpu_tuner import left_dealt_with
 
-    report = Report()
-    if lock_holder(state, proc_root) is not None:
-        report.add("Restore", False, "a tuning session is running; stop it first")
-        return report
     zen = zen or zs.ZenSmu()
     igpu = igpu or IgpuClock()
 

@@ -1068,9 +1068,9 @@ class ZenSmuTab(QWidget):
             return False
         lock = None
         if cores is not None:
-            lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
-            if lock is None:
-                self._say("Nothing was changed: a tuning run or undervolt check holds the cores. Stop it first.")
+            lock, why = svc.lock_for_a_write()
+            if why:
+                self._say(f"Nothing was changed. {why}")
                 return False
         try:
             ok, msg = self._zen.run_write(args, allow_extreme=extreme)
