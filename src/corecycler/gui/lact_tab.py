@@ -45,7 +45,7 @@ ROWS = (
     ("max_memory_clock", "Maximum memory clock", " MHz", "Too high causes errors or a crash."),
 )
 KEPT = "Settings kept. LACT sets them again after sleep and a restart, also without ZenWatt."
-UNCONFIRMED = "The card disappeared before the last change was confirmed, so check its settings when it is back."
+UNCONFIRMED = "The last change was not confirmed, so check the card's settings when they are shown again."
 BUSY_TEXT = "Settings are locked while a test or tuning runs."
 
 
@@ -208,7 +208,7 @@ class LactTab(QWidget):
                     self._countdown.start()
                     self._say_countdown()
                 else:
-                    self._say(UNCONFIRMED, bad=True)  # the card disappeared meanwhile
+                    self._say(UNCONFIRMED, bad=True)  # the card or LACT went away meanwhile
         elif what in ("keep", "revert"):
             if isinstance(error, lact.LactUnavailable):
                 self._say(f"LACT did not confirm this, so check the settings: {error}", bad=True)
@@ -230,18 +230,24 @@ class LactTab(QWidget):
             devices = self._client.devices()
             ids = [d["id"] for d in devices]
             gpu = wanted or (ids[0] if ids else "")
-            return devices, gpu, self._client.read(gpu) if gpu in ids else None
+            if gpu not in ids:
+                return devices, gpu, None
+            try:
+                return devices, gpu, self._client.read(gpu)
+            except lact.LactError as e:  # only this card: the others can still be chosen
+                return devices, gpu, e
 
         self._run("read", read)
 
     def _show_unavailable(self, error) -> None:
         text = str(error)
-        if self._changes:
-            text += "\nThe changes you had not applied were dropped."
-        if self._countdown.isActive():
+        if self._countdown.isActive() or self._applying:
             self._countdown.stop()
             text += "\nThe last change was not confirmed. Check the settings when LACT is back."
-            self._say("The last change was not confirmed, so check the settings.", bad=True)
+            self._say(UNCONFIRMED, bad=True)
+        elif self._changes:
+            text += "\nThe changes you had not applied were dropped."
+            self._say("The changes you had not applied were dropped.", bad=True)
         self.message.setText(text)
         self.message.show()
         self.content.hide()
@@ -250,7 +256,7 @@ class LactTab(QWidget):
         if self._poll.isActive():
             self._poll.setInterval(RETRY_MS)
 
-    def _show(self, devices: list[dict], gpu: str, data: dict | None) -> None:
+    def _show(self, devices: list[dict], gpu: str, data: dict | lact.LactError | None) -> None:
         if not devices:
             self._show_unavailable("LACT is running but found no GPU.")
             return
@@ -259,7 +265,8 @@ class LactTab(QWidget):
             return
         if self._poll.isActive():
             self._poll.setInterval(POLL_MS)
-        self.message.setVisible(data is None)
+        readable = isinstance(data, dict)
+        self.message.setVisible(not readable)
         self.content.show()
         self._gpu = gpu
         with QSignalBlocker(self.gpu_combo):
@@ -268,9 +275,9 @@ class LactTab(QWidget):
                 self.gpu_combo.addItem(d.get("name") or d["id"], d["id"])
             self.gpu_combo.setCurrentIndex(self.gpu_combo.findData(gpu))
         self.open_btn.setVisible(shutil.which("lact") is not None)
-        self.live_box.setVisible(data is not None)
-        if data is None:
-            self._show_gone()
+        self.live_box.setVisible(readable)
+        if not readable:
+            self._show_gone(data)
             return
         self._gpu_name = self.gpu_combo.currentText()
         self._show_live(lact.readings(data["stats"]))
@@ -280,18 +287,21 @@ class LactTab(QWidget):
             self._shown = gpu
         self._sync_buttons()
 
-    def _show_gone(self) -> None:
-        """The chosen card is not there. Its settings never move to another card, and only the user chooses one."""
-        name = self._gpu_name or "The chosen card"
-        self.message.setText(
-            f"{name} has disappeared from LACT, for example because of a graphics reset. "
-            "It is shown again when it is back. You can also choose another card."
-        )
+    def _show_gone(self, error: lact.LactError | None) -> None:
+        """The chosen card is not there, or cannot be read (``error``). Its settings never
+        move to another card, and only the user chooses one."""
+        name = self.gpu_combo.currentText() or self._gpu_name or "The chosen card"
+        if error is None:
+            what = f"{name} has disappeared from LACT, for example because of a graphics reset."
+        else:
+            what = f"{name} cannot be read: {error}."
+        self.message.setText(f"{what}\nIt is shown again when it is back. You can also choose another card.")
         if self._countdown.isActive():
             self._countdown.stop()
             self._say(UNCONFIRMED, bad=True)
         elif self._changes and not self._applying:
-            self._say(f"{name} disappeared, so the changes you had not applied were dropped.", bad=True)
+            why = "disappeared" if error is None else "cannot be read"
+            self._say(f"{name} {why}, so the changes you had not applied were dropped.", bad=True)
         self._changes.clear()
         self._shown = ""
         self.settings_box.hide()
