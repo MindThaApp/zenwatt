@@ -355,6 +355,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._leftover_cores.refresh)
 
         self._igpu_tab = IgpuTab()
+        self._igpu_tab.running_changed.connect(lambda _on: QTimer.singleShot(0, self._leftover_cores.refresh))
         self._tabs.addTab(self._igpu_tab, "iGPU Tuning")
 
         self._history_tab = HistoryTab(self._history_db)

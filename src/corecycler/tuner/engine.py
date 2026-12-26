@@ -499,6 +499,7 @@ class TunerEngine(QObject):
         self._last_tested_core: int | None = None
         self._ccd_last_tested: dict[int, int | None] = {}  # CCD index → last core_id tested in that CCD
         self._sleep = SleepWatch()
+        self.limits_note = ""  # what became of the session's limits, for the page
         self._limits_owed = False  # a sleep took the session's limits and they are not back yet
         self._co_applied: dict[int, int | None] = {}  # core_id → last CO value written to SMU (None = unknown)
         # core_id → most-aggressive CO value proven survivable this session (the
@@ -762,6 +763,7 @@ class TunerEngine(QObject):
 
     def _session_limits_applied(self) -> bool:
         """Apply the configured per-session limits; False refuses the start."""
+        self.limits_note = ""
         self._note_ignored_igpu_clock()
         if not session_limits.wanted(self._config):
             return True
@@ -806,15 +808,19 @@ class TunerEngine(QObject):
             raise
         return ctx
 
+    def _say_limits(self, *lines: str) -> None:
+        self.limits_note = " ".join(lines)
+        for line in lines:
+            self.log_message.emit(line)
+
     def _keep_started_limits(self) -> None:
-        self.log_message.emit(
+        self._say_limits(
             "The session's Fmax and power limits may still be set: an earlier session did not end, "
             "so its core values may be in force. Resume and Stop that session, or restart the PC."
         )
 
     def _write_limits_back(self, *, ask: bool = True) -> None:
-        for line in self._limits_before.put_back(ask=ask)[1]:
-            self.log_message.emit(line)
+        self._say_limits(*self._limits_before.put_back(ask=ask)[1])
 
     def _put_limits_back(self, safe: dict[int, int] | None = None, *, ask: bool = True) -> None:
         """Fmax and power from before the session: only with every core written back to its safe value
@@ -826,7 +832,7 @@ class TunerEngine(QObject):
         if self._smu is not None and (
             any(self._co_applied.get(c) != v for c, v in safe.items()) or self._cores_before.in_force()
         ):
-            self.log_message.emit(
+            self._say_limits(
                 "The session's Fmax and power limits stay set, because some cores may still hold tested values. "
                 "Sleep or a restart resets both."
             )
@@ -837,7 +843,7 @@ class TunerEngine(QObject):
         """A finished session leaves its offsets applied, so its limits stay with them. True when it had any."""
         before = self._limits_before.text()
         if before:
-            self.log_message.emit(
+            self._say_limits(
                 f"The session's Fmax and power limits stay set, because the values were proven with them. "
                 f"Before the session: {before}. Sleep or a restart resets the limits and the values."
             )
@@ -976,7 +982,9 @@ class TunerEngine(QObject):
         # baseline restore below — they must agree on what world they are in.
         rebooted = _rebooted_since(self._db.latest_session_activity(session_id))
         # A restart or an earlier Stop took the session's limits away: set before the next test.
-        self._limits_owed = self._limits_owed or rebooted or session_limits.wanted(self._config)
+        # So may a sleep or a profile have done for limits it only recorded; equal ones are not written.
+        self._limits_owed = True
+        self.limits_note = ""
 
         # Check for CO drift — warn only when the SMU differs from what the
         # TUNER last wrote (the CO journal); validation deliberately leaves the
@@ -1184,7 +1192,7 @@ class TunerEngine(QObject):
         self.log_message.emit("Tuner paused — will stop after current test")
         if self._limits_before.load() is not None and not self._limits_owed:
             self.log_message.emit(
-                "The session's Fmax and power limits stay set while it is paused; Resume and then Stop puts them back."
+                "The session's Fmax and power limits stay set while it is paused; Resume and then Abort puts them back."
             )
 
     def abort(self, *, ask: bool = True) -> None:

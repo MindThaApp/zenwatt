@@ -28,7 +28,7 @@ def cards(tmp_path, monkeypatch):
             (drm / name).mkdir(parents=True)
             (drm / name / "device").symlink_to(dev)
     monkeypatch.setattr(igpu_clock, "_DRM", drm)
-    monkeypatch.setattr(igpu_clock.IgpuClock, "find", lambda _s: drm / "card0" / "device")
+    monkeypatch.setattr(igpu_clock.IgpuClock, "device", lambda _s: drm / "card0" / "device")
     return drm
 
 
@@ -119,7 +119,7 @@ def test_the_card_comes_from_the_processors_own_graphics(cards):
 
 
 def test_tuning_does_not_start_when_the_card_cannot_be_told_apart(cards, monkeypatch):
-    monkeypatch.setattr(igpu_clock.IgpuClock, "find", lambda _s: None)
+    monkeypatch.setattr(igpu_clock.IgpuClock, "device", lambda _s: None)
     assert "which graphics" in igt.card_problem()
     (cards / "renderD129" / "device").unlink()
     (cards / "renderD129").rmdir()
@@ -148,3 +148,54 @@ def test_an_error_of_the_other_card_is_not_this_ones(line, hit, monkeypatch):
     mon = gm.GpuMonitor(seen.append, source=src, card=OWN)
     mon._read_kernel()
     assert (seen[0].kind == gm.KERNEL) is hit
+
+
+# --- which card is the processor's own ----------------------------------------------------
+
+
+def _card(tmp_path, n, *, kind, clock):
+    """``kind``: gpu_metrics format (1 = a separate card, 2 or 3 = in the processor), None = the kernel does not say."""
+    dev = tmp_path / "drm" / f"card{n}" / "device"
+    dev.mkdir(parents=True)
+    (tmp_path / "amdgpu").mkdir(exist_ok=True)
+    (dev / "driver").symlink_to(tmp_path / "amdgpu")
+    if kind is not None:
+        (dev / "gpu_metrics").write_bytes(bytes([64, 0, kind, 0]))
+    if clock:
+        (dev / "pp_od_clk_voltage").write_text("OD_SCLK:\n")
+    (dev / "hwmon" / "hwmon1").mkdir(parents=True)
+    (dev / "hwmon" / "hwmon1" / "temp1_input").write_text(f"{40 + n}000\n")
+    return dev
+
+
+def _script_finds(tmp_path):
+    """The start-up script's own search, on the same folders."""
+    import subprocess
+
+    from corecycler.access import zenwatt_helper as helper
+
+    text = helper.IGPU_APPLY_SCRIPT
+    body = text[text.index("find_dev() {") : text.index("\n}\n", text.index("find_dev() {")) + 3]
+    run = subprocess.run(["bash", "-c", f'SYS="{tmp_path / "drm"}"\n{body}find_dev'], capture_output=True, text=True)
+    return run.stdout.strip()
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+@pytest.mark.parametrize("own_kind", [2, None])
+@pytest.mark.parametrize("other_kind", [1, None])
+def test_a_processor_without_clock_control_never_gives_the_other_card(tmp_path, own_first, own_kind, other_kind):
+    own = _card(tmp_path, 0 if own_first else 1, kind=own_kind, clock=False)
+    _card(tmp_path, 1 if own_first else 0, kind=other_kind, clock=True)
+    clock = igpu_clock.IgpuClock(tmp_path / "drm")
+    assert clock.find() is None and _script_finds(tmp_path) == ""
+    known = own_kind is not None or other_kind is not None
+    assert clock.device() == (own if known else None)  # its temperature is still watched
+    if known:
+        assert gm.read_gpu_temp(clock.device()) == (40 if own_first else 41)
+
+
+@pytest.mark.parametrize("own_kind", [3, None])
+def test_the_card_that_can_be_told_or_is_alone_is_found(tmp_path, own_kind):
+    own = _card(tmp_path, 1, kind=own_kind, clock=True)
+    _card(tmp_path, 0, kind=1, clock=True)
+    assert igpu_clock.IgpuClock(tmp_path / "drm").find() == own and _script_finds(tmp_path) == str(own)

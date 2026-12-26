@@ -33,11 +33,11 @@ class IgpuClock:
         self._base = base or _DRM
         self._dry = dry_run
 
-    def find(self) -> Path | None:
-        """Device dir of the processor's own graphics (amdgpu, with pp_od_clk_voltage);
-        never a separate graphics card's. Where the kernel does not say which it
-        is, only a device that is alone counts."""
-        unknown = []
+    def device(self) -> Path | None:
+        """Device dir of the processor's own graphics (amdgpu), whether or not its
+        clock can be set; never a separate graphics card's. Where the kernel does
+        not say which it is, only a device that is alone counts."""
+        own, unknown = [], []
         try:
             cards = sorted(self._base.glob("card[0-9]*"))
         except OSError:
@@ -48,14 +48,19 @@ class IgpuClock:
                 driver = (dev / "driver").resolve().name
             except OSError:
                 continue
-            if driver != "amdgpu" or not (dev / _OD).is_file():
+            if driver != "amdgpu" or "-" in card.name:  # card0-DP-1 is a socket
                 continue
             card_kind = is_graphics_card(dev)
-            if card_kind is False:
-                return dev
-            if card_kind is None:
-                unknown.append(dev)
+            if card_kind is not True:
+                (own if card_kind is False else unknown).append(dev)
+        if own:
+            return next((d for d in own if (d / _OD).is_file()), own[0])
         return unknown[0] if len(unknown) == 1 else None
+
+    def find(self) -> Path | None:
+        """:meth:`device` when its clock can be set (pp_od_clk_voltage)."""
+        dev = self.device()
+        return dev if dev is not None and (dev / _OD).is_file() else None
 
     def read(self) -> IgpuClockState | None:
         dev = self.find()

@@ -374,7 +374,7 @@ def own_card() -> gl.Card | None:
     """The processor's own graphics as the load and the kernel log name it."""
     from corecycler.power import igpu_clock
 
-    dev = igpu_clock.IgpuClock().find()
+    dev = igpu_clock.IgpuClock().device()
     if dev is None:
         return None
     try:
@@ -440,7 +440,7 @@ def default_factories(config: IgpuTuneConfig):
     if wrong := card_problem():
         raise RuntimeError(wrong)
     card = own_card()
-    device = IgpuClock().find()
+    device = IgpuClock().device()
 
     def load_factory(mixed: bool):
         return gl.GpuLoad(tool.argv, mixed=mixed, card=card)
@@ -523,6 +523,7 @@ class IgpuTuner:
         self._results_base = results_base
         self._on_log = on_log
         self._pause_poll = pause_requested or (lambda: False)
+        self._ask = True
         self._stop_req = threading.Event()
         self._pause_req = threading.Event()
         self._zero_error = ""
@@ -531,7 +532,9 @@ class IgpuTuner:
 
     # --- control (any thread) ---
 
-    def request_stop(self) -> None:
+    def request_stop(self, *, ask: bool = True) -> None:
+        """``ask`` False: no password prompt at the end (the window is closing, or Panic)."""
+        self._ask = self._ask and ask
         self._stop_req.set()
 
     def request_pause(self) -> None:
@@ -916,7 +919,7 @@ class IgpuTuner:
             return
         self._limits_before.igpu_left(at_zero)
         if at_zero:
-            ok, lines = self._limits_before.put_back()
+            ok, lines = self._limits_before.put_back(ask=self._ask)
         else:
             ok, lines = False, ["The session's power limits stay set until the iGPU is back at 0."]
         for line in lines:

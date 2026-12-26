@@ -14,7 +14,10 @@ from corecycler.tuner import persistence as tp
 from corecycler.tuner.cores_before import CoresBefore, values_text
 from corecycler.tuner.session_limits import LimitsBefore
 
-TIP = "Sets the core values from before the tuning again, then its Fmax and power limits if it changed those."
+TIP = (
+    "Sets the core values from before the tuning again, then its Fmax and power limits if it changed those. "
+    "Limits over 100 W ask for the administrator password."
+)
 BUSY = "Stop the running test first."
 
 
@@ -25,6 +28,8 @@ class LeftoverCores(QWidget):
         super().__init__(parent)
         self._db, self._smu = db, smu
         self._record = CoresBefore()
+        self._limits = (LimitsBefore("cpu"), LimitsBefore("igpu"))
+        self._limits_shown = False  # what the button is about: limits, or core values
         self.setObjectName("leftoverCores")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setStyleSheet(
@@ -49,7 +54,7 @@ class LeftoverCores(QWidget):
 
     def refresh(self) -> None:
         """Look again. Touches the hardware only to read, and only when a run left a record."""
-        if self._db is None or self._smu is None or self._record.load() is None:
+        if self._record.load() is None and not any(r.load() is not None for r in self._limits):
             self.hide()
             return
         lock = svc.acquire_tuner_lock()
@@ -57,11 +62,16 @@ class LeftoverCores(QWidget):
             self.hide()
             return
         try:
-            self._show(self._record.find(self._smu))
+            found = self._record.find(self._smu) if self._db is not None and self._smu is not None else None
+            if found is not None:
+                self._show(found)
+            else:
+                self._show_limits()
         finally:
             lock.unlock()
 
     def _show(self, found, failed: str = "") -> None:
+        self._limits_shown = False
         if found is None:
             self.hide()
             return
@@ -80,6 +90,50 @@ class LeftoverCores(QWidget):
         self.button.setVisible(bool(found.live))
         self.show()
 
+    def _left_limits(self) -> list[tuple[LimitsBefore, str, bool]]:
+        """Limits a run left, where nothing it tested is applied any more."""
+        if self._smu is None and self._record.in_force():
+            return []
+        found = []
+        for limits in self._limits:
+            rec = limits.load()
+            if rec is None or (limits.owner == "igpu" and rec.get("igpu_at_zero") is not True):
+                continue
+            earlier, unsure = limits.left()
+            if earlier or unsure:
+                found.append((limits, earlier, unsure))
+        return found
+
+    def _show_limits(self, failed: str = "") -> None:
+        left = self._left_limits()
+        if not left:
+            self.hide()
+            return
+        earlier = "; ".join(text for _, text, _ in left if text)
+        parts = [failed] if failed else []
+        if earlier:
+            parts.append(f"Fmax or power limits of a tuning session are still set. Before the session: {earlier}.")
+        if any(unsure for _, _, unsure in left):
+            parts.append(
+                "Fmax or power limits of a tuning session may still be set, but they cannot be read now. "
+                "Sleep or a restart resets them."
+            )
+        self._limits_shown = True
+        self.text.setText(" ".join(parts))
+        self.button.setVisible(bool(earlier))
+        self.show()
+
+    def _put_limits_back(self) -> None:
+        """Checks again before it writes: what changed since the look stays."""
+        done, failed = [], []
+        for limits, _, _ in self._left_limits():
+            ok, lines = limits.put_back()
+            (done if ok else failed).extend(lines)
+        if failed:
+            self._show_limits(" ".join(done + failed))
+        else:
+            self._say(" ".join(done) or "The limits have changed since the session, so nothing was written.")
+
     def _say(self, text: str) -> None:
         self.text.setText(text)
         self.button.hide()
@@ -91,6 +145,9 @@ class LeftoverCores(QWidget):
             self._say("Another tuning run holds the cores now, so nothing was changed.")
             return
         try:
+            if self._limits_shown:
+                self._put_limits_back()
+                return
             found = self._record.find(self._smu)
             if found is None:
                 self._say("The core values have changed since, so nothing was written.")

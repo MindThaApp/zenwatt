@@ -387,7 +387,6 @@ class IgpuTab(QWidget):
             self.session_profile_combo.setCurrentIndex(0)
 
     def config(self) -> igt.IgpuTuneConfig:
-        watts = [sp.value() for sp in self.session_power_spins]
         return igt.IgpuTuneConfig(
             start=self.start_spin.value(),
             step=self.step_spin.value(),
@@ -400,7 +399,7 @@ class IgpuTab(QWidget):
             allow_below_hard_floor=self.allow_below_check.isChecked(),
             session_igpu_mhz=self.session_clock_spin.value(),
             clock_steps=tt.parse_clock_steps(self.clock_steps_edit.text()),
-            session_power_w=watts if all(watts) else [],
+            session_power_w=tt.chosen_watts(self.session_power_spins),
         )
 
     def _on_allow_below_toggled(self, on: bool) -> None:
@@ -551,7 +550,7 @@ class IgpuTab(QWidget):
         """Panic and window close: stop and wait until the iGPU is back at 0."""
         if self._worker is not None and self._worker.isRunning():
             if self._worker.tuner is not None:
-                self._worker.tuner.request_stop()
+                self._worker.tuner.request_stop(ask=False)
             self._worker.wait(STOP_WAIT_MS)
 
     def set_resume_from(self) -> None:

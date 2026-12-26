@@ -198,6 +198,10 @@ def test_session_boxes_fill_in_the_current_values():
         tab._refresh_session_current()
     assert tab._session_fmax_spin.value() == 5100
     assert [s.value() for s in tab._session_power_spins] == [132, 152, 154]
+    cfg = tab._get_config()  # only shown: the limits may be others by the time the session starts
+    assert (cfg.session_fmax_mhz, cfg.session_power_w) == (0, [])
+    tab._session_power_spins[0].setValue(120)
+    assert tab._get_config().session_power_w == [120, 152, 154]
 
 
 def test_a_changed_box_is_not_overwritten_by_a_refresh():

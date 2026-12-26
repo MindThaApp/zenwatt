@@ -9,6 +9,26 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Fixed (2026-12-26 your own power limits are never overwritten)
+
+- After a tuning session, Fmax and power limits are only put back when ZenWatt
+  can read that the session's own values are still set. Before, a value that
+  could not be read counted as unchanged, so older and higher limits could
+  replace your own. The same could happen after sleep, or after a session that
+  set only Fmax.
+- When only a part of a session's limits could be set again after a restart or
+  sleep, that part is taken back, and the message says so.
+- Limits a stopped session left are shown in the bar over the pages, with
+  **Put back**. The Auto-Tuner page says what became of a session's limits.
+- Session limits up to 100 W no longer ask for the administrator password, as
+  documented. Limits above 100 W still do.
+- Limit boxes you did not change are left out of the session. Before, the value
+  they showed could be old, and was set again.
+- Closing the window or Panic during iGPU tuning no longer waits for a password.
+- The iGPU clock limit, also at startup, never goes to a separate graphics card
+  when the clock of the processor's own graphics cannot be set. iGPU tuning then
+  still watches the temperature.
+
 ### Fixed (2026-12-26 after a crash and after sleep)
 
 - When ZenWatt closed unexpectedly during CPU tuning, it now says at the next

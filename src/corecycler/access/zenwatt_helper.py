@@ -371,9 +371,8 @@ if [ -f "$RUNT" ] && [ ! -L "$RUNT" ] && [ -O "$RUNT" ]; then
     fi
 fi
 find_dev() {
-    UNKNOWN=
+    UNKNOWN= OWN=
     for d in "$SYS"/card[0-9]*/device; do
-        [ -f "$d/pp_od_clk_voltage" ] || continue
         [ "$(basename "$(readlink -f "$d/driver")")" = amdgpu ] || continue
         # Never a separate graphics card: only those have board_info, and format 1 of gpu_metrics.
         [ -e "$d/board_info" ] && continue
@@ -381,13 +380,17 @@ find_dev() {
         1) continue ;;
         "") UNKNOWN="$UNKNOWN $d"; continue ;;
         esac
+        OWN=1
+        [ -f "$d/pp_od_clk_voltage" ] || continue
         echo "$d"
         return 0
     done
+    [ -z "$OWN" ] || return 1 # the processor's graphics are known, but their clock cannot be set
     # The kernel does not say which it is: only a device that is alone counts.
     case "$UNKNOWN" in
     "" | " "*" "*) return 1 ;;
     esac
+    [ -f "${UNKNOWN# }/pp_od_clk_voltage" ] || return 1
     echo "${UNKNOWN# }"
 }
 i=0

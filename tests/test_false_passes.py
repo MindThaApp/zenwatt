@@ -332,7 +332,9 @@ class TestSleep:
         assert mock_smu.set_co_offset.call_count == 2
 
 
-    def test_limits_that_did_not_come_back_are_tried_again(self, db, simple_topology, mock_smu, mock_backend, monkeypatch):
+    def test_limits_that_did_not_come_back_are_tried_again(
+        self, db, simple_topology, mock_smu, mock_backend, monkeypatch
+    ):
         import corecycler.tuner.engine as mod
 
         clock = Clock()
@@ -435,7 +437,9 @@ class TestFullDisk:
         monkeypatch.setattr(core_limits, "put_back", lambda: (True, ""))
         monkeypatch.setattr(cli, "_notify_outcome", lambda _c: None)
         hook = sys.excepthook
-        code = cli.cmd_run(None, None, False, engine_factory=lambda *_: engine, db=db, app_lock=False, tuner_lock=object())
+        code = cli.cmd_run(
+            None, None, False, engine_factory=lambda *_: engine, db=db, app_lock=False, tuner_lock=object()
+        )
         assert engine.aborted and code == cli.EXIT_ENGINE_ABORTED
         assert sys.excepthook is hook
 
