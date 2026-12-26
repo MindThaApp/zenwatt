@@ -7,6 +7,7 @@ until Apply. A fan given back to Automatic is run by the BIOS again.
 
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 from dataclasses import replace
@@ -32,6 +33,8 @@ from corecycler.gui.style import button_qss, theme
 from corecycler.gui.widgets.fit import page_layout
 from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, ServicePage
 from corecycler.power import coolercontrol as cc
+
+log = logging.getLogger(__name__)
 
 AUTO_TIP = (
     "The BIOS runs this fan with its own curve.\n"
@@ -267,7 +270,9 @@ class FanBox(QGroupBox):
     def applied(self, plan: cc.Plan) -> None:
         """*plan* drives the fan now: known already, before the next reading."""
         self.fan = replace(self.fan, plan=plan)
-        self._shown, self.edited = plan, False
+        self.edited = False
+        self._show_other(plan)
+        self._show_plan(plan)
         self._show_mode()
 
     def drop_changes(self) -> None:
@@ -536,6 +541,10 @@ class FansTab(ServicePage):
                             unsure.append((fan, True, ""))
                     if isinstance(e, cc.FansUnavailable | cc.FansReadOnly):  # the next ones would fail the same way
                         return done, unsure, failed, [f.name for f, _ in work[i + 1 :]], isinstance(e, cc.FansReadOnly)
+                except Exception as e:  # a fault in ZenWatt: what went before it still counts
+                    log.exception("a fan setting could not be applied")
+                    unsure.append((fan, plan, f"{fan.name} may already use its new setting, but {e}."))
+                    return done, unsure, failed, [f.name for f, _ in work[i + 1 :]], False
             return done, unsure, failed, [], False
 
         self._applying = True

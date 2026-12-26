@@ -793,6 +793,35 @@ def test_a_crash_while_applying_is_told_and_frees_the_page(tab, client, monkeypa
     assert fan1.edited
 
 
+def test_a_crash_halfway_still_names_the_fans_that_changed(tab, client, service, monkeypatch):
+    boxes = opened(tab)
+    settled(tab)
+    for box in (boxes["fan1"], boxes["fan2"]):
+        pick(box, cc.FIXED)
+    real, order = client.apply, []
+
+    def second_breaks(fan, plan):
+        order.append(fan.name)
+        if len(order) == 2:
+            raise RuntimeError("boom")
+        real(fan, plan)
+
+    monkeypatch.setattr(client, "apply", second_breaks)
+    tab.apply_btn.click()
+    settled(tab)
+    text = tab.status.text()
+    assert f"Applied: {order[0]}." in text and f"{order[1]} may already use its new setting, but boom." in text
+
+
+def test_an_applied_setting_shows_at_once(tab):
+    """"All fans automatic" changes a fan whose box still shows the old speed."""
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    pick(fan1, cc.FIXED)
+    fan1.applied(cc.Plan(cc.AUTO))
+    assert fan1.mode.currentData() == cc.AUTO and "however hot" not in fan1.notice.text()
+
+
 def test_a_refused_token_stops_the_rest_of_the_work(tab, client, service):
     box = opened(tab)
     for b in (box["fan1"], box["fan2"]):
