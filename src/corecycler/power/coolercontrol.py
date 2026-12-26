@@ -51,6 +51,8 @@ UNKNOWN = "CoolerControl sent an answer ZenWatt does not understand"
 class FansError(Exception):
     """CoolerControl refused or failed a request."""
 
+    curve_in_use = False  # the fan already ran on the curve that was saved before this
+
 
 class FansReadOnly(FansError):
     """The token may look but not change anything."""
@@ -304,8 +306,16 @@ class CoolerControl:
                 self.request("PUT", f"{base}/manual", {"speed_fixed": plan.speed})
                 want = ("speed_fixed", plan.speed)
             else:  # a curve: problem() lets nothing else through
+                running = any(
+                    s["channel_name"] == fan.channel and s.get("profile_uid") == fan.profile_uid
+                    for s in self._settings(fan.device)
+                )
                 self._save_profile(fan, plan)
-                self.request("PUT", f"{base}/profile", {"profile_uid": fan.profile_uid})
+                try:
+                    self.request("PUT", f"{base}/profile", {"profile_uid": fan.profile_uid})
+                except FansError as e:
+                    e.curve_in_use = running  # saving it changed the fan already
+                    raise
                 want = ("profile_uid", fan.profile_uid)
             held = next((s for s in self._settings(fan.device) if s["channel_name"] == fan.channel), {})
             kept = held.get(want[0]) == want[1] if want else _is_auto(held)

@@ -56,6 +56,7 @@ class FanBox(QGroupBox):
         super().__init__(parent)
         self.fan = fan
         self.edited = False
+        self._shown = fan.plan  # what the settings below started from
         self._temps: list[cc.Temp] = []
         grid = QGridLayout(self)
         grid.setColumnStretch(3, 1)
@@ -176,6 +177,7 @@ class FanBox(QGroupBox):
             self.mode.setItemText(other, f"CoolerControl: {plan.other}")
 
     def _show_plan(self, plan: cc.Plan) -> None:
+        self._shown = plan
         widgets = (self.mode, self.speed, self.source, *self.points.values())
         blockers = [QSignalBlocker(w) for w in widgets]
         self.mode.setCurrentIndex(self.mode.findData(plan.mode))
@@ -195,9 +197,22 @@ class FanBox(QGroupBox):
         self.source.setVisible(self.fan.controllable and mode == cc.CURVE)
         self.points_host.setVisible(self.fan.controllable and mode == cc.CURVE)
         self.mode.setToolTip(self.mode.currentData(Qt.ItemDataRole.ToolTipRole) or "")
-        notice = self._notice(mode) if self.fan.controllable else ""
+        notice = " ".join(filter(None, (self._meanwhile(), self._notice(mode)))) if self.fan.controllable else ""
         self.notice.setText(notice)
         self.notice.setVisible(bool(notice))
+
+    def _meanwhile(self) -> str:
+        """The fan runs on something else than when the user began to change these settings."""
+        now = self.fan.plan
+        if not self.edited or now == self._shown:
+            return ""
+        if now.changed:
+            text = "a curve that may be too slow when it gets hot"
+        elif now.mode == cc.OTHER:
+            text = f"the CoolerControl profile {now.other}"
+        else:
+            text = {cc.AUTO: "Automatic", cc.FIXED: f"a fixed speed of {now.speed}%"}.get(now.mode, "another curve")
+        return f"Changed outside ZenWatt meanwhile: this fan now runs on {text}. Apply replaces that."
 
     def _notice(self, mode: str) -> str:
         """What the user has to know about the settings shown now."""
@@ -243,6 +258,12 @@ class FanBox(QGroupBox):
         if mode == cc.FIXED:
             return cc.Plan(mode, speed=self.speed.value())
         return cc.Plan(mode, curve={t: s.value() for t, s in self.points.items()}, source=self.source.currentData())
+
+    def applied(self, plan: cc.Plan) -> None:
+        """*plan* drives the fan now: known already, before the next reading."""
+        self.fan = replace(self.fan, plan=plan)
+        self._shown, self.edited = plan, False
+        self._show_mode()
 
     def drop_changes(self) -> None:
         self.edited = False
@@ -367,11 +388,13 @@ class FansTab(ServicePage):
         elif what == "apply":
             self._applying = False
             done, failed, read_only = result or ([], [f"{error}."], False)
-            for key, plan in done:
-                if box := self._boxes.get(key):  # it may be gone by now
-                    box.fan = replace(box.fan, plan=plan)  # known already, before the next reading
-                    box.edited = False
-            self._say("Not applied: " + " ".join(failed) if failed else KEPT, bad=bool(failed))
+            for fan, plan in done:
+                if box := self._boxes.get(fan.key):  # it may be gone by now
+                    box.applied(plan)
+            text = "Not applied: " + " ".join(failed) if failed else KEPT
+            if failed and done:
+                text = f"Applied: {', '.join(fan.name for fan, _ in done)}. {text}"
+            self._say(text, bad=bool(failed))
             if read_only:
                 self._ask_token(True)
             self._read_after()
@@ -489,9 +512,10 @@ class FansTab(ServicePage):
             for i, (fan, plan) in enumerate(work):
                 try:
                     self._client.apply(fan, plan)
-                    done.append((fan.key, plan))
+                    done.append((fan, plan))
                 except cc.FansError as e:
-                    failed.append(f"{fan.name}: {e}.".replace("..", "."))
+                    saved = "its new curve was saved and may be in use already, but: " if e.curve_in_use else ""
+                    failed.append(f"{fan.name}: {saved}{e}.".replace("..", "."))
                     if isinstance(e, cc.FansUnavailable | cc.FansReadOnly):  # the next ones would fail the same way
                         if rest := [f.name for f, _ in work[i + 1 :]]:
                             failed.append(f"Not tried: {', '.join(rest)}.")

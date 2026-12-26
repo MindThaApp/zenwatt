@@ -42,6 +42,8 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - **Use at boot** no longer sets an iGPU clock limit through hardware access of version 6
   or older: on a PC with a separate graphics card that limit could land on that card. It
   asks for the hardware access update first, which also corrects a limit set earlier.
+- **Fans:** when Apply works for some fans only, the message names the ones already
+  changed. A fan changed outside ZenWatt while you edit it here now says so.
 - An older ZenWatt no longer offers to put its older helper over a newer one.
 
 ### Fixed (2026-12-26 iGPU tests and the LACT page with two graphics cards)

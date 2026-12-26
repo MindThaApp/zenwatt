@@ -6,6 +6,7 @@ import json
 import stat
 import sys as _sys
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -809,8 +810,8 @@ def test_a_refused_token_stops_the_rest_of_the_work(tab, client, service):
 
 
 def test_a_fan_that_goes_away_while_applying_is_no_error(tab):
-    opened(tab)
-    tab._on_finished("apply", ([(("gone", "fan9"), cc.Plan())], [], False), None)
+    gone = replace(opened(tab)["fan1"].fan, channel="fan9")
+    tab._on_finished("apply", ([(gone, cc.Plan())], [], False), None)
     assert tab.status.text() == fans_tab.KEPT
 
 
@@ -864,3 +865,128 @@ def test_buttons_wait_for_a_rename_and_skip_fans_only_shown(tab, service, monkey
     tab._rename(fan1.fan)  # waits for the first one
     wait(lambda: not tab._applying)
     assert tab.apply_btn.isEnabled()
+
+
+# -- what really happened ------------------------------------------------------
+
+
+def settled(tab):
+    wait(lambda: not tab._applying and not tab._reading)
+
+
+def read_again(tab):
+    settled(tab)
+    tab.refresh()
+    settled(tab)
+
+
+@pytest.mark.parametrize("reply", [(500, b'{"error": "refused"}'), (401, b"")])
+def test_an_apply_that_fails_halfway_names_the_fans_already_changed(tab, service, reply):
+    box = opened(tab)
+    for b in (box["fan1"], box["fan2"]):
+        pick(b, cc.FIXED)
+    settled(tab)
+    service.fail["fan2/manual"] = reply
+    tab.apply_btn.click()
+    settled(tab)
+    text = tab.status.text()
+    assert service.settings == {"fan1": {"speed_fixed": 50}}
+    assert text.startswith("Applied: Fan 1. Not applied: Rear: ") and not tab.status.isHidden()
+    assert tab.content.isHidden() is (reply[0] == 401)  # then this line is all there is to see
+
+
+def test_all_automatic_that_fails_halfway_names_the_fans_already_changed(tab, service, monkeypatch):
+    service.settings = {"fan1": {"speed_fixed": 60}, "fan2": {"speed_fixed": 70}}
+    monkeypatch.setattr(fans_tab.QMessageBox, "question", lambda *a: fans_tab.QMessageBox.StandardButton.Yes)
+    opened(tab)
+    settled(tab)
+    service.fail["fan2/reset"] = (500, b'{"error": "refused"}')
+    tab.auto_btn.click()
+    settled(tab)
+    assert tab.status.text().startswith("Applied: Fan 1. Not applied: Rear: refused")
+
+
+def test_when_nothing_was_applied_no_fan_is_named_as_applied(tab, service):
+    pick(opened(tab)["fan1"], cc.FIXED)
+    settled(tab)
+    service.fail["fan1/manual"] = (500, b'{"error": "refused"}')
+    tab.apply_btn.click()
+    settled(tab)
+    assert tab.status.text() == "Not applied: Fan 1: refused."
+
+
+def test_a_curve_already_saved_is_told_when_the_rest_fails(tab, client, service):
+    """The fan runs on that curve already, so saving it changes the fan."""
+    curve = cc.Plan(cc.CURVE, curve=dict(cc.DEFAULT_CURVE), source=(CPU, "Tctl"))
+    client.apply(by_name(client)["fan1"], curve)
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    fan1.points[40].setValue(fan1.points[40].value() + 5)
+    service.fail["PUT /devices"] = (401, b"")
+    tab.apply_btn.click()
+    settled(tab)
+    assert "Fan 1: its new curve was saved and may be in use already" in tab.status.text()
+
+
+@pytest.mark.parametrize(
+    ("held", "words"),
+    [
+        ({"speed_fixed": 80}, "a fixed speed of 80%"),
+        ({"profile_uid": "mine"}, "the CoolerControl profile Quiet"),
+        (None, "Automatic"),
+        ("curve", "another curve"),
+        ("unsafe", "may be too slow when it gets hot"),
+    ],
+)
+def test_a_change_made_elsewhere_is_told_while_the_user_edits(tab, client, service, held, words):
+    service.profiles["mine"] = {"uid": "mine", "name": "Quiet"}
+    service.settings = {"fan1": {"speed_fixed": 40}}
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    fan1.speed.setValue(60)
+    read_again(tab)
+    assert "meanwhile" not in fan1.notice.text()  # nothing else changed it
+    if held is None:
+        service.settings.pop("fan1")
+    elif isinstance(held, dict):
+        service.settings["fan1"] = held
+    else:
+        client.apply(fan1.fan, cc.Plan(cc.CURVE, curve=dict(cc.DEFAULT_CURVE), source=(CPU, "Tctl")))
+        if held == "unsafe":
+            service.profiles[fan1.fan.profile_uid]["speed_profile"] = [[30.0, 0]]
+    read_again(tab)
+    assert fan1.edited and fan1.speed.value() == 60
+    text = fan1.notice.text()
+    assert "Changed outside ZenWatt meanwhile" in text and words in text and not fan1.notice.isHidden()
+    assert "keeps this speed" in text  # what is chosen here still counts too
+    tab.undo_btn.click()
+    assert "meanwhile" not in fan1.notice.text() and fan1.plan() == fan1.fan.plan
+
+
+def test_a_change_undone_elsewhere_or_applied_over_is_no_longer_told(tab, service):
+    service.settings = {"fan1": {"speed_fixed": 40}}
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    fan1.speed.setValue(60)
+    for speed, told in ((80, True), (40, False), (80, True)):
+        service.settings["fan1"] = {"speed_fixed": speed}
+        read_again(tab)
+        assert ("meanwhile" in fan1.notice.text()) is told
+    tab.apply_btn.click()
+    settled(tab)
+    assert service.settings["fan1"] == {"speed_fixed": 60} and "meanwhile" not in fan1.notice.text()
+    fan1.speed.setValue(65)  # the next change starts from what was applied
+    assert "meanwhile" not in fan1.notice.text()
+
+
+def test_a_change_made_while_the_service_was_gone_is_told(tab, service):
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    pick(fan1, cc.FIXED)
+    service.fail["/devices"] = (500, b"")
+    read_again(tab)
+    assert tab.content.isHidden()
+    service.fail.clear()
+    service.settings["fan1"] = {"speed_fixed": 90}
+    read_again(tab)
+    assert "a fixed speed of 90%" in fan1.notice.text() and fan1.edited
