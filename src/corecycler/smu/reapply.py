@@ -67,6 +67,8 @@ class CoReapplier:
             # What the re-apply would not send: a 0, and any value it does not hold (its file can be missing).
             held = self._smu.shadow_offsets() if todo else {}
             missing = {c: v for c, v in todo.items() if v == 0 or held.get(c) != v}
+            if missing:  # first in the file, so that a core that refuses its value does not count as 0 next time
+                self._smu.remember_co({**held, **todo})
             failed = self._smu.set_co_offsets(missing) if missing else []
             ok = self._smu.reapply_shadow(failed) if failed else self._smu.reapply_shadow()
             if ok and not failed and todo:

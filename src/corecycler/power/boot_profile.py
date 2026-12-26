@@ -602,8 +602,8 @@ def _send_co(mode: str, boot: BootProfileStatus, smu, also: dict[int, int] | Non
         log.error("Per-core Curve Optimizer not applied: %s", e)
         return 1
     written = {c: v for c, v in values.items() if c not in failed}
-    if written:  # trust mode: the shadow holds exactly what the chip took (no-op otherwise)
-        smu.remember_co({**smu.shadow_offsets(), **written})
+    if written or also:  # what the chip took, and what it must still get: the next re-apply sends that again
+        smu.remember_co({**smu.shadow_offsets(), **(also or {}), **written})
     if failed:
         log.error("The SMU did not take the CO offset of core(s) %s", ", ".join(map(str, sorted(failed))))
         return 1

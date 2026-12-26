@@ -721,3 +721,37 @@ def test_a_dry_run_leaves_the_record_for_the_timed_re_apply(tmp_path, monkeypatc
     _sleep(monkeypatch)
     smu.dry_run = True
     assert CoReapplier(smu, 5).run_once() and chip == {} and record.load() is not None
+
+
+@pytest.mark.parametrize("first", ["timed", "resume"])
+@pytest.mark.parametrize("helper", [True, False])
+@pytest.mark.parametrize("refused", [{2}, {1, 2}])
+def test_earlier_values_survive_a_refused_write_in_a_new_process(tmp_path, monkeypatch, first, helper, refused):
+    """The first pass writes a new file of written values: a core it could not set must not count as 0 there."""
+    from corecycler.smu.driver import SMUResponse
+
+    chip = {1: -29, 2: -30}
+    record = _run({1: -7, 2: -9}, {1: -29, 2: -30})
+    _sleep(monkeypatch)
+    smu = _real_driver(tmp_path, monkeypatch, chip)
+    good = smu._send_command
+
+    def refuse(cmd, args=((None, None),)):
+        return SMUResponse(success=False, args=(0,) * 6, raw=b"") if args[0][0] in refused else good(cmd, args)
+
+    def connect(smu, send):
+        smu._send_command = smu._send_rsmu_command = send
+        if helper:
+            smu._via_helper = lambda: True
+            smu._send_many = lambda reqs: [send(cmd, args) for _box, cmd, args in reqs]
+
+    connect(smu, refuse)
+    if first == "timed":
+        assert not CoReapplier(smu, 5).run_once()
+    else:
+        assert boot_profile.apply_co("resume", BOOT, lambda: smu) == 1
+    assert record.load() is not None and chip[2] == -30
+    smu = _real_driver(tmp_path, monkeypatch, chip)
+    connect(smu, smu._send_command)
+    assert CoReapplier(smu, 5).run_once()
+    assert (chip[1], chip[2]) == (-7, -9) and record.load() is None
