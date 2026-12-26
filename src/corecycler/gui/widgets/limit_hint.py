@@ -87,9 +87,9 @@ class FmaxHintRow(HintRow):
     app holds the requested clock with a Linux clock limit on every CPU."""
 
     TIP = (
-        "The firmware does not take an Fmax below this floor. A lower value sets Fmax to the floor and "
-        "caps every CPU to the requested clock through Linux (scaling_max_freq); the cap is undone when "
-        "Fmax is raised to the floor or above, on reset, and after a reboot."
+        "The processor does not take a lower maximum clock (Fmax) than this. For a lower value ZenWatt sets Fmax to "
+        "this minimum and lets Linux keep every core at or below the clock you asked for. That limit ends when you "
+        "raise Fmax to the minimum or above, on a reset, and after a restart."
     )
 
     def __init__(self, spin: QAbstractSpinBox, linux_limit: bool = True) -> None:

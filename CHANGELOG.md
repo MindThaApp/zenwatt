@@ -25,6 +25,18 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-26 your last choice holds after sleep, and plainer texts)
+
+- After Reset to stock, Reset to boot or Rollback, sleep no longer brings back the
+  boot profile's core values or those from before a check that was cut off. On a
+  processor whose values cannot be read, nothing is sent after sleep, as the page
+  says. A choice that could not be saved (a full disk) is named.
+- Rollback says that it goes back to before the last change made through ZenSMU, and
+  that it can also replace core values set since then.
+- After such a Rollback, changing one core no longer hides that the others may still
+  hold untested values.
+- Many warnings, tooltips and docs say the same in plainer words.
+
 ### Fixed (2026-12-26 two graphics cards, and a stop at a bad moment)
 
 - History, alerts, charts and widget values of a graphics card stay with that card

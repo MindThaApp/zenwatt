@@ -12,14 +12,14 @@ from corecycler.engine.backends import gpu_load as gl
 from corecycler.power import igpu_clock
 from corecycler.tuner import igpu_tuner as igt
 
-OWN, OTHER = "0000:76:00.0", "0000:03:00.0"
+OWN, OTHER = "0000:10:00.0", "0000:05:00.0"
 
 
 @pytest.fixture
 def cards(tmp_path, monkeypatch):
     """Built-in graphics as card0 and a separate card as card1."""
     drm = tmp_path / "drm"
-    for i, (pci, did) in enumerate(((OWN, "0x13c0"), (OTHER, "0x7551"))):
+    for i, (pci, did) in enumerate(((OWN, "0x164e"), (OTHER, "0x7550"))):
         dev = tmp_path / "pci" / pci
         dev.mkdir(parents=True)
         (dev / "vendor").write_text("0x1002\n")
@@ -71,7 +71,7 @@ def _run(tmp_path, own, other, seconds=100, fdinfo=True):
         seen.update(kw)
         return Tool()
 
-    card = gl.Card(OWN, "1002", "13c0")
+    card = gl.Card(OWN, "1002", "164e")
     load = gl.GpuLoad(["vkmark"], popen=popen, clock=lambda: now[0], card=card, proc_root=proc)
     flag = threading.Event()
     load._stop = SimpleNamespace(is_set=flag.is_set, set=flag.set, wait=lambda _t=None: flag.is_set())
@@ -82,8 +82,8 @@ def _run(tmp_path, own, other, seconds=100, fdinfo=True):
 
 def test_the_load_is_told_which_card_to_use(tmp_path):
     _load, seen, _ = _run(tmp_path, own=0.9, other=0)
-    assert seen["env"]["DRI_PRIME"] == "pci-0000_76_00_0"
-    assert seen["env"]["MESA_VK_DEVICE_SELECT"] == "1002:13c0!"  # and no other card is offered
+    assert seen["env"]["DRI_PRIME"] == "pci-0000_10_00_0"
+    assert seen["env"]["MESA_VK_DEVICE_SELECT"] == "1002:164e!"  # and no other card is offered
 
 
 def test_a_load_on_the_right_card_counts(tmp_path):
@@ -135,7 +135,7 @@ def test_no_result_when_the_card_was_idle(tmp_path):
 
 
 def test_the_card_comes_from_the_processors_own_graphics(cards):
-    assert igt.own_card() == gl.Card(OWN, "1002", "13c0")
+    assert igt.own_card() == gl.Card(OWN, "1002", "164e")
 
 
 def test_tuning_does_not_start_when_the_card_cannot_be_told_apart(cards, monkeypatch):
@@ -155,7 +155,7 @@ LINE = "[ 12.5] amdgpu {}: amdgpu: ring gfx_0.0.0 timeout, signaled seq=1"
     [
         (LINE.format(OWN), True),
         (LINE.format(OTHER), False),
-        ("[ 12.5] amdgpu 0000:03:00.0: [drm] *ERROR* flip_done timed out", False),
+        ("[ 12.5] amdgpu 0000:05:00.0: [drm] *ERROR* flip_done timed out", False),
         ("[ 12.5] [drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx timeout", True),  # it names no card
     ],
 )

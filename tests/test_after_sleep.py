@@ -92,6 +92,9 @@ class Remembering:
     def recorded_co(self):
         return dict(self.recorded)
 
+    def co_unknown(self):
+        return False
+
     shadow_offsets = recorded_co
 
     def remember_co(self, offsets, written=()):
@@ -243,3 +246,49 @@ def test_the_boot_text_promises_only_what_this_profile_brings_back(units, co, na
 
     text = _after_sleep_text(units, co)
     assert [w for w in ("clock", "Curve") if w in text] == named
+
+
+def test_the_driver_knows_values_that_nobody_can_tell(tmp_path):
+    """After a rollback on a chip that cannot be read: not the old values, and not stock either."""
+    from corecycler.smu import driver as drv
+    from corecycler.smu.commands import CPUGeneration, get_commands
+
+    path = tmp_path / "home" / "co.json"
+    smu = drv.RyzenSMU(get_commands(CPUGeneration.ZEN3_VERMEER), shadow_path=path, trust_writes=True)
+    assert not smu.co_unknown()
+    smu.remember_co({0: -9})
+    assert drv.mark_co_unknown(path) and smu.co_unknown()
+    assert smu.recorded_co() is None and smu.shadow_offsets() == {}
+    smu.remember_co({1: -4})
+    assert smu.recorded_co() == {1: -4} and not smu.co_unknown()
+    assert drv.mark_co_unknown(path)
+    smu._known_core_ids = [0, 1]
+    smu.is_available = lambda *_a: True
+    smu._shadow = {}
+    smu._shadow_mtime = drv._mtime(path)
+    smu._shadow[1] = -4
+    smu._save_shadow([1])
+    assert smu.recorded_co() == {1: -4} and smu.co_unknown()  # core 0 can hold anything
+    smu._shadow[0] = -2
+    smu._save_shadow([0])
+    assert not smu.co_unknown()
+    path.write_text(json.dumps({"boot_id": "earlier", "unknown": True}))
+    assert not smu.co_unknown()  # a restart put them at 0
+    path.unlink()
+    assert drv.clear_shadow_file(path) and smu.recorded_co() == {}
+
+
+def test_a_failed_save_leaves_nothing_old_in_memory(tmp_path, monkeypatch):
+    from corecycler.smu import driver as drv
+    from corecycler.smu.commands import CPUGeneration, get_commands
+
+    smu = drv.RyzenSMU(get_commands(CPUGeneration.ZEN3_VERMEER), shadow_path=tmp_path / "co.json", trust_writes=True)
+
+    def full(*_a):
+        raise OSError(28, "full")
+
+    monkeypatch.setattr("corecycler.config.paths.atomic_write", full)
+    smu.remember_co({0: -25})
+    assert smu.shadow_offsets() == {0: -25}
+    smu.forget_values()
+    assert smu.shadow_offsets() == {}

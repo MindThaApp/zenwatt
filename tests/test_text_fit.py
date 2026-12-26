@@ -19,7 +19,7 @@ from corecycler.vendor.corex.app.settings import Settings
 from corecycler.vendor.corex.core.model import Device, Group, Kind, Reading, Snapshot
 from corecycler.vendor.corex.ui.dashboard import MonitorView
 
-NAMES = ("AMD Ryzen 9 9900X", "PC SN810 NVMe WDC 1024GB", "Gigabyte X870 EAGLE WIFI7")
+NAMES = ("AMD Ryzen 9 7900X", "Example NVMe Drive 1024GB", "Example Board X670 PRO WIFI")
 
 
 @pytest.fixture(scope="module")

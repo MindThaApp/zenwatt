@@ -329,9 +329,10 @@ class TunerTab(QWidget):
         summary_layout.addWidget(self._summary_events)
         self._resume_grid = CoreTileGrid()
         self._resume_grid.setToolTip(
-            "Resume from: closer to 0 than the proven value is taken as known good and the core\n"
-            "searches further from there; more negative is untested, so the core confirms it\n"
-            "first and backs off if it fails. Every edit is logged."
+            "Resume from:\n"
+            "Closer to 0 than the proven value: taken as good, and the core searches further from there.\n"
+            "More negative: untested, so the core tests it first and backs off if it fails.\n"
+            "Every edit is logged."
         )
         summary_layout.addWidget(self._resume_grid)
         edit_row = QHBoxLayout()
@@ -620,12 +621,12 @@ class TunerTab(QWidget):
         self._auto_validate_check = QCheckBox("Auto-validate after all cores confirmed")
         self._auto_validate_check.setChecked(True)
         self._auto_validate_check.setToolTip(
-            "After all cores are individually confirmed, automatically run\n"
-            "3-stage multi-core validation:\n"
-            "  1. Per-core with all offsets live (catches power delivery interactions)\n"
-            "  2. All-core simultaneous stress (full power draw worst case)\n"
-            "  3. Alternating half-core load (catches boost ramp voltage transients)\n"
-            "Failed cores are backed off and retested automatically."
+            "When every core has passed alone, test them with all values set together:\n"
+            "  1. Each core in turn (finds cores that upset each other)\n"
+            "  2. All cores at once (full power)\n"
+            "  3. Half of the cores by turns (sudden load changes)\n"
+            "and the further stages that are turned on.\n"
+            "Cores that fail are backed off and tested again automatically."
         )
         search_layout.addRow("", self._auto_validate_check)
 
@@ -672,9 +673,9 @@ class TunerTab(QWidget):
         self._stretch_threshold_spin.setValue(3.0)
         self._stretch_threshold_spin.setSuffix("%")
         self._stretch_threshold_spin.setToolTip(
-            "Clock stretch threshold — if APERF/MPERF stretch exceeds this %\n"
-            "during a test, mark it as FAIL even if stress test passed.\n"
-            "0 = disabled. 3% = recommended. Requires root (MSR access)."
+            "A test also fails when the core really runs more than this % slower\n"
+            "than the clock it reports (clock stretch), even without an error.\n"
+            "0 = off. 3% = recommended. Needs ZenWatt to run as root."
         )
 
         # Check MSR availability and warn if unavailable
@@ -1245,11 +1246,10 @@ class TunerTab(QWidget):
         reply = QMessageBox.warning(
             self,
             "Start Auto-Tuner",
-            "The Auto-Tuner will iteratively modify per-core Curve Optimizer "
-            "offsets via SMU writes. This may cause system instability or "
-            "crashes.\n\n"
-            "Positive CO offsets increase voltage and can degrade or damage "
-            "hardware (especially V-Cache / X3D processors).\n\n"
+            "The Auto-Tuner tries different Curve Optimizer values on each core. "
+            "The PC may become unstable, freeze or crash while it does.\n\n"
+            "Positive values raise the voltage and can wear out or damage the "
+            "processor (especially X3D models with V-Cache).\n\n"
             f"Values {CO_RESETS}.\n\n"
             "Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1522,12 +1522,11 @@ class TunerTab(QWidget):
             QMessageBox.question(
                 self,
                 "Session was quarantined",
-                f"Session #{session.id} was quarantined after "
-                f"{session.resume_crash_streak} crash-resumes: the machine kept dying "
-                "when its offsets were re-applied.\n\n"
-                "Resuming keeps everything it learned, but re-engages only offsets this "
-                "machine has already survived; anything unproven drops to stock. If it "
-                "quarantines again, the real limits are lower than the search assumed.\n\n"
+                f"Session #{session.id} was stopped for safety (quarantined): the PC crashed "
+                f"{session.resume_crash_streak} times when its values were set again.\n\n"
+                "Resuming keeps all results, but only sets values this PC has already survived; "
+                "cores without one go back to stock (0). If it is stopped like this again, the safe "
+                "values are closer to 0 than the search assumed.\n\n"
                 "Resume it?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,

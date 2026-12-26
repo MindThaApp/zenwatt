@@ -18,6 +18,7 @@ from corecycler.history.db import HistoryDB
 from corecycler.power import boot_profile, co_effect
 from corecycler.power.zensmu import RESET_BASELINE, RESET_STOCK, ROLLBACK
 from corecycler.smu import driver
+from corecycler.smu.commands import CPUGeneration, get_commands
 from corecycler.smu.reapply import CoReapplier
 from corecycler.tuner.cores_before import CoresBefore
 from tests.test_cores_before import Smu
@@ -45,7 +46,9 @@ class Chip(Smu):
     def shadow_offsets(self):
         return self.recorded_co() or {}
 
-    def remember_co(self, offsets, written=()):
+    known_core_ids = ()
+
+    def remember_co(self, offsets, written=(), unknown=False):
         self._note(offsets)
 
     def reapply_shadow(self, skip=()):
@@ -54,6 +57,12 @@ class Chip(Smu):
 
     def recorded_co(self):
         return driver._recorded(driver.default_shadow_path())
+
+    def co_unknown(self):
+        return driver.co_unknown()
+
+    def forget_values(self):
+        pass
 
     def set_co_offset(self, core, value):
         ok = super().set_co_offset(core, value)
@@ -336,7 +345,7 @@ def test_a_reset_with_a_full_disk_sends_nothing_old(tab, monkeypatch, removable)
         reset_with(tab, chip, RESET_STOCK, STOCK)
     CoReapplier(chip, 5).run_once()
     assert chip.live == STOCK
-    assert removable or "could not be removed" in tab._status.text()
+    assert removable or "is the disk full?" in tab._status.text()
 
 
 @pytest.mark.parametrize("trust", [False, True], ids=["readable", "not readable"])
@@ -365,7 +374,8 @@ def test_a_reset_to_boot_holds_after_sleep(tab, monkeypatch, trust):  # noqa: F8
     monkeypatch.setattr(tab._boot_profile, "status", lambda: status)
     reset_with(tab, chip, RESET_BASELINE, {**boot, 2: 0})
     sleep_and_resume(chip, monkeypatch, boot)
-    assert chip.live == {**boot, 2: 0}
+    # Where they cannot be read, the page says that they are not sent again.
+    assert chip.live == (STOCK if trust else {**boot, 2: 0})
 
 
 def test_keep_0_says_that_dry_run_is_on():
@@ -411,3 +421,175 @@ def test_a_tuning_starts_from_the_reset_made_outside(topo_single_ccd, mock_backe
     assert not any("untested values" in line for line in said)
     assert any("Inherited" in line and "0: 0, 1: 0" in line for line in said)
     db.close()
+
+
+def boot_has(tab, monkeypatch, cores):  # noqa: F811
+    status = boot_profile.BootProfileStatus("Daily", core_co=cores)
+    monkeypatch.setattr(tab._boot_profile, "status", lambda: status)
+
+
+@pytest.mark.parametrize("killed", [True, False], ids=["after a killed check", "nothing left over"])
+@pytest.mark.parametrize("args", [RESET_STOCK, RESET_BASELINE, ROLLBACK], ids=["stock", "boot", "rollback"])
+def test_what_cannot_be_read_is_not_replaced_after_sleep(tab, monkeypatch, args, killed):  # noqa: F811
+    """The page says so. Neither the boot profile's values nor those from before the run come back."""
+    chip = Chip(trust=True)
+    boot_has(tab, monkeypatch, {0: -5, 1: -5})
+    if killed:
+        kill_check(chip)
+    reset_with(tab, chip, args, STOCK)
+    assert args == RESET_STOCK or "does not send" in tab._status.text()
+    sleep_and_resume(chip, monkeypatch, {0: -5, 1: -5})
+    assert chip.live == STOCK
+    CoReapplier(chip, 5).run_once()
+    assert chip.live == STOCK and not CoresBefore().pending()
+
+
+def test_a_reset_taken_back_is_not_replaced_after_sleep(tab, monkeypatch):  # noqa: F811
+    chip = Chip(trust=True)
+    boot_has(tab, monkeypatch, {0: -5, 1: -5})
+    kill_check(chip)
+    tested = dict(chip.live)
+    reset_with(tab, chip, RESET_STOCK, STOCK)
+    reset_with(tab, chip, ROLLBACK, tested)
+    assert not look(chip).isHidden()
+    sleep_and_resume(chip, monkeypatch, {0: -5, 1: -5})
+    assert chip.live == STOCK
+
+
+@pytest.mark.parametrize("trust", [False, True], ids=["readable", "not readable"])
+@pytest.mark.parametrize("args", [RESET_STOCK, RESET_BASELINE, ROLLBACK], ids=["stock", "boot", "rollback"])
+def test_without_a_note_the_boot_profile_does_not_win_after_sleep(tab, monkeypatch, args, trust):  # noqa: F811
+    chip = Chip(trust)
+    driver.forget_shadow_file()  # an earlier save failed
+    boot_has(tab, monkeypatch, {0: -5, 1: -5})
+    reset_with(tab, chip, args, STOCK)
+    sleep_and_resume(chip, monkeypatch, {0: -5, 1: -5})
+    assert chip.live == STOCK
+
+
+@pytest.mark.parametrize("args", [RESET_STOCK, RESET_BASELINE, ROLLBACK], ids=["stock", "boot", "rollback"])
+def test_a_full_disk_is_named_where_the_boot_profile_would_win(tab, monkeypatch, args):  # noqa: F811
+    chip = Chip(trust=True)
+    boot_has(tab, monkeypatch, {0: -5})
+    with patch("corecycler.config.paths.atomic_write", side_effect=OSError(28, "full")):
+        reset_with(tab, chip, args, STOCK)
+    assert "is the disk full?" in tab._status.text()
+
+
+def test_a_value_set_later_is_sent_after_sleep_again(tab, monkeypatch):  # noqa: F811
+    chip = Chip(trust=True)
+    reset_with(tab, chip, ROLLBACK, STOCK)
+    chip.set_co_offset(1, -7)
+    sleep_and_resume(chip, monkeypatch, {0: -5})
+    assert chip.live == {**STOCK, 1: -7}
+
+
+def test_a_rollback_is_named_after_what_it_takes_back(tab):  # noqa: F811
+    """Put back and the tuner write without ZenSMU: Rollback does not undo those."""
+    assert "ZenSMU" in tab._rollback_btn.toolTip()
+
+
+class Driver(driver.RyzenSMU):
+    """The driver's own notes, with a stand-in for the chip."""
+
+    def __init__(self, trust, live=BEFORE):
+        self.chip = dict(STOCK)
+        super().__init__(get_commands(CPUGeneration.ZEN3_VERMEER), trust_writes=trust)
+        self._known_core_ids = sorted(BEFORE)
+        self.set_co_offsets(live)
+
+    @property
+    def live(self):
+        return self.chip
+
+    def get_co_offset(self, core):
+        if self.trust_writes:
+            self._reload_shadow_if_changed()
+            return self._shadow.get(core, 0)
+        return self.chip[core]
+
+    def get_co_offsets(self, cores):
+        return {c: self.get_co_offset(c) for c in cores}
+
+    def set_co_offset(self, core, value):
+        self.chip[core] = value
+        if self.trust_writes:
+            self._reload_shadow_if_changed()
+            self._shadow[core] = value
+            self._save_shadow([core])
+        else:
+            self._record_verified({core: value})
+        return True
+
+    def set_co_offsets(self, values):
+        return [c for c, v in values.items() if not self.set_co_offset(c, v)]
+
+    def reapply_shadow(self, skip=()):
+        self._reload_shadow_if_changed()
+        self.chip.update({c: v for c, v in self._shadow.items() if v and c not in skip})
+        return True
+
+
+def full_disk():
+    return patch("corecycler.config.paths.atomic_write", side_effect=OSError(28, "full"))
+
+
+@pytest.mark.parametrize("trust", [False, True], ids=["readable", "not readable"])
+@pytest.mark.parametrize("args", [RESET_STOCK, RESET_BASELINE, ROLLBACK], ids=["stock", "boot", "rollback"])
+@pytest.mark.parametrize("left", ["nothing", "killed check", "finished run"])
+@pytest.mark.parametrize("boot", [{}, {0: -5}], ids=["no boot values", "boot values"])
+def test_with_a_full_disk_the_page_says_what_can_come_back(tab, monkeypatch, args, trust, left, boot):  # noqa: F811
+    chip = Driver(trust)
+    if left != "nothing":
+        kill_check(chip)
+    if left == "finished run":
+        CoresBefore().end([0, 1], keep=True)
+    boot_has(tab, monkeypatch, boot)
+    with full_disk():
+        reset_with(tab, chip, args, STOCK)
+    said = "is the disk full?" in tab._status.text()
+    sleep_and_resume(chip, monkeypatch, boot or {2: 0})
+    CoReapplier(chip, 5).run_once()
+    assert said or chip.live == STOCK
+
+
+def test_the_timed_re_apply_does_not_undo_a_reset_with_a_full_disk(tab, monkeypatch):  # noqa: F811
+    chip = Driver(True)
+    boot_has(tab, monkeypatch, {})
+    with full_disk():
+        chip.set_co_offset(0, -25)
+        reset_with(tab, chip, RESET_STOCK, STOCK)
+    CoReapplier(chip, 5).run_once()
+    assert chip.live == STOCK
+
+
+def test_all_values_of_a_rollback_come_back_after_sleep(tab, monkeypatch):  # noqa: F811
+    chip = Driver(False)
+    boot_has(tab, monkeypatch, {0: -5})
+    reset_with(tab, chip, RESET_STOCK, STOCK)
+    reset_with(tab, chip, ROLLBACK, BEFORE)
+    sleep_and_resume(chip, monkeypatch, {0: -5})
+    assert chip.live == BEFORE
+
+
+def test_changing_one_core_does_not_hide_the_untested_others(tab):  # noqa: F811
+    chip = Driver(True)
+    kill_check(chip)
+    tested = dict(chip.live)
+    reset_with(tab, chip, RESET_STOCK, STOCK)
+    reset_with(tab, chip, ROLLBACK, tested)
+    chip.set_co_offset(2, -7)
+    assert "Restart the PC" in look(chip).text.text() and not look(chip).isHidden()
+
+
+def test_a_failed_profile_does_not_turn_unknown_values_into_stock(tab):  # noqa: F811
+    from corecycler.profiles import workload
+
+    chip = Driver(True)
+    reset_with(tab, chip, ROLLBACK, {0: -10})
+    zen = MagicMock()
+    zen.run_write.return_value = (True, "ok")
+    before = (chip.shadow_offsets(), chip.co_unknown())
+    with patch.object(workload.fmax_floor, "sync", return_value=True):
+        assert workload._roll_back(zen, MagicMock(), None, True, False, False, {}, shadow=(chip, before))[0]
+    assert chip.co_unknown() and chip.recorded_co() is None

@@ -80,9 +80,9 @@ class LoadTool:
 class Card:
     """The graphics card a load must run on."""
 
-    pci: str  # 0000:76:00.0
+    pci: str  # 0000:10:00.0
     vendor: str  # 1002
-    device: str  # 13c0
+    device: str  # 164e
 
     def env(self) -> dict[str, str]:
         """What makes Mesa's OpenGL and Vulkan use this card, and offer no other."""

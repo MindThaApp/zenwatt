@@ -600,6 +600,8 @@ def _send_co(mode: str, boot: BootProfileStatus, smu, also: dict[int, int] | Non
     values, source = dict(boot.core_co or {}), f"boot profile {boot.name}"
     if mode == "resume" and (recorded := smu.recorded_co()) is not None:
         values, source = {c: v for c, v in recorded.items() if v}, "before sleep"  # sleep left the others at 0
+    elif mode == "resume" and smu.co_unknown() is True:  # the user's later choice, not this profile's
+        values, source = {}, "unknown before sleep"
     values.update(also or {})
     if mode == "resume" and not values:
         log.info("No Curve Optimizer was in force before sleep")

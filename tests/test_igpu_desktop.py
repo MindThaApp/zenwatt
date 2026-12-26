@@ -29,7 +29,7 @@ from tests.test_igpu_tab import _home, _paused_session, _qapp, _tab, _wait, warn
 from tests.test_igpu_tuning import Hw, soaked
 from tests.test_panic import capper, run_panic, state  # noqa: F401  (fixtures)
 
-OWN, OTHER = "0000:76:00.0", "0000:03:00.0"
+OWN, OTHER = "0000:10:00.0", "0000:05:00.0"
 START = igpu_guard.start  # the shared set-up replaces it
 NAMELESS = "[ 812.1] [drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx_0.0.0 timeout, signaled seq=1"
 
@@ -424,7 +424,7 @@ def cards(tmp_path, monkeypatch):
         (dev / "driver").symlink_to(driver)
         (dev / "boot_vga").write_text("0\n")
         (dev / "vendor").write_text("0x1002\n")
-        (dev / "device").write_text("0x13c0\n")
+        (dev / "device").write_text("0x164e\n")
         (card / "device").symlink_to(dev)
         (card / f"card{n}-DP-1" / "device").symlink_to(card)
         (card / f"card{n}-DP-1" / "status").write_text("disconnected\n")

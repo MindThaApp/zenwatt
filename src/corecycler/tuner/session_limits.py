@@ -154,11 +154,13 @@ class BootRecord:
         mkdir_for_user(self.path.parent)
         atomic_write(self.path, json.dumps(rec))
 
-    def _try_save(self, rec: dict) -> None:
+    def _try_save(self, rec: dict) -> bool:
         try:
             self._save(rec)
         except OSError as e:
             log.warning("%s not saved: %s", self.path.name, e)
+            return False
+        return True
 
     def drop(self) -> None:
         from corecycler.config.paths import rights_for

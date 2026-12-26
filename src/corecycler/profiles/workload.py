@@ -561,7 +561,7 @@ def _follow_shadow(smu, s: Step) -> None:
     if s.co_all is not None:
         smu.remember_co(dict.fromkeys(smu.known_core_ids, s.co_all), smu.known_core_ids)
     elif s.co_cores is not None:
-        smu.remember_co({**smu.shadow_offsets(), **dict(s.co_cores)}, dict(s.co_cores))
+        smu.remember_co({**smu.shadow_offsets(), **dict(s.co_cores)}, dict(s.co_cores), smu.co_unknown() is True)
 
 
 def _guard_refused(text: str) -> bool:
@@ -744,7 +744,7 @@ def _write_all(
     co_cores = {c for s in steps if s.co_cores is not None and s.argv is None for c, _ in s.co_cores}
     co_before = _co_now(direct, co_cores) if co_cores else {}
     zen_co = any(s.argv is not None and (s.co_all is not None or s.co_cores is not None) for s in steps)
-    shadow_before = smu.shadow_offsets() if zen_co and hasattr(smu, "remember_co") else None
+    shadow_before = (smu.shadow_offsets(), smu.co_unknown() is True) if zen_co and hasattr(smu, "remember_co") else None
     smu_written = igpu_written = limits_written = co_written = False
     sent: set[int] = set()  # the extreme writes already sent as one batch
     for i, s in enumerate(steps):
@@ -853,7 +853,7 @@ def _roll_back(
     limits: bool,
     before_cores: dict[int, int],
     co: tuple[RyzenSMU, dict[int, int]] | None = None,
-    shadow: tuple[RyzenSMU, dict[int, int]] | None = None,
+    shadow: tuple[RyzenSMU, tuple[dict[int, int], bool]] | None = None,  # its values, and whether others are unknown
 ) -> tuple[bool, str]:
     """Undo only what this apply wrote: the firmware (ZenSMU rollback, and the
     Linux limit that stood for its Fmax), the CO sent through the app's own
@@ -872,7 +872,8 @@ def _roll_back(
         if not rb_ok and _guard_refused(text):
             rb_ok, _ = zensmu.run_write(list(ROLLBACK), allow_extreme=True)
         if rb_ok and shadow is not None:
-            shadow[0].remember_co(shadow[1])
+            offsets, unknown = shadow[1]
+            shadow[0].remember_co(offsets, unknown=unknown)
         # A Linux clock limit set by this apply must not outlive its Fmax.
         ok = fmax_floor.sync(zensmu, capper) and rb_ok
     if co is not None:

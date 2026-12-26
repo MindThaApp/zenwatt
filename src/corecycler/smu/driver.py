@@ -63,22 +63,40 @@ def _mtime(path: Path) -> int | None:
 
 def clear_shadow_file(path: Path | None = None) -> bool:
     """Empty the trust-mode shadow on disk without a driver instance (all
-    cores count as stock). True when there was nothing to clear or it worked."""
-    from corecycler.config.paths import atomic_write
+    cores count as stock). Also where there is none: without it the boot
+    profile's values would be sent after sleep."""
+    return _write_shadow(path or default_shadow_path(), {"offsets": {}})
 
-    path = path or default_shadow_path()
-    if not path.exists():
-        return True
+
+def mark_co_unknown(path: Path | None = None) -> bool:
+    """Something else set the cores and they cannot be read: nothing is sent after sleep."""
+    return _write_shadow(path or default_shadow_path(), {"unknown": True})
+
+
+def co_unknown(path: Path | None = None) -> bool:
+    """:func:`mark_co_unknown` was called this boot, and not every core was written since: those
+    that the file does not name are unknown, not 0."""
     try:
-        atomic_write(path, json.dumps({"boot_id": _read_boot_id(), "offsets": {}}, indent=2))
+        data = json.loads((path or default_shadow_path()).read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("unknown") is True and data.get("boot_id") == _read_boot_id() != ""
+
+
+def _write_shadow(path: Path, what: dict) -> bool:
+    from corecycler.config.paths import atomic_write, mkdir_for_user
+
+    try:
+        mkdir_for_user(path.parent)
+        atomic_write(path, json.dumps({"boot_id": _read_boot_id(), **what}, indent=2))
     except OSError as exc:
-        log.warning("Could not clear CO shadow %s: %s", path, exc)
+        log.warning("Could not write CO shadow %s: %s", path, exc)
         return False
     return True
 
 
 def forget_shadow_file(path: Path | None = None) -> bool:
-    """The recorded values no longer say what the cores hold: from now on that is unknown."""
+    """Remove the recorded values. After sleep the boot profile's are sent then: see :func:`mark_co_unknown`."""
     path = path or default_shadow_path()
     try:
         path.unlink(missing_ok=True)
@@ -98,7 +116,8 @@ def _recorded(path: Path) -> dict[int, int] | None:
         data = json.loads(path.read_text())
         if not isinstance(data, dict) or not data.get("boot_id") or data.get("boot_id") != _read_boot_id():
             return None
-        return {int(k): int(v) for k, v in data.get("offsets", {}).items()}
+        offsets = {int(k): int(v) for k, v in data.get("offsets", {}).items()}
+        return None if data.get("unknown") is True and not offsets else offsets
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 
@@ -622,7 +641,7 @@ class RyzenSMU:
             self._shadow = offsets
         log.info("Loaded CO shadow for this boot: %s", offsets)
 
-    def _save_shadow(self, written: Iterable[int] = ()) -> None:
+    def _save_shadow(self, written: Iterable[int] = (), unknown: bool | None = None) -> None:
         """Persist the shadow atomically. ``written``: the cores just set. A
         failed save is logged, never raised: the hardware write it records has
         already succeeded."""
@@ -637,6 +656,11 @@ class RyzenSMU:
             "asleep": _suspended_seconds() if at is None else at,
             "offsets": {str(k): v for k, v in sorted(self._shadow.items())},
         }
+        if unknown is None:  # until every core was written
+            every = set(self._known_core_ids or [])
+            unknown = co_unknown(path) and not (every and self._shadow.keys() >= every)
+        if unknown:
+            data["unknown"] = True
         try:
             mkdir_for_user(path.parent)
             atomic_write(path, json.dumps(data, indent=2))
@@ -667,8 +691,17 @@ class RyzenSMU:
                 self._save_shadow(values)
 
     def recorded_co(self) -> dict[int, int] | None:
-        """What this app last wrote per core this boot; None when it wrote nothing."""
+        """What this app last wrote per core this boot; None when it wrote nothing, or that is unknown."""
         return _recorded(self._shadow_file())
+
+    def co_unknown(self) -> bool:
+        """The user had the cores set by something else, and nothing can tell to what."""
+        return co_unknown(self._shadow_file())
+
+    def forget_values(self) -> None:
+        """Drop the values held in memory only, after a save that failed: they are not in force any more."""
+        with self._smu_lock:
+            self._shadow = {}
 
     def co_from_before_sleep(self) -> bool:
         """The recorded values were set before the PC slept, which resets them, and not all sent since."""
@@ -723,15 +756,16 @@ class RyzenSMU:
         """The core ids of the loaded topology ([] before set_topology)."""
         return list(self._known_core_ids or [])
 
-    def remember_co(self, offsets: dict[int, int], written: Iterable[int] = ()) -> None:
+    def remember_co(self, offsets: dict[int, int], written: Iterable[int] = (), unknown: bool = False) -> None:
         """Make the shadow hold exactly ``offsets`` (core -> value): CO that
         ZenSMU wrote, or what a rollback put back, so what is sent again later
         is what the chip holds, never older values. ``written``: the cores just
-        set. Writes nothing to the SMU."""
+        set. ``unknown``: the other cores are not at 0, nobody can tell
+        (:func:`co_unknown`). Writes nothing to the SMU."""
         with self._smu_lock:
             self._shadow = {int(c): int(v) for c, v in offsets.items()}
             self._shadow_loaded = True
-            self._save_shadow(written)
+            self._save_shadow(written, unknown)
 
     def reapply_shadow(self, skip: Iterable[int] = ()) -> bool:
         """Re-send every non-zero shadow value with the per-core command, except on the cores in ``skip``.

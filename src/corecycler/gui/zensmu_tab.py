@@ -72,7 +72,7 @@ from corecycler.power.zensmu import (
     shaper_set_args,
 )
 from corecycler.profiles import board_defaults, store
-from corecycler.smu.driver import clear_shadow_file, forget_shadow_file
+from corecycler.smu.driver import clear_shadow_file, forget_shadow_file, mark_co_unknown
 from corecycler.tuner.cores_before import CoresBefore, CoresReset, is_dry
 
 if TYPE_CHECKING:
@@ -83,12 +83,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 NOT_NOTED = (
-    "The note of the earlier core values could not be removed (is the disk full?). They may be set again after sleep, "
-    "until you restart the PC."
+    "ZenWatt could not save this choice (is the disk full?). After sleep, earlier core values or those of the boot "
+    "profile may be set again, until you restart the PC."
 )
+UNKNOWN = "The core values set now cannot be read, so ZenWatt does not send them again after sleep."
 _BOOT_NOTE = (
-    "This applies at every boot. If the tune crashes during boot, zensmu's boot-loop crash guard "
-    "blocks auto-apply on the next boot until you clear it (zensmu profile clear-guard)."
+    "This applies at every boot. If the PC crashes while it starts, ZenSMU does not set these values at the next "
+    "boot, until you clear its crash guard (zensmu profile clear-guard)."
 )
 _NOT_SUPPORTED = " (not supported on this CPU)"
 _CO_READONLY_TIP = "Read-only. Set per-core values in the Curve Optimizer tab so automatic re-apply keeps them."
@@ -102,14 +103,14 @@ _APU_FIELDS = (
         WATTS_MIN,
         WATTS_MAX,
         " W",
-        "Long-term sustained APU power limit averaged over the STAPM window.",
+        "Long-term average power limit for the whole processor, its graphics included.",
     ),
     ("stapm_time", "STAPM time", 1, 3600, " s", "Window over which APU power averages down toward the STAPM limit."),
     ("slow", "Slow PPT", WATTS_MIN, WATTS_MAX, " W", "Medium-duration limit bridging the Fast burst and STAPM."),
     ("slow_time", "Slow PPT time", 1, 3600, " s", "Window governing Slow PPT averaging before it settles."),
     ("fast", "Fast PPT", WATTS_MIN, WATTS_MAX, " W", "Short-burst power ceiling for transient CPU and iGPU boost."),
     ("apu_slow", "APU Slow PPT", 1, 300, " W", "Slow PPT cap dedicated to the APU package."),
-    ("tdc_soc", "SoC TDC", 1, 300, " A", "Sustained VDDCR_SoC current ceiling (memory controller and fabric)."),
+    ("tdc_soc", "SoC TDC", 1, 300, " A", "Sustained SoC current limit (memory controller and chip links)."),
     ("edc_soc", "SoC EDC", 1, 500, " A", "Peak transient VDDCR_SoC current ceiling."),
     ("apu_skin", "APU skin temp", 20, 120, " C", "APU skin temperature limit capping chassis surface heat."),
     (
@@ -126,7 +127,7 @@ _PBO_FIELDS = (
     ("tdc", "TDC", 1, 600, " A", "Sustained VRM current ceiling.", "pbo_limits"),
     ("edc", "EDC", 1, 800, " A", "Peak transient VRM current ceiling.", "pbo_limits"),
     ("tctl", "Tctl max", 40, 115, " C", "Maximum junction temperature before throttling.", "pbo_limits"),
-    ("scalar", "Scalar", 1, 10, "x", "Boost voltage-duration multiplier (1x is stock).", "pbo_scalar"),
+    ("scalar", "Scalar", 1, 10, "x", "How long the CPU may hold a high boost voltage (1x is stock).", "pbo_scalar"),
     ("fmax", "Fmax", FMAX_MIN_MHZ, FMAX_MAX_MHZ, " MHz", "Maximum boost clock ceiling.", "fmax_boost_limit"),
 )
 
@@ -495,11 +496,10 @@ class ZenSmuTab(QWidget):
         self._igpu_enforced_lbl = QLabel("")
         self._igpu_enforced_lbl.setWordWrap(True)
         self._igpu_enforced_lbl.setToolTip(
-            "At boot the enforced iGPU cap is the boot profile's (/etc/corecycler/igpu-clock.conf). Apply, "
-            "Save & apply and auto-switch make it the applied profile's cap until the next reboot "
-            "(Automatic resets it, Not set leaves it; Try now pauses the re-check until the next Apply). "
-            "systemd applies it after sleep, and the corecycler-igpu-clock-check timer puts it back whenever "
-            "the live iGPU clock differs."
+            "At boot, the boot profile sets the iGPU clock limit. Applying a profile, also by auto-switch, replaces it "
+            "until the next restart: Automatic removes the limit, Not set leaves it as it is. The limit is set again "
+            "after sleep, and by a timed re-check (corecycler-igpu-clock-check) when the clock has changed. Try now "
+            "pauses that re-check until your next Apply."
         )
         outer.addWidget(self._igpu_enforced_lbl)
         self._live_igpu: int | None = None
@@ -522,8 +522,8 @@ class ZenSmuTab(QWidget):
         bottom = QHBoxLayout()
         self._extreme = QCheckBox("Allow extreme values")
         self._extreme.setToolTip(
-            "Let values past zensmu's conservative soft limits through (--allow-extreme). While checked, every "
-            "write asks for the admin password; STAPM, Slow and Fast above 100 W are allowed even when it is off."
+            "Allow values beyond ZenSMU's safe limits. While checked, every change asks for the admin password. "
+            "STAPM, Slow and Fast above 100 W are allowed even when this is off."
         )
         bottom.addWidget(self._extreme)
         self._status = QLabel("")
@@ -860,7 +860,7 @@ class ZenSmuTab(QWidget):
         self._groups["undo"] = box
         row = QHBoxLayout()
         self._rollback_btn = self._button(
-            "Rollback", "Restore the SMU state from before the last change.", self._rollback, row
+            "Rollback", "Restore the state from before the last change made through ZenSMU.", self._rollback, row
         )
         self._reset_btn = self._button(
             "Reset to boot", "Restore the boot-time baseline snapshot.", self._reset_boot, row
@@ -1265,10 +1265,10 @@ class ZenSmuTab(QWidget):
         if not access_dialog.ensure_access(self, "change boot services"):
             return
         text = (
-            "Apply nothing at boot?\n\nDisables zensmu-apply.service and zensmu-enforce.service, and removes the "
-            "iGPU startup cap and the service that sets CPU clock limits and Curve Optimizer values. The profile "
-            "files and the live settings stay. Automatic profile switching and Continue automatically after a "
-            "crash have their own switches and stay as they are."
+            "Apply nothing at boot?\n\nThis turns off everything ZenWatt and ZenSMU set at boot: power settings, the "
+            "iGPU clock limit, CPU clock limits and Curve Optimizer values. Your profiles and the settings in force "
+            "now stay.\n\nAutomatic profile switching and Continue automatically after a crash have their own "
+            "switches and stay as they are."
         )
         if QMessageBox.question(self, "Stop at boot", text) != QMessageBox.StandardButton.Yes:
             return
@@ -1300,7 +1300,10 @@ class ZenSmuTab(QWidget):
         )
 
     def _rollback(self) -> None:
-        text = "Restores the state saved before the last change."
+        text = (
+            "Restores the state from before the last change made through ZenSMU. This can also replace core values "
+            "that were set since then on another page."
+        )
         if self._run_confirmed("Rollback", ROLLBACK, text, cores=self._cores_rolled_back):
             self._lift_fmax_limit(reset=False)
 
@@ -1317,47 +1320,54 @@ class ZenSmuTab(QWidget):
     def _cores_at_stock(self) -> str:
         """The user's own choice now: nothing from before is sent or offered again."""
         CoresReset().keep()
-        if not (clear_shadow_file() or forget_shadow_file()):
+        gone, note = (True, "") if clear_shadow_file() else self._forget()
+        if gone and not CoresBefore().zeroed():
             return NOT_NOTED
-        CoresBefore().zeroed()
-        return ""
+        return note
 
     def _cores_at_boot_values(self) -> str:
         CoresReset().keep()
-        now = self._note_live()
-        if now is None:
+        now, note = self._note_live()
+        if now is not None and not CoresBefore().zeroed(now=now):
             return NOT_NOTED
-        CoresBefore().zeroed(now=now or self._boot_profile.status().core_co)
-        return self._unknown_text(now)
+        return note
 
     def _cores_rolled_back(self) -> str:
         """The state from before the last change can hold what a killed run tested."""
         CoresReset().bring_back()
-        now = self._note_live()
-        return NOT_NOTED if now is None else self._unknown_text(now)
+        now, note = self._note_live()
+        if note == UNKNOWN and not CoresBefore().unknown():
+            return NOT_NOTED
+        return note
 
-    def _note_live(self) -> dict[int, int] | None:
-        """ZenSMU set the cores: note what they hold, {} where that cannot be read.
-        None when the old values could not be removed either."""
+    def _note_live(self) -> tuple[dict[int, int] | None, str]:
+        """ZenSMU set the cores: note what they hold ({}: it cannot be read; None: the old
+        values could not be removed either), and what to say about it."""
         smu = self._smu() if self._smu is not None else None
         if smu is not None and smu.trust_writes is not True and not is_dry(smu):
             noted = smu.recorded_co()
-            cores = sorted((noted or {}).keys() | CoresBefore().cores())
+            boot = self._boot_profile.status().core_co or {}
+            cores = sorted(set(smu.known_core_ids) or (noted or {}).keys() | CoresBefore().cores() | boot.keys())
             live = smu.get_co_offsets(cores) if cores else {}
             if all(type(v) is int for v in live.values()):
-                if noted is not None:
-                    smu.remember_co({**noted, **live}, live)
-                return live
-        return {} if forget_shadow_file() else None
+                now = {**(noted or {}), **live}
+                if live or noted is not None:
+                    smu.remember_co(now, live)
+                    if smu.recorded_co() != now:
+                        return live, NOT_NOTED
+                return live, ""
+        gone, note = self._forget()
+        return {} if gone else None, note or UNKNOWN
 
-    def _unknown_text(self, now: dict[int, int]) -> str:
+    def _forget(self) -> tuple[bool, str]:
+        """(the noted values are gone, what to say): nothing from before is sent after sleep."""
         smu = self._smu() if self._smu is not None else None
-        if now or smu is None or smu.trust_writes is not True:
-            return ""
-        return (
-            "The core values set now cannot be read on this processor, so ZenWatt does not send them again after "
-            "sleep. To have that, set them on the Curve Optimizer page."
-        )
+        if smu is not None:
+            smu.forget_values()
+        if mark_co_unknown():
+            return True, ""
+        gone = forget_shadow_file()  # then only the boot profile's values are left to be sent
+        return gone, "" if gone and not self._boot_profile.status().core_co else NOT_NOTED
 
     def closeEvent(self, event) -> None:
         self._timer.stop()

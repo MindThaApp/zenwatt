@@ -63,9 +63,12 @@ class CoresBefore(BootRecord):
 
     def _live(self, smu, wrote: Iterable[int]) -> dict[int, int | None]:
         """What the recorded cores hold now. In trust mode without the file of
-        written values (a full disk) that is unknown, not 0."""
-        if getattr(smu, "trust_writes", False) is True and smu.recorded_co() is None:
-            return dict.fromkeys(wrote)
+        written values (a full disk) that is unknown, not 0; so is a core that
+        ZenWatt did not write since something else set them all."""
+        if getattr(smu, "trust_writes", False) is True:
+            noted = smu.recorded_co()
+            if noted is None or smu.co_unknown() is True:
+                return {c: (noted or {}).get(c) for c in wrote}
         return self._read(smu, wrote) if wrote else {}
 
     def now(self, smu, cores: Iterable[int]) -> dict[int, int | None]:
@@ -208,23 +211,35 @@ class CoresBefore(BootRecord):
         left = {name: {c: v for c, v in part.items() if c != core} for name, part in parts.items()}
         self._try_save({**rec, **left, "finished": sorted(self._finished(rec) - {core})})
 
-    def zeroed(self, cores: Iterable[int] | None = None, now: dict[int, int] | None = None) -> None:
+    def zeroed(self, cores: Iterable[int] | None = None, now: dict[int, int] | None = None) -> bool:
         """These cores (None: all) were set to 0, or to ``now``: nothing older goes back later. Which values a
-        finished run proved under its own limits only is kept, for Restore last known good."""
+        finished run proved under its own limits only is kept, for Restore last known good. False: the older
+        values could neither be replaced (a full disk) nor removed."""
         rec = self.load()
         if rec is None:
-            return
+            return True
         every, was, finished = self._wrote(rec, all_cores=True), _ints(rec["before"]), self._finished(rec)
         done = set(every) if cores is None else set(cores)
         wrote = {c: held for c, held in every.items() if c not in done or c in finished}
         if not wrote:
             self.drop()
-            return
+            return self.load() is None
         before = {c: (now or {}).get(c, 0) if c in done else was.get(c) for c in wrote}
         first = {c: v for c, v in _ints(rec.get("first")).items() if c in wrote and c not in done}
-        self._try_save(
-            {**rec, "wrote": wrote, "before": before, "first": first, "finished": sorted(finished & wrote.keys())}
-        )
+        left = {"wrote": wrote, "before": before, "first": first, "finished": sorted(finished & wrote.keys())}
+        if self._try_save({**rec, **left}):
+            return True
+        self.drop()
+        return self.load() is None
+
+    def unknown(self) -> bool:
+        """The user had ZenSMU set the cores, and nothing can tell to what: the values from before are no
+        longer the ones to go back to. After a sleep the cores stay at 0, where it leaves them. False: not saved;
+        the record stays, because it also says that untested values may be set."""
+        rec = self.load()
+        if rec is None:
+            return True
+        return self._try_save({**rec, "before": dict.fromkeys(self._wrote(rec, all_cores=True), 0), "first": {}})
 
     def limited(self, values: dict[int, int]) -> None:
         """These values were set again, but proven only under a session's own

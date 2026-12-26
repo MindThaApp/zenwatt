@@ -291,8 +291,8 @@ The hardware action is open to group `zenwatt` in any session, local, remote or 
 group member can always start a process outside a seat (`systemd-run --user`, a service), so
 a session check would not be a boundary. The group itself is the boundary.
 
-Not covered: `/dev/cpu/*/msr` needs `CAP_SYS_RAWIO` in the kernel, not file permissions,
-so clock-stretch and per-core MSR power stay root-only; `dmidecode` stays root-only. MCE
+Still only for root: clock stretch and power per core (`/dev/cpu/*/msr`, for which the kernel
+asks for `CAP_SYS_RAWIO` whatever the file permissions), and `dmidecode`. MCE
 detection falls back from `dmesg` to the kernel journal (groups `adm`/`systemd-journal`).
 
 Security: any program running as you can then change CPU power and voltage settings within

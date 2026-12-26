@@ -234,7 +234,7 @@ class MemoryTab(QWidget):
         # SPD Timings group box (DDR5 EEPROM data, cached at startup)
         self._spd_group = QGroupBox("SPD Timings — JEDEC Base Profile (DDR5)")
         self._spd_group.setToolTip(
-            "JEDEC base profile timings from SPD EEPROM. XMP/EXPO overclocking profiles are not stored in SPD."
+            "The standard (JEDEC) timings, read from the memory stick itself. XMP/EXPO profiles are not shown here."
         )
         spd_layout = QVBoxLayout(self._spd_group)
         self._primary_label = QLabel("Primary: --")

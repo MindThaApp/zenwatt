@@ -44,6 +44,9 @@ class Smu:
     def recorded_co(self):
         return dict(self.live)
 
+    def co_unknown(self):
+        return False
+
     def remember_co(self, offsets, written=()):
         self.live = dict(offsets)
 

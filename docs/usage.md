@@ -112,10 +112,11 @@ unsupported ones stay greyed out with a note.
   [Profiles](#profiles-power--clocks-tab)): apply it now, try editor values without saving, or
   use it at boot. "Use at boot" writes `/etc/zensmu/active.toml` and ZenWatt's systemd units so
   the profile, its CPU clock limit and its iGPU startup cap apply at boot. After sleep,
-  ZenWatt sets the CPU clock limits from before the sleep again when that profile has clock limits or
-  Curve Optimizer values, and the per-core Curve Optimizer too when that profile has it, also when you
-  applied another profile since the start. Values from a tuning run that crashed, or that were proven
-  under a session's own limits, are left out. OS power mode and Cores are only set by Apply. The
+  ZenWatt sets what was in force before the sleep again, also when you applied another profile since
+  the start: the CPU clock limits if the "Use at boot" profile has clock limits or Curve Optimizer
+  values, and the per-core Curve Optimizer if that profile has it. Three kinds of values are left out:
+  those from a tuning run that crashed, those proven under a session's own limits only, and those that
+  Rollback or Reset to boot set on a processor whose values cannot be read. OS power mode and Cores are only set by Apply. The
   iGPU re-check timer puts the cap back every N minutes when something reset it (0 turns it off).
   The enforced cap follows the profile applied last (Apply, Save & apply, auto-switch) until the
   next reboot: a profile's iGPU cap becomes the target, "Automatic" resets it to automatic and
@@ -167,11 +168,10 @@ The Auto-Tuner automates the entire PBO Curve Optimizer search via runtime SMU w
      and idle watch per core with all offsets live.
    - **Stage 6 -- all-core memory load** (`validate_memory`): one memory stressor
      (stressapptest) per core at once, all offsets live -- catches CO marginality
-     that only appears under memory-controller load. Every instance gets an equal share
-     of one budget read live at launch: `MemAvailable`, capped by what is left under any
-     cgroup memory limit (`memory.max` or `memory.high`) over the cgroup the stressors
-     run in, minus the larger of 1 GB and a tenth kept for the OS and the app; the
-     numbers are logged. Skipped with a log if no memory stress tool is installed or the
+     that only appears under memory-controller load. Every copy of the test gets
+     an equal share of the memory that is free at the start (`MemAvailable`, or what a
+     cgroup memory limit still allows if that is less). 1 GB or a tenth, whichever is
+     more, is kept for the system and the app; the numbers are logged. Skipped with a log if no memory stress tool is installed or the
      share falls below the 256 MB per-instance coverage floor; neither is a stability
      verdict.
    - **Stage 7 -- real-world soak** (`validate_soak`): no synthetic load; the kernel
@@ -282,8 +282,8 @@ tested setup, so the results are known to be proven at those clocks.
 is back at its own value. While a session is paused they stay set; Resume and then Abort puts them
 back. Limits over 100 W ask for the administrator password. A finished session keeps them,
 because its values were proven with them, and the page names the earlier values. Sleep or a restart
-resets them; resuming the session sets them again. When limits the session only recorded are lower now,
-the window asks first, and the background service waits and says why. If they could not be put back, a bar over the pages
+resets them; resuming the session sets them again. If a limit that the session did not set itself is
+lower now than when the session started, the window asks first, and the background service waits and says why. If they could not be put back, a bar over the pages
 says so and offers **Put back**. Limits you changed since, or that cannot be read, are never overwritten.
 
 If ZenWatt closes unexpectedly during CPU tuning, a bar over the pages says at the next start which
@@ -533,7 +533,7 @@ The top of the Power & Clocks tab holds the one list of profiles. A profile is a
 - **Apply** sends the selected profile now; **Try now** sends the editor values without saving them; **Save**, **New**, **Duplicate**, **Rename**, **Delete** (to the Trash), **Export** and **Import** manage the files. **Use at boot** applies the selected profile at every boot and after sleep; **Stop at boot** turns that off.
 - A profile is **Proven** when its Fmax and iGPU cap stay within the clocks its chosen results were proven at (Stock is always fine; an automatic iGPU clock counts as the card maximum). Otherwise it is **Unproven**; hover the badge for the reasons.
 - **Apply** shows the planned steps and asks first. Lowering clocks applies power limits and clocks first and the core offsets last. Raising clocks applies the offsets first, then the clocks and limits, so deep offsets never meet a higher clock. If any step fails, the app rolls back. Unproven profiles need an extra "Apply anyway" confirmation, and nothing can be applied while a tuning session is running.
-- **Stock** is always the first entry. It is built in, read-only, and never saved as a file; Duplicate makes an editable copy. Its power limits are this PC's own firmware defaults: ZenWatt records them once per boot, from the first reading taken before anything wrote power settings (no boot profile that sets power values, no ZenWatt write this boot), and only when ZenWatt was opened within 10 minutes of the restart. Until a recording exists, Stock cannot be applied. Power changes made by other tools in that window cannot be seen, so a reading taken after one may be wrong. Stock used as the boot profile makes no power writes at all.
+- **Stock** is always the first entry. It is built in, read-only, and never saved as a file; Duplicate makes an editable copy. Its power limits are this PC's own firmware defaults: ZenWatt records them once per restart, if you open it within 10 minutes and nothing has set power values yet (no boot profile that does, no change by ZenWatt). Until a recording exists, Stock cannot be applied. Power changes made by other tools in that window cannot be seen, so a reading taken after one may be wrong. Stock used as the boot profile makes no power writes at all.
 - **Auto-switch** (off by default) applies a profile when a listed program starts or stops. Rules match a process name or command line (case-insensitive substring or `*` glob; separate alternatives with `|`). A change must hold for two checks (about 6 seconds) before it is applied. It never switches while tuning and never applies an Unproven profile.
 
 ## iGPU tuning
@@ -674,6 +674,6 @@ Curve Optimizer values can be written but not read back on this CPU, so the only
 - In the app: Power & Clocks tab, Curve Optimizer section, "Check undervolt is applied". It takes about a minute and asks before it writes anything.
 - Command line: `corecycler co-check [--core N] [--offset -N] [--seconds N] [--rounds N] [--all-core]`. Exit code 0 means applied, 2 not applied, 3 unclear, 1 error.
 - It refuses while tuning runs, parks other cores with stored values at 0 during the test, and always restores the earlier values and stops the load.
-- Verdict: applied when power is at least 3% lower at an unchanged clock, or the clock is at least 1.5% higher, and the change is more than twice the round-to-round noise. Not applied when neither moves beyond noise. Otherwise unclear (for example a noisy machine or missing sensors).
+- Verdict: applied when power is at least 3% lower at an unchanged clock, or the clock is at least 1.5% higher, and the change is more than twice the normal difference between rounds (the noise). Not applied when neither moves beyond noise. Otherwise unclear (for example a noisy machine or missing sensors).
 - Sensors: the package energy counter (needs root) or ZenSMU telemetry for power; APERF through the msr module (or cpufreq) for the clock; the k10temp sensor for temperature.
 - `--all-core` loads every core and writes the same offset to all of them (capped at -20); the expected signal is a higher all-core clock at the power limit.

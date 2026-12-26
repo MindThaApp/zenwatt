@@ -399,7 +399,10 @@ class FakeSmu:
     def shadow_offsets(self):
         return dict(self.shadow)
 
-    def remember_co(self, offsets, written=()):
+    def co_unknown(self):
+        return False
+
+    def remember_co(self, offsets, written=(), unknown=False):
         self.shadow = dict(offsets)
 
 

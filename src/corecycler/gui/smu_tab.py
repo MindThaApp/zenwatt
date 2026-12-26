@@ -157,9 +157,9 @@ class SMUTab(QWidget):
 
         self._trust_cb = QCheckBox("Trust CO writes (read-back unsupported on this CPU)")
         self._trust_cb.setToolTip(
-            "Treat a CO write the SMU accepts as applied, without read-back verification.\n"
-            "Only for CPUs whose CO read returns garbage (e.g. Strix Halo). Values shown\n"
-            "are the last ones this app wrote this boot — assumed, not verified."
+            "Take a Curve Optimizer value that the processor accepts as set, without reading it back.\n"
+            "Only for processors that report wrong values (e.g. Strix Halo). The values shown are then\n"
+            "the last ones ZenWatt sent since the PC started: assumed, not verified."
         )
         self._trust_tip = self._trust_cb.toolTip()
         self._show_forced_trust()

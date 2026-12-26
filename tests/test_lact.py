@@ -87,7 +87,7 @@ class FakeLact:
         if command == "list_devices":
             data = [
                 {"id": IGPU, "name": "Integrated", "device_type": "Integrated"},
-                {"id": CARD, "name": "R9700", "device_type": "Dedicated"},
+                {"id": CARD, "name": "RX 9070", "device_type": "Dedicated"},
             ]
             data = [d for d in data if d["id"] not in self.gone]
         elif args.get("id") in self.gone:
@@ -149,7 +149,7 @@ def _value(tab, key):
 
 
 def test_shows_the_dedicated_card_with_its_limits(tab):
-    assert tab.gpu_combo.currentText() == "R9700"
+    assert tab.gpu_combo.currentText() == "RX 9070"
     assert [_value(tab, k) for k in ("power_cap", "voltage_offset", "core_offset", "max_memory_clock")] == [
         300,
         -29,
@@ -286,7 +286,7 @@ def test_changes_for_a_card_that_disappears_never_reach_the_other_one(tab, daemo
     _wait(lambda: not tab._applying)
     assert daemon.written_to == []
     assert tab._gpu == CARD and tab._changes == {} and not tab.apply_btn.isEnabled()
-    assert "R9700" in tab.message.text() and not tab.message.isHidden()
+    assert "RX 9070" in tab.message.text() and not tab.message.isHidden()
     assert "dropped" in tab.status.text()
     assert tab.settings_box.isHidden() and tab.fan_box.isHidden()
 
@@ -298,7 +298,7 @@ def test_a_card_that_comes_back_shows_its_own_values(tab, daemon):
     _read_again(tab)
     daemon.gone = set()
     _read_again(tab)
-    assert tab.gpu_combo.currentText() == "R9700" and tab.message.isHidden()
+    assert tab.gpu_combo.currentText() == "RX 9070" and tab.message.isHidden()
     assert _value(tab, "voltage_offset") == -29 and not tab.settings_box.isHidden()
     assert "dropped" in tab.status.text()  # still said: the user may not have been looking
 
@@ -319,7 +319,7 @@ def test_the_only_card_disappearing_does_not_lose_the_choice(tab, daemon):
     assert tab.content.isHidden() and tab._changes == {} and "dropped" in tab.message.text()
     daemon.gone = {CARD}
     _read_again(tab)
-    assert tab._gpu == CARD and "R9700" in tab.message.text()
+    assert tab._gpu == CARD and "RX 9070" in tab.message.text()
 
 
 def test_an_unconfirmed_change_is_not_kept_when_its_card_disappears(tab, daemon):
@@ -378,7 +378,7 @@ def test_a_card_that_cannot_be_read_leaves_the_others_to_choose(tab, daemon):
     tab._rows["voltage_offset"][1].setValue(-60)
     daemon.unreadable = {CARD}
     _read_again(tab)
-    assert "R9700 cannot be read: no answer from the card" in tab.message.text() and not tab.message.isHidden()
+    assert "RX 9070 cannot be read: no answer from the card" in tab.message.text() and not tab.message.isHidden()
     assert "dropped" in tab.status.text() and tab._changes == {} and tab.settings_box.isHidden()
     assert not tab.content.isHidden() and tab.gpu_combo.isEnabled() and tab._gpu == CARD
     tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))

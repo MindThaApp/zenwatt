@@ -78,8 +78,8 @@ _LOAD_LABELS = (
 _PROBLEM_TIPS = {
     gl.NOT_INSTALLED: "Not installed. Install adds it from your distribution's packages (asks first).",
     gl.NEEDS_VULKAN: (
-        "llama-bench is installed without ggml's Vulkan backend, so it would run on the CPU.\n"
-        "Install adds the Vulkan backend (asks first)."
+        "llama-bench is installed without graphics (Vulkan) support, so it would run on the CPU.\n"
+        "Install adds that support (asks first)."
     ),
     gl.NEEDS_MODEL: "Needs a GGUF model file: Browse for one, or Download model.",
 }
