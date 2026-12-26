@@ -62,8 +62,7 @@ UPDATE_LIMITS = (
 )
 NEWER_INTRO = (
     "The installed hardware access helper is version {installed}, newer than version {own} of this ZenWatt. "
-    + UPDATE_LIMITS
-    + "\n\nThe best way is to update ZenWatt. To stay with this older one, choose Remove setup and then set up "
+    "{limits}\n\nThe best way is to update ZenWatt. To stay with this older one, choose Remove setup and then set up "
     "hardware access again. That also removes the boot services, so set those again afterwards."
 )
 RESTART_INTRO = (
@@ -82,7 +81,8 @@ def update_intro(state: access.AccessState) -> str:
     """What is different, what does not work until then, and whom to trust."""
     installed, own = state.installed_version, helper.HELPER_VERSION
     if state.installed_newer:
-        return NEWER_INTRO.format(installed=installed, own=own)
+        limits = UPDATE_LIMITS if state.ready else "ZenWatt is in read-only mode for your account."
+        return NEWER_INTRO.format(installed=installed, own=own, limits=limits)
     if installed == own:
         what = f"The installed hardware access helper is a different copy of version {own} than this ZenWatt's."
     else:

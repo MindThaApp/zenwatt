@@ -1256,6 +1256,7 @@ class TestDialog:
         st = _state(helper_installed=True, group_exists=True, installed_version=h.HELPER_VERSION + 1)
         dlg = ad.AccessSetupDialog(st, background=False)
         assert "newer than version" in dlg._intro.text() and dlg.remove_btn.isVisibleTo(dlg)
+        assert "read-only mode" in dlg._intro.text() and "keep working" not in dlg._intro.text()
 
     def test_the_command_does_not_put_an_older_helper_back_either(self, monkeypatch, capsys):
         from corecycler import cli
