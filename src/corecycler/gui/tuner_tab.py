@@ -69,6 +69,7 @@ from corecycler.power.limits_ranges import (
     WATTS_MIN,
 )
 from corecycler.service_install import TunerService, current_spec
+from corecycler.smu.driver import CO_RESETS
 from corecycler.tuner import persistence as tp
 from corecycler.tuner import retest as rt
 from corecycler.tuner.config import DEFAULT_FREQUENCY_STEPS, TunerConfig
@@ -1217,7 +1218,7 @@ class TunerTab(QWidget):
             "crashes.\n\n"
             "Positive CO offsets increase voltage and can degrade or damage "
             "hardware (especially V-Cache / X3D processors).\n\n"
-            "Values reset when the PC sleeps or restarts.\n\n"
+            f"Values {CO_RESETS}.\n\n"
             "Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1272,6 +1273,7 @@ class TunerTab(QWidget):
             self._engine.start_retest(spec)
         if self._engine.status not in ACTIVE_STATUSES:
             what = "re-test" if spec is not None else "session"
+            self._not_started()
             QMessageBox.warning(
                 self,
                 "Tuner Did Not Start",
@@ -1326,7 +1328,7 @@ class TunerTab(QWidget):
             "Re-test changes",
             "The re-test applies the tested Curve Optimizer values and runs only the ticked tests. "
             "A core that fails is backed off toward stock and confirmed again.\n\n"
-            "Values reset when the PC sleeps or restarts.\n\n"
+            f"Values {CO_RESETS}.\n\n"
             "Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -1591,6 +1593,7 @@ class TunerTab(QWidget):
             return
         self._engine.resume(session_id)
         if self._engine.status not in ACTIVE_STATUSES:
+            self._not_started()
             QMessageBox.warning(
                 self,
                 "Resume Did Not Start",
@@ -1644,9 +1647,13 @@ class TunerTab(QWidget):
             return
         if not core_limits_prompt.clear_for_run(self):
             return
+        if not self._take_tuner_lock():
+            core_limits_prompt.put_back(self)
+            return
         self._engine.stop_temperature_c = float(self._stop_temp_spin.value())
         self._engine.validate_profile(self._engine.session_id)
         if self._engine.status not in ACTIVE_STATUSES:
+            self._not_started()
             core_limits_prompt.put_back(self)  # it did not start: the limits come back now
             QMessageBox.warning(
                 self,
@@ -2284,6 +2291,12 @@ class TunerTab(QWidget):
             )
             return False
         return True
+
+    def _not_started(self) -> None:
+        """The engine refused: nothing runs here, so others may use the cores again."""
+        if self._engine is None or self._engine.status != "paused":
+            self._release_tuner_lock()
+            self.tuner_running_changed.emit(False)
 
     def _release_tuner_lock(self) -> None:
         if self._tuner_lock is not None:

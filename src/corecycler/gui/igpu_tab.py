@@ -595,7 +595,8 @@ class IgpuTab(QWidget):
             QMessageBox.warning(self, "iGPU Curve Optimizer", "A tuner is running; stop it first.")
             return False
         if value != 0 and not self._ask(
-            "Apply iGPU Curve Optimizer", f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING}"
+            "Apply iGPU Curve Optimizer",
+            f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING} It resets when the PC sleeps or restarts.",
         ):
             return False
         lock = svc.acquire_tuner_lock()

@@ -228,7 +228,7 @@ class TestSessionLimits:
         core = next(iter(eng._core_states))
         eng._co_applied[core] = -30
         eng._put_limits_back()
-        assert wrote == [] and any("some cores could not be put back" in line for line in logged)
+        assert wrote == [] and any("some cores may still hold tested values" in line for line in logged)
 
     def test_a_finished_session_says_that_its_limits_stay(self, db, topo_single_ccd, mock_backend, monkeypatch):
         eng, wrote, logged = self._limited(db, topo_single_ccd, mock_backend, monkeypatch)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -60,6 +61,10 @@ NEEDS_MODEL = "needs a model file"
 MIXED_HEAVY_S = 45.0
 MIXED_GAPS_S = (2.0, 5.0, 15.0, 30.0)
 STOP_WAIT_S = 3.0
+# The tools keep a card fully busy; below this share of the time it was not really tested.
+MIN_BUSY = 0.5
+BUSY_LOOK_S = 1.0
+FIRST_VERDICT_S = 30.0  # tools need a few seconds to start
 _STDERR_TAIL = 600
 _DEVICE_LOST = ("device_lost", "device lost", "gpu hang", "ring timeout")
 
@@ -72,11 +77,52 @@ class LoadTool:
 
 
 @dataclass(frozen=True)
+class Card:
+    """The graphics card a load must run on."""
+
+    pci: str  # 0000:76:00.0
+    vendor: str  # 1002
+    device: str  # 13c0
+    several: bool  # there are other cards the load could land on
+
+    def env(self) -> dict[str, str]:
+        """What makes Mesa's OpenGL and Vulkan use this card, and offer no other."""
+        return {
+            "DRI_PRIME": "pci-" + self.pci.replace(":", "_").replace(".", "_"),
+            "MESA_VK_DEVICE_SELECT": f"{self.vendor}:{self.device}!",
+        }
+
+
+def card_seconds(pid: int, pci: str, proc_root: Path = Path("/proc")) -> float | None:
+    """How long the card worked for this process so far, from the kernel's own
+    count; None when the kernel gives none."""
+    clients: dict[str, int] = {}  # one client can be open through several handles
+    seen = False
+    try:
+        files = list((proc_root / str(pid) / "fdinfo").iterdir())
+    except OSError:
+        return None
+    for f in files:
+        try:
+            info = dict(ln.split(":", 1) for ln in f.read_text().splitlines() if ln.startswith("drm-") and ":" in ln)
+        except (OSError, UnicodeDecodeError):
+            continue  # closed meanwhile
+        if "drm-pdev" not in info:
+            continue
+        seen = True
+        if info["drm-pdev"].strip().lower() == pci.lower():
+            work = [info.get(k, "0").split()[0] for k in ("drm-engine-gfx", "drm-engine-compute")]
+            clients[info.get("drm-client-id", f.name).strip()] = sum(int(w) for w in work if w.isdigit())
+    return sum(clients.values()) / 1e9 if seen else None
+
+
+@dataclass(frozen=True)
 class LoadResult:
     seconds: float
     exit_code: int | None  # the tool's own exit code when it ended by itself, else None
     runs: int
     detail: str = ""
+    not_tested: str = ""  # why the run says nothing about the card, although no error came
 
     @property
     def ok(self) -> bool:
@@ -202,7 +248,14 @@ class GpuLoad:
         clock: Callable[[], float] = time.monotonic,
         heavy_s: float = MIXED_HEAVY_S,
         gaps_s: tuple[float, ...] = MIXED_GAPS_S,
+        card: Card | None = None,
+        proc_root: Path = Path("/proc"),
     ) -> None:
+        self._card = card
+        self._proc_root = proc_root
+        self._ran = 0.0  # time the tool ran, and the card worked for it
+        self._worked = 0.0
+        self._work_known = False
         self.argv = tuple(argv)
         self.mixed = mixed
         self._popen = popen
@@ -239,7 +292,7 @@ class GpuLoad:
 
     def result(self) -> LoadResult:
         end = self._ended if self._ended is not None else self._clock()
-        return LoadResult(max(0.0, end - self._started), self._exit, self._runs, self._detail)
+        return LoadResult(max(0.0, end - self._started), self._exit, self._runs, self._detail, self._not_tested())
 
     # --- runner ---------------------------------------------------------------
 
@@ -248,6 +301,9 @@ class GpuLoad:
             gap = 0
             while not self._stop.is_set():
                 code, detail = self._one_burst()
+                if self._idle_card():
+                    log.warning("GPU load: %s", self._not_tested())
+                    return
                 if code is not None:
                     self._exit, self._detail = code, detail
                     log.warning("GPU load %s exited with code %s: %s", self.argv[0], code, detail)
@@ -261,6 +317,24 @@ class GpuLoad:
         finally:
             self._ended = self._clock()
             self.done.set()
+
+    def _idle_card(self) -> bool:
+        return self._ran >= FIRST_VERDICT_S and bool(self._not_tested())
+
+    def _not_tested(self) -> str:
+        if self._card is None or self._ran <= 0:
+            return ""
+        if not self._work_known:
+            if not self._card.several:
+                return ""
+            return "It cannot be seen which graphics card the load ran on, so this value is not tested."
+        share = self._worked / self._ran
+        if share >= MIN_BUSY:
+            return ""
+        return (
+            f"The load kept the processor's own graphics busy only {share:.0%} of the time, "
+            "so this value is not tested."
+        )
 
     def _one_burst(self) -> tuple[int | None, str]:
         """Run the tool for one heavy period (mixed) or until stopped (steady).
@@ -276,6 +350,7 @@ class GpuLoad:
                     stdout=subprocess.DEVNULL,
                     stderr=err,
                     stdin=subprocess.DEVNULL,
+                    env={**os.environ, **self._card.env()} if self._card else None,
                     preexec_fn=make_preexec(),  # it must not outlive a crash of the app
                 )
                 with self._lock:
@@ -296,8 +371,20 @@ class GpuLoad:
 
     def _wait(self, proc, deadline: float | None) -> int | None:
         """The tool's exit code when it ended by itself; None when we ended it."""
+        begun, ran, worked, look = self._clock(), self._ran, self._worked, 0.0
         while True:
             code = proc.poll()
+            took = self._clock() - begun
+            if self._card is not None and took >= look:
+                look = took + BUSY_LOOK_S
+                self._ran = ran + took
+                work = card_seconds(proc.pid, self._card.pci, self._proc_root)
+                if work is not None:
+                    self._work_known = True
+                    self._worked = max(self._worked, worked + work)
+                if self._idle_card():
+                    _end(proc)
+                    return None
             if code is not None:
                 return None if self._stop.is_set() else code
             if self._stop.is_set() or (deadline is not None and self._clock() >= deadline):

@@ -32,7 +32,7 @@ from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.gui.widgets.folded_table import FoldedTable
 from corecycler.profiles.results import find_result, list_results
 from corecycler.smu.commands import SMUCommandSet, detect_generation, get_commands
-from corecycler.smu.driver import RyzenSMU, core_map_blocked
+from corecycler.smu.driver import CO_RESETS, RyzenSMU, core_map_blocked
 
 if TYPE_CHECKING:
     from corecycler.engine.topology import CPUTopology
@@ -198,12 +198,20 @@ class SMUTab(QWidget):
 
         # warning
         warn = QLabel(
-            "\u26a0 CO offsets set via SMU are VOLATILE \u2014 they reset when the PC sleeps or restarts. "
+            "\u26a0 CO offsets set via SMU are VOLATILE \u2014 they "
+            f"{CO_RESETS}. "
             "Use BIOS for persistent values. Requires ryzen_smu kernel module and root access."
         )
         warn.setWordWrap(True)
         warn.setStyleSheet(f"color: {theme.COLOR_ORANGE}; padding: 8px;")
         co_layout.addWidget(warn)
+
+        self._slept_note = QLabel("Set before the PC slept. Sleep may have reset them: apply them again to be sure.")
+        self._slept_note.setWordWrap(True)
+        self._slept_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._slept_note.setStyleSheet(f"color: {theme.COLOR_ORANGE};")
+        self._slept_note.hide()
+        co_layout.insertWidget(1, self._slept_note)
 
         layout.addWidget(co_group)
         layout.addStretch(1)
@@ -381,7 +389,7 @@ class SMUTab(QWidget):
             f"Confirm CO Write{dry_tag}",
             f"{detail}\n\n"
             "This will modify CPU voltage curve settings via the SMU.\n"
-            "  \u2022 Values are VOLATILE and reset when the PC sleeps or restarts.\n"
+            f"  \u2022 Values are VOLATILE. They {CO_RESETS}.\n"
             "  \u2022 Your BIOS PBO settings are NOT affected.\n"
             "  \u2022 Incorrect values may cause instability until next reboot.\n\n"
             "Continue?",
@@ -464,6 +472,8 @@ class SMUTab(QWidget):
         rows = self._core_row_map()
         first = self._smu.get_co_offsets(rows)  # one batch through the helper
         any_read = any(v is not None for v in first.values())
+        # Without read-back these are the last values written, not what the chip holds.
+        self._slept_note.setVisible(self._smu.trust_writes is True and self._smu.co_from_before_sleep() is True)
         for core_id, row in rows.items():
             val = first.get(core_id)
             # retry individually on failure, unless none could be read at all
@@ -618,7 +628,7 @@ class SMUTab(QWidget):
             "Backup Complete",
             f"Saved CO offsets for {len(backup)} cores.\n"
             "Use 'Restore Backup' to revert within this session.\n\n"
-            "Note: CO values reset when the PC sleeps or restarts anyway.",
+            f"Note: CO values {CO_RESETS}.",
         )
 
     def _restore_co(self) -> None:

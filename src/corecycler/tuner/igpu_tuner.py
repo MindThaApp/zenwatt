@@ -370,6 +370,40 @@ def boot_id() -> str:
         return ""
 
 
+def own_card() -> gl.Card | None:
+    """The processor's own graphics as the load and the kernel log name it."""
+    from corecycler.power import igpu_clock
+
+    dev = igpu_clock.IgpuClock().find()
+    if dev is None:
+        return None
+    try:
+        vendor, device = ((dev / n).read_text().strip().removeprefix("0x") for n in ("vendor", "device"))
+    except OSError as e:
+        log.warning("graphics card ids not read: %s", e)
+        return None
+    return gl.Card(dev.resolve().name, vendor, device, _graphics_count() > 1)
+
+
+def _graphics_count() -> int:
+    from corecycler.power import igpu_clock
+
+    return len({(d / "device").resolve() for d in igpu_clock._DRM.glob("renderD*")})
+
+
+def card_problem() -> str:
+    """Why the load could land on the wrong card, or ""."""
+    if own_card() is not None or _graphics_count() < 2:
+        return ""
+    return "this PC has several graphics cards, and it cannot be told which graphics are the processor's own"
+
+
+def scan_own(since_epoch: float, after: float | None = None):
+    """gpu_monitor.scan_since without another card's errors."""
+    card = own_card()
+    return gm.scan_since(since_epoch, after=after, card=card.pci if card else None)
+
+
 def preflight(config: IgpuTuneConfig, zen=None, which=None, source_picker=None) -> list[str]:
     """What stops iGPU tuning on this machine; empty when it can run."""
     import shutil
@@ -391,6 +425,8 @@ def preflight(config: IgpuTuneConfig, zen=None, which=None, source_picker=None) 
             problems.append(f"the load {config.load!r} is not available" + (f" ({why})" if why else ""))
     if (source_picker or gm.pick_source)() is None:
         problems.append("the kernel log cannot be read, so GPU failures could not be seen (run as root)")
+    if wrong := card_problem():
+        problems.append(wrong)
     return problems
 
 
@@ -401,17 +437,24 @@ def default_factories(config: IgpuTuneConfig):
     tool = gl.pick_tool(config.load, gl.find_tools(llama_model=config.llama_model))
     if tool is None:
         raise RuntimeError("no GPU load tool available")
+    if wrong := card_problem():
+        raise RuntimeError(wrong)
+    card = own_card()
     device = IgpuClock().find()
 
     def load_factory(mixed: bool):
-        return gl.GpuLoad(tool.argv, mixed=mixed)
+        return gl.GpuLoad(tool.argv, mixed=mixed, card=card)
 
     def monitor_factory(on_warning, temp_limit_c: float):
         source = gm.pick_source()
         if source is None:
             raise RuntimeError("the kernel log cannot be read")
         return gm.GpuMonitor(
-            on_warning, source=source, temp_reader=lambda: gm.read_gpu_temp(device), temp_limit_c=temp_limit_c
+            on_warning,
+            source=source,
+            temp_reader=lambda: gm.read_gpu_temp(device),
+            temp_limit_c=temp_limit_c,
+            card=card.pci if card else None,
         )
 
     return load_factory, monitor_factory
@@ -446,7 +489,7 @@ class IgpuTuner:
         wall: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
         boot_id: Callable[[], str] = boot_id,
-        scan: Callable[..., object] = gm.scan_since,
+        scan: Callable[..., object] = scan_own,
         mark: Callable[[], float | None] = gm.log_mark,
         read_cap: Callable[[], int | None] = _read_cap,
         set_cap: Callable[[int], tuple[bool, str]] = _set_cap,
@@ -735,14 +778,16 @@ class IgpuTuner:
             return SlotOutcome(
                 PAUSE, "The kernel log could not be read after the test, so a GPU error could not be ruled out.", took
             )
-        if load is not None and load.done.is_set():
+        if load is not None:
             res = load.result()
-            if not res.ok:
+            if load.done.is_set() and not res.ok:
                 if res.device_lost:
                     return SlotOutcome(FAIL, f"load lost the GPU (exit {res.exit_code}): {res.detail[-160:]}", took)
                 return SlotOutcome(
                     PAUSE, f"The load tool exited with code {res.exit_code}: {res.detail[-200:] or 'no message'}", took
                 )
+            if res.not_tested:
+                return SlotOutcome(PAUSE, f"{res.not_tested} Paused; the iGPU is back at 0.", took)
         return SlotOutcome(PASS, "", took)
 
     # --- recovery ---

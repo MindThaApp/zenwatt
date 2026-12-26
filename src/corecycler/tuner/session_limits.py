@@ -99,34 +99,28 @@ def _number(v: object) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-class LimitsBefore:
-    """The Fmax and power limits from before a session set its own, kept in a
-    file so they survive a crash. They count for this boot only: a restart
-    resets every limit. They are put back only while the session's own values
-    are still in force; a sleep, a profile or the user may have changed them."""
+class BootRecord:
+    """A small file about what a session changed. It counts for this boot only:
+    a restart resets what it is about."""
+
+    NAME = ""
 
     def __init__(
         self,
-        owner: str,
         path: Path | None = None,
         *,
-        read: Callable[[], tuple[float | None, dict]] | None = None,
         boot: Callable[[], str] | None = None,
-        zen: ZenSmu | None = None,
         asleep: Callable[[], float] | None = None,
     ) -> None:
-        self.owner = owner  # "cpu" or "igpu": whose session it is
         self._path = path
-        self._read = read
         self._boot = boot
-        self._zen = zen
         self._asleep = asleep
 
     @property
     def path(self) -> Path:
         from corecycler.power.power_writes import data_dir
 
-        return self._path or data_dir() / f"limits-before-{self.owner}.json"
+        return self._path or data_dir() / self.NAME
 
     def _boot_id(self) -> str:
         from corecycler.power.power_writes import boot_id
@@ -143,12 +137,6 @@ class LimitsBefore:
 
         return (self._asleep or _suspended_seconds)()
 
-    def _now(self) -> dict:
-        from corecycler.tuner.retest import read_limits
-
-        fmax, power = (self._read or read_limits)()
-        return {"fmax_mhz": fmax, **{k: power.get(k) for k in POWER}}
-
     def load(self) -> dict | None:
         """The record of this boot, or None."""
         try:
@@ -164,6 +152,50 @@ class LimitsBefore:
 
         mkdir_for_user(self.path.parent)
         atomic_write(self.path, json.dumps(rec))
+
+    def _try_save(self, rec: dict) -> None:
+        try:
+            self._save(rec)
+        except OSError as e:
+            log.warning("%s not saved: %s", self.path.name, e)
+
+    def drop(self) -> None:
+        from corecycler.config.paths import rights_for
+
+        try:
+            with rights_for(self.path):
+                self.path.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("could not remove %s: %s", self.path, e)
+
+
+class LimitsBefore(BootRecord):
+    """The Fmax and power limits from before a session set its own, kept in a
+    file so they survive a crash. They count for this boot only: a restart
+    resets every limit. They are put back only while the session's own values
+    are still in force; a sleep, a profile or the user may have changed them."""
+
+    def __init__(
+        self,
+        owner: str,
+        path: Path | None = None,
+        *,
+        read: Callable[[], tuple[float | None, dict]] | None = None,
+        boot: Callable[[], str] | None = None,
+        zen: ZenSmu | None = None,
+        asleep: Callable[[], float] | None = None,
+    ) -> None:
+        super().__init__(path, boot=boot, asleep=asleep)
+        self.owner = owner  # "cpu" or "igpu": whose session it is
+        self.NAME = f"limits-before-{owner}.json"
+        self._read = read
+        self._zen = zen
+
+    def _now(self) -> dict:
+        from corecycler.tuner.retest import read_limits
+
+        fmax, power = (self._read or read_limits)()
+        return {"fmax_mhz": fmax, **{k: power.get(k) for k in POWER}}
 
     def remember(self, keys: Iterable[str], known: dict | None = None) -> None:
         """Call before the session writes these limits. What an earlier run of this
@@ -197,21 +229,6 @@ class LimitsBefore:
         if rec is not None:
             rec["igpu_at_zero"] = at_zero
             self._try_save(rec)
-
-    def _try_save(self, rec: dict) -> None:
-        try:
-            self._save(rec)
-        except OSError as e:
-            log.warning("session limits not recorded: %s", e)
-
-    def drop(self) -> None:
-        from corecycler.config.paths import rights_for
-
-        try:
-            with rights_for(self.path):
-                self.path.unlink(missing_ok=True)
-        except OSError as e:
-            log.warning("could not remove %s: %s", self.path, e)
 
     def text(self) -> str:
         """The recorded values in words, '' without a record."""

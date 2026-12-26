@@ -786,3 +786,23 @@ class TestForceStop:
     def test_force_stop_without_an_engine_is_a_noop(self, tab):
         tab.force_stop()
         assert tab._engine is None
+
+
+@pytest.mark.parametrize("how", ["start", "validate"])
+def test_a_refused_run_gives_the_tuner_lock_back(tab, monkeypatch, how):
+    from corecycler import service as svc
+
+    engine = MagicMock(status="idle", session_id=1)
+    monkeypatch.setattr(tt, "TunerEngine", lambda **_k: engine)
+    monkeypatch.setattr(tt.core_limits_prompt, "clear_for_run", lambda _t: True)
+    monkeypatch.setattr(tt.core_limits_prompt, "put_back", lambda _t: None)
+    if how == "start":
+        assert not tab._start_engine(_backend(), TunerConfig())
+    else:
+        tab._engine = engine
+        monkeypatch.setattr(tab, "_get_backend", _backend)
+        tab._on_validate()
+        engine.validate_profile.assert_called_once()
+    lock = svc.acquire_tuner_lock()
+    assert lock is not None
+    lock.unlock()

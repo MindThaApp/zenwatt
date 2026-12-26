@@ -55,6 +55,7 @@ from corecycler.gui.smu_tab import SMUTab
 from corecycler.gui.style import button_qss, theme
 from corecycler.gui.tool_prompt import ensure_tool
 from corecycler.gui.tuner_tab import TunerTab
+from corecycler.gui.widgets.leftover_cores import LeftoverCores
 from corecycler.gui.widgets.core_grid import CoreGridWidget
 from corecycler.gui.zensmu_tab import ZenSmuTab
 from corecycler.history.context import detect_bios_change
@@ -349,6 +350,9 @@ class MainWindow(QMainWindow):
         self._tuner_tab.tuner_core_elapsed.connect(self._on_tuner_core_elapsed)
         self._tuner_tab.tuner_core_info.connect(self._on_tuner_core_info)
         self._tabs.addTab(self._tuner_tab, "Auto-Tuner")
+        self._leftover_cores = LeftoverCores(self._history_db, smu)
+        outer.insertWidget(1, self._leftover_cores)  # over the pages, so any page shows it
+        QTimer.singleShot(0, self._leftover_cores.refresh)
 
         self._igpu_tab = IgpuTab()
         self._tabs.addTab(self._igpu_tab, "iGPU Tuning")
@@ -1190,6 +1194,7 @@ class MainWindow(QMainWindow):
         self._smu_tab.set_tuner_running(running)
         self._memory_tab.set_test_running(running)
         self._refresh_core_list_soon()
+        QTimer.singleShot(0, self._leftover_cores.refresh)
 
     @Slot(int, str)
     def _on_tuner_core_update(self, core_id: int, state: str) -> None:
@@ -1289,7 +1294,9 @@ class MainWindow(QMainWindow):
     def _update_safety_buttons(self) -> None:
         """Panic only while a test runs (any tab); Restore good only on the testing tabs."""
         testing_tabs = (self._config_tab, self._smu_tab, self._tuner_tab, self._igpu_tab, self._memory_tab)
-        self._panic_btn.setVisible(self._any_test_running())
+        running = self._any_test_running()
+        self._panic_btn.setVisible(running)
+        self._leftover_cores.set_busy(running)
         self._restore_good_btn.setVisible(self._tabs.currentWidget() in testing_tabs)
 
     def _on_tab_moved(self, _from: int, _to: int) -> None:
@@ -1305,6 +1312,8 @@ class MainWindow(QMainWindow):
     def _on_tab_changed(self, index: int) -> None:
         """Refresh data when switching tabs."""
         widget = self._tabs.widget(index)
+        if not self._leftover_cores.isHidden():
+            self._leftover_cores.refresh()  # a sleep or a change on a page may have settled it
         # Auto-refresh CO values when switching to Curve Optimizer tab (only
         # when tuner is idle — tuner sends live updates via update_current_co())
         if widget is self._smu_tab and hasattr(self._smu_tab, "_read_all_co") and not self._tuner_tab.is_running:
