@@ -491,8 +491,10 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
             res.needs_access = any(text in error for text in (HELPER_TOO_OLD, *CARD_REFUSALS))
             first = "open Hardware access to solve this, then " if res.needs_access else ""
             error = error.replace(" Nothing was changed.", "")  # true for its own step only
-            back = (igpu, igpu_boot.status() == old_igpu), (clock, boot_profile.status() == old_boot)
-            res.applied = [n for n in res.applied if (n, True) not in back]
+            # What is back is not "done". The cap's re-check target is not part of what is set at boot.
+            back = [igpu] if igpu_boot.status()[:3] == old_igpu[:3] else []
+            back += [clock, extreme_co] if boot_profile.status() == old_boot else []
+            res.applied = [n for n in res.applied if n not in back]
             why += f". The earlier boot settings could not be put back ({error}): {first}use a profile at boot again"
         else:
             why += ". The earlier boot settings were put back"
@@ -550,6 +552,7 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
     )
     if co:
         clock += f", Curve Optimizer on {len(co)} core(s) through the app's driver"
+    extreme_co = "Curve Optimizer past the safe limit at boot"
     zen = "ZenSMU boot profile" + (" (without per-core Curve Optimizer)" if co else "")
     res = run_steps_batched([(igpu, igpu_step), (clock, clock_step)])
     held = co and co_past_safe(co) is not None  # its boot record goes after the batch (extreme program)
@@ -561,7 +564,7 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
         same = (igpu_boot.status(), boot_profile.status()) == (old_igpu, old_boot)
         return res if same else put_back(res)
     if held:
-        res = run_steps([("Curve Optimizer past the safe limit at boot", boot_profile.finish_pending)], res)
+        res = run_steps([(extreme_co, boot_profile.finish_pending)], res)
         if not res.ok:
             res.skipped.append(zen)
             return put_back(res)

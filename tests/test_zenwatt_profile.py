@@ -280,6 +280,21 @@ def test_an_undo_that_works_for_one_part_only_says_which_is_left(tmp_path):
     assert "iGPU startup cap: Not set" in res.message() and "CPU clock limit" not in res.message()
 
 
+def test_what_came_back_is_not_listed_as_done(tmp_path):
+    """The cap comes back without the target an applied profile had given its re-check."""
+    igpu_boot, new = _undo_refused(tmp_path)
+    igpu_boot.status.return_value = BootStatus(True, 2900, 5, follow=2600)
+    igpu_boot.enable.side_effect = lambda mhz, minutes: (
+        setattr(igpu_boot.status, "return_value", BootStatus(True, mhz, minutes)) or (True, "ok")
+    )
+    bp = MagicMock()
+    after = BootProfileStatus("new", "/n", 4400, None)
+    bp.status.side_effect = [BootProfileStatus("old", "/p", 5200, 2900)] + [after] * 9
+    bp.enable.side_effect = [(True, "ok"), (False, "disk full")]
+    res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+    assert res.applied == ["CPU clock limit 4400 MHz at boot"] and "disk full" in res.message()
+
+
 def test_an_undo_that_fails_for_another_reason_does_not_blame_the_access(tmp_path):
     from corecycler.power.boot_profile import HELPER_TOO_OLD
 

@@ -1289,10 +1289,17 @@ class TestDialog:
         state = _state(**{**READY, "helper_current": False, "installed_version": 6, "process_in_group": not restart})
         assert state.needs_restart is restart
         monkeypatch.setattr(access, "detect", lambda: state)
+        monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: True)
         no = qt.QMessageBox.StandardButton.No
         monkeypatch.setattr(ad.QMessageBox, "question", lambda _p, _t, text: asked.append(text) or no)
         ad.offer_update(qt.QWidget(), "Title", "Why.", "do this")
         assert ("Restart ZenWatt or log in again first" in asked[0]) is restart
+        monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: False)
+        ad.offer_update(qt.QWidget(), "Title", "Why.", "do this")
+        assert "Restart ZenWatt" not in asked[1] and ("Log out and in again first" in asked[1]) is restart
+        monkeypatch.setattr(access, "detect", lambda: 1 / 0)
+        ad.offer_update(qt.QWidget(), "Title", "Why.", "do this")
+        assert asked[2].startswith("Why.")
 
     def test_restart_variant(self, app, monkeypatch):
         monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: True)

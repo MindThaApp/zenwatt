@@ -811,7 +811,7 @@ def test_a_refused_token_stops_the_rest_of_the_work(tab, client, service):
 
 def test_a_fan_that_goes_away_while_applying_is_no_error(tab):
     gone = replace(opened(tab)["fan1"].fan, channel="fan9")
-    tab._on_finished("apply", ([(gone, cc.Plan())], [(gone, "It may.")], [], [], False), None)
+    tab._on_finished("apply", ([(gone, cc.Plan())], [(gone, cc.Plan(), "It may.")], [], [], False), None)
     assert tab.status.text() == "Applied: Fan 1. Not confirmed: It may."
 
 
@@ -962,11 +962,13 @@ def test_a_setting_that_could_not_be_checked_is_not_called_not_applied(tab, serv
     assert ("fan1" in service.settings) is (what != "automatic")
 
 
-@pytest.mark.parametrize("path", ["/devices", "/profiles"])
-def test_a_write_whose_answer_is_lost_is_not_called_not_applied(tab, client, service, monkeypatch, path):
-    client.apply(by_name(client)["fan1"], CURVE)
+@pytest.mark.parametrize(("path", "running"), [("/devices", True), ("/devices", False), ("/profiles", True)])
+def test_a_write_whose_answer_is_lost_is_not_called_not_applied(tab, client, service, monkeypatch, path, running):
+    if running:
+        client.apply(by_name(client)["fan1"], CURVE)
     fan1 = opened(tab)["fan1"]
     settled(tab)
+    pick(fan1, cc.CURVE)
     fan1.points[40].setValue(fan1.points[40].value() + 5)
     real = cc.http.client.HTTPConnection.getresponse
 
@@ -1017,6 +1019,42 @@ def test_what_zenwatt_did_itself_is_not_called_a_change_from_outside(tab, servic
     service.settings["fan1"] = {"speed_fixed": 80}  # and this one is
     read_again(tab)
     assert "a fixed speed of 80%" in fan1.notice.text()
+
+
+@pytest.mark.parametrize("how", ["page gone", "write lost", "not kept, page gone"])
+def test_a_change_from_outside_after_an_uncertain_apply_is_told(tab, service, monkeypatch, how):
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    pick(fan1, cc.FIXED)
+    fan1.speed.setValue(60)
+    if how == "write lost":
+        service.settings["fan1"] = {"speed_fixed": 80}
+        read_again(tab)
+        monkeypatch.setattr(tab._client, "apply", lambda *_a: (_ for _ in ()).throw(lost_write()))
+        tab.apply_btn.click()
+    elif how == "page gone":
+        with monkeypatch.context() as m:
+            break_the_check(service, m, (500, b""))
+            tab.apply_btn.click()
+            settled(tab)
+    else:
+        service.forgets = True
+        service.fail["GET /status"] = (500, b"")
+        tab.apply_btn.click()
+        settled(tab)
+        assert "did not keep" in tab.status.text()
+    settled(tab)
+    assert tab.content.isHidden() is (how != "write lost")
+    service.fail.clear()
+    service.settings["fan1"] = {"speed_fixed": 80}
+    read_again(tab)
+    assert fan1.edited and "a fixed speed of 80%" in fan1.notice.text()
+
+
+def lost_write():
+    error = cc.FansUnavailable(cc.FAILED, "timed out")
+    error.unsure = True
+    return error
 
 
 def test_a_refused_change_does_not_hide_one_from_outside(tab, service):

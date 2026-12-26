@@ -380,8 +380,14 @@ def open_dialog(parent: QWidget | None, reason: str = "", state: access.AccessSt
 
 def offer_update(parent: QWidget, title: str, text: str, reason: str) -> None:
     """Say what the other helper version prevents, and offer the dialog that can solve it."""
-    if access.detect().needs_restart:
-        text += "\n\nRestart ZenWatt or log in again first: until then that window cannot solve this."
+    try:
+        new_login = access.detect().needs_restart
+    except Exception as e:  # unknown: the question still helps
+        log.info("hardware access state unreadable: %s", e)
+        new_login = False
+    if new_login:
+        first = "Restart ZenWatt or log in again" if access_setup.can_switch_group() else "Log out and in again"
+        text += f"\n\n{first} first: until then that window cannot solve this."
     ask = QMessageBox.question(parent, title, f"{text}\n\nOpen Hardware access now?")
     if ask == QMessageBox.StandardButton.Yes:
         open_dialog(parent, reason)
