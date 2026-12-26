@@ -240,6 +240,57 @@ try:
     assert sorted(p.name for p in system.iterdir()) == ["secret"], list(system.iterdir())
     assert (system / "secret").read_text() == "root's"
 
+    # What a database writes later: its log and journal files are made at the first change.
+    from corecycler.power import boot_profile, zenwatt_profile
+    from corecycler.service import acquire_app_lock
+    from corecycler.vendor.corex.app.recorder import Recorder
+
+    for name in ("wal", "journal"):
+        first, second = data / f"h-{name}.db", data / f"r-{name}.db"
+        HistoryDB(first).close()
+        plant(data / f"{first.name}-{name}", system / f"from-{name}")
+        Recorder(second).close()
+        plant(data / f"{second.name}-{name}", system / f"from-recorder-{name}")
+        for attempt in (
+            lambda: HistoryDB(first)._HistoryDB__conn.execute("CREATE TABLE IF NOT EXISTS x (a)"),
+            lambda: Recorder(second).db.execute("CREATE TABLE y (a)"),
+        ):
+            try:
+                attempt()
+            except Exception:
+                pass
+        assert sorted(p.name for p in system.iterdir()) == ["secret"], list(system.iterdir())
+
+    # Folders, the instance lock, the boot guard and an exported profile.
+    profile = data / "p.toml"
+    profile.write_text("x")
+    os.chown(profile, 1000, 1000)
+    boot_profile.GUARD = data / "linked" / "guard.json"
+    plant(data / "guard2.json", system / "secret")
+    plant(data / ".guard2.json.tmp", system / "from-guard")
+    for attempt in (
+        lambda: paths.mkdir_for_user(data / "linked" / "folder" / "deeper"),
+        lambda: paths.ensure_work_dir(str(data / "linked" / "work")),
+        lambda: boot_profile._arm(),
+        lambda: zenwatt_profile.export_bundle(profile, data / "linked" / "out.zip", overwrite=True),
+    ):
+        try:
+            attempt()
+        except OSError:
+            pass
+        assert sorted(p.name for p in system.iterdir()) == ["secret"], list(system.iterdir())
+    boot_profile.GUARD = data / "guard2.json"
+    boot_profile._arm()
+    assert sorted(p.name for p in system.iterdir()) == ["secret"], list(system.iterdir())
+    assert (system / "secret").read_text() == "root's" and (data / "guard2.json").stat().st_uid == 1000
+    lock = acquire_app_lock()
+    assert lock is not None and (data / "corecycler.lock").stat().st_uid == 1000
+    lock.unlock()
+    paths.mkdir_for_user(home / "a" / "b")
+    assert (home / "a").stat().st_uid == (home / "a" / "b").stat().st_uid == 1000
+    paths.mkdir_for_user(base / "outside" / "b")  # a folder root chose elsewhere is still made
+    assert (base / "outside" / "b").is_dir()
+
     # Normal use still works, also over files an older run left to root.
     (data / "old").mkdir()
     (data / "old" / "caps.json").write_text("{}")

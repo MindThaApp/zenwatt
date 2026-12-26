@@ -58,9 +58,6 @@ UPDATE_INTRO = (
     "The installed one keeps working. Install this version only if you trust where this copy of "
     "ZenWatt came from (a packaged install is the trusted source)."
 )
-UNPROTECTED_NOTE = (
-    "Any program running as you can change this file. Continue only if you installed or updated ZenWatt yourself."
-)
 RESTART_INTRO = (
     "Hardware access is set up, but this login session started before you joined the group "
     "\u201czenwatt\u201d. Restart ZenWatt to use it now (or log out and back in)."
@@ -76,7 +73,7 @@ RELOGIN_NOTE = "Group membership takes effect at your next login. ZenWatt can re
 def source_text(sha: str | None = None) -> str:
     path, now = access_setup.source_description()
     text = f"Installs helper version {helper.HELPER_VERSION} from:\n  {path}\nChecksum (SHA-256): {sha or now}"
-    return text if access.source_protected() else f"{text}\n{UNPROTECTED_NOTE}"
+    return text if access.source_protected() else f"{text}\n{access_setup.UNPROTECTED_NOTE}"
 
 
 def details_text(state: access.AccessState, sha: str | None = None) -> str:

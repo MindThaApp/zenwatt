@@ -87,6 +87,11 @@ os.execv(admin, [admin, "install"])
 """
 
 
+UNPROTECTED_NOTE = (
+    "Any program running as you can change this file. Continue only if you installed or updated ZenWatt yourself."
+)
+
+
 def setup_argv(src: Path, sha: str, as_root: bool = False) -> list[str]:
     head = [] if as_root else ["pkexec"]
     return [*head, SYSTEM_PYTHON, "-I", "-S", "-c", BOOTSTRAP, sha, str(src)]
@@ -180,6 +185,9 @@ def _remove_boot_services(ops: list[list[str]], run: Run) -> str | None:
     """The reason when it failed. The first helpers have no batch: they get one command at a time."""
     batch = "".join(json.dumps(op) + "\n" for op in ops)
     code, _, err = run_helper(["batch"], run, timeout=PKEXEC_TIMEOUT_S, role="admin", stdin=batch)
+    if code != 0 and "not allowed in a batch: igpu-target-clear" in err:  # nothing ran; it never wrote that either
+        batch = "".join(json.dumps(op) + "\n" for op in ops[:-1])
+        code, _, err = run_helper(["batch"], run, timeout=PKEXEC_TIMEOUT_S, role="admin", stdin=batch)
     if code != 0 and "not allowed for admin: batch" in err:
         for op in ops[:-1]:  # they never wrote what igpu-target-clear removes
             code, _, err = run_helper(op, run, timeout=PKEXEC_TIMEOUT_S, role="admin")

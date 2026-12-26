@@ -6,7 +6,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from corecycler.config.paths import atomic_write, monitor_config_dir
+from corecycler.config.paths import atomic_write, mkdir_for_user, monitor_config_dir
 
 INTERVALS_S = (0.5, 1.0, 2.0, 5.0)
 VIEW_MODES = ("list", "hybrid", "dashboard")
@@ -54,5 +54,5 @@ class Settings:
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / "settings.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(path.parent)
         atomic_write(path, json.dumps(asdict(self), indent=2, ensure_ascii=False))   # never a half-written file

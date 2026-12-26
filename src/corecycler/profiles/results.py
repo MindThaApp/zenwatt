@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import atomic_write, user_home
+from corecycler.config.paths import atomic_write, mkdir_for_user, user_home
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -80,7 +80,7 @@ def load_store(base: Path | None = None) -> dict:
 
 def save_store(data: dict, base: Path | None = None) -> None:
     path = _path(base)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(path.parent)
     atomic_write(path, json.dumps(data, indent=2, sort_keys=True))
 
 

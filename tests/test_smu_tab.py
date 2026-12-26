@@ -77,6 +77,7 @@ class TestTunerLock:
         tab._smu.is_available.return_value = True
         tab._smu.has_backup.return_value = False
         tab._smu.get_co_offset.return_value = 0
+        tab._smu.get_co_offsets.side_effect = lambda ids: dict.fromkeys(ids, 0)
         tab.set_tuner_running(True)
         tab.set_tuner_running(False)
         assert tab._tuner_active is False
@@ -102,9 +103,32 @@ class TestReadBack:
         tab = _tab()
         tab._smu = MagicMock()
         tab._smu.get_co_offset.return_value = None
+        tab._smu.check_writable.return_value = (True, "OK")
         tab._smu.get_co_offsets.side_effect = lambda ids: {c: tab._smu.get_co_offset(c) for c in ids}
         tab._read_all_co()
         assert tab._table.item(0, 2).text() == "ERR"
+
+    def test_a_driver_that_may_not_be_read_is_not_called_connected(self, monkeypatch):
+        from types import SimpleNamespace
+
+        import corecycler.gui.smu_tab as st
+
+        tab, values = _tab(), {}
+        tab._smu = MagicMock()
+        tab._smu.get_co_offsets.side_effect = lambda ids: {c: values.get(c) for c in ids}
+        tab._smu.get_co_offset.return_value = 0
+        tab._smu.check_writable.return_value = (False, "No write permission")
+        state = SimpleNamespace(ready=False, summary="Read-only mode: hardware access is not set up")
+        monkeypatch.setattr(st.access, "detect", lambda: state)
+        tab._status_label.setText("ryzen_smu: Connected")
+        tab._read_all_co()
+        assert tab._status_label.text() == "ryzen_smu: Read-only mode: hardware access is not set up"
+        tab._smu.check_writable.return_value = (True, "OK")
+        tab._read_all_co()
+        assert tab._status_label.text() == "ryzen_smu: Loaded, but it gave no Curve Optimizer values"
+        values[0] = -5
+        tab._read_all_co()
+        assert tab._status_label.text() == "ryzen_smu: Connected"
 
     def test_dry_run_toggle_propagates_to_driver(self):
         tab = _tab()

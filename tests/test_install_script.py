@@ -96,6 +96,15 @@ def test_the_driver_is_never_built_from_a_folder_the_user_can_change(pc, tmp_pat
     assert "RYZEN_SMU_REF was not used" in other.stderr and "dkms remove ryzen_smu/0.1.7 --all" in other.stderr
 
 
+def test_a_chosen_driver_version_is_not_silently_ignored_on_a_new_kernel(pc, tmp_path):
+    """DKMS knows an older version from an earlier kernel and builds that one for this kernel."""
+    other = '[ -e {0}/built ] && k="$(uname -r)" || k=1.0; [ "$1" != autoinstall ] || {{ touch {0}/built; exit; }}; '
+    pc.tool("dkms", other.format(tmp_path) + 'echo "ryzen_smu/0.1.7, $k, x86_64: installed"')
+    r = pc.run("smu", RYZEN_SMU_REF="0" * 40)
+    assert r.returncode == 0, r.stderr
+    assert "RYZEN_SMU_REF was not used" in r.stderr and "dkms remove ryzen_smu/0.1.7 --all" in r.stderr
+
+
 @pytest.mark.parametrize("ref", ["main", "0" * 40])
 def test_a_driver_version_that_cannot_be_checked_is_refused(pc, ref):
     r = pc.run("smu", RYZEN_SMU_REF=ref)

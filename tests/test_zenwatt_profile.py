@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import os
+import contextlib
 import io
+import os
 import json
 import zipfile
 from pathlib import Path
@@ -660,11 +661,12 @@ def test_new_files_are_handed_to_the_user_and_existing_ones_are_not(tmp_path, as
     from corecycler.profiles.workload import WorkloadProfile
 
     store.create(tmp_path / "profiles", WorkloadProfile("a"))
-    assert sorted(n for n, *_ in as_sudo_root) == ["a (3).toml", "a (3).zenwatt.json"]
+    # (the folder too: it stands in for one an older run left to root)
+    assert sorted({n for n, *_ in as_sudo_root}) == ["a (3).toml", "a (3).zenwatt.json", "profiles"]
     as_sudo_root.clear()
     ok, _, new = zenwatt_profile.import_profile(toml, tmp_path / "new" / "dir", _checker())
     assert ok
-    assert [n for n, *_ in as_sudo_root] == ["new", "dir", "a.toml"]  # folders made here, then the file
+    assert [n for n, *_ in as_sudo_root] == ["a.toml"]  # its folders were made with the user's own rights
     as_sudo_root.clear()
     zenwatt_profile.rename(new, "b")  # a hard link keeps the owner: nothing to change
     assert as_sudo_root == []
@@ -672,14 +674,20 @@ def test_new_files_are_handed_to_the_user_and_existing_ones_are_not(tmp_path, as
 
 def test_export_under_the_home_folder_is_handed_to_the_user(tmp_path, monkeypatch, as_sudo_root):
     toml = _profile(tmp_path / "profiles", "a")
-    monkeypatch.setattr(zenwatt_profile, "user_home", lambda: tmp_path)
+    rights = []
+
+    @contextlib.contextmanager
+    def as_user():
+        rights.append("user")
+        yield
+        rights.append("back")
+
+    monkeypatch.setattr(zenwatt_profile, "as_user", as_user)
     assert zenwatt_profile.export_bundle(toml, tmp_path / "a.zenwatt-profile.zip")[0]
-    name = ".a.zenwatt-profile.zip.tmp"  # made by root, handed over, then renamed to the export
-    assert as_sudo_root == [(name, 0, 0), (name, ME, 1001)]
-    as_sudo_root.clear()
-    monkeypatch.setattr(zenwatt_profile, "user_home", lambda: tmp_path / "elsewhere")
+    assert rights == ["user", "back"]  # made with the user's rights, so it is theirs from the start
+    monkeypatch.setattr(zenwatt_profile, "in_users_hands", lambda _p: False)
     assert zenwatt_profile.export_bundle(toml, tmp_path / "b.zenwatt-profile.zip")[0]
-    assert as_sudo_root == [(".b.zenwatt-profile.zip.tmp", 0, 0)]
+    assert len(rights) == 2
 
 
 def test_tab_use_at_boot_with_built_in_stock(tab, tmp_path):

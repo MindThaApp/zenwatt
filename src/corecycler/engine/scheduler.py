@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import resolve_work_dir
+from corecycler.config.paths import mkdir_for_user, resolve_work_dir
 from corecycler.engine import execution
 from corecycler.engine.backends.base import StressConfig, StressResult
 from corecycler.engine.clock_motion import ClockMotion, ClockMover
@@ -176,7 +176,7 @@ class CoreScheduler:
         self.detector.reset()
         self._sleep.reset()
         self._thermal = self._new_thermal()
-        self.work_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(self.work_dir)
 
         cores = self._get_test_cores()
         try:
@@ -520,7 +520,7 @@ class CoreScheduler:
         self._sleep.reset()
         self._thermal = self._new_thermal()
         core_work_dir = self.work_dir / "rapid_transition"
-        core_work_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(core_work_dir)
 
         logical_ids = []
         for c in cores:

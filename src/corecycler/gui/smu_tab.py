@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from corecycler import access
 from corecycler.config.paths import user_home
 from corecycler.config.settings import trust_forced_by_env
 from corecycler.gui import access_dialog
@@ -49,6 +50,7 @@ class SMUTab(QWidget):
         super().__init__()
         self._topology = topology
         self._smu: RyzenSMU | None = None
+        self._nothing_read = False  # the driver is loaded but gave no value at the last read
         self._commands: SMUCommandSet | None = None
         self._tuner_active = False
         self._driver_lost = False
@@ -474,6 +476,29 @@ class SMUTab(QWidget):
             self._table.setItem(row, 2, _item(text))
             if val is not None and core_id in self._spinboxes:
                 self._spinboxes[core_id].setValue(val)
+
+        if self._commands is not None and self._commands.has_co:
+            self._show_reading(any_read or not rows)
+
+    def _show_reading(self, works: bool) -> None:
+        """A loaded driver that gives no values is not called connected."""
+        if works:
+            if self._nothing_read:
+                self._status_label.setText("ryzen_smu: Connected")
+                self._status_label.setStyleSheet(f"color: {theme.COLOR_PASS};")
+                self._status_label.setToolTip("")
+            self._nothing_read = False
+            return
+        self._nothing_read = True
+        ok, why = self._smu.check_writable()
+        if ok:
+            reason = "Loaded, but it gave no Curve Optimizer values"
+        else:
+            state = access.detect()
+            reason = why if state.ready else state.summary
+        self._status_label.setText(f"ryzen_smu: {reason}")
+        self._status_label.setStyleSheet(f"color: {theme.COLOR_ORANGE};")
+        self._status_label.setToolTip(why if not ok else "")
 
     def _apply_single(self, core_id: int) -> None:
         if not access_dialog.ensure_access(self, "write Curve Optimizer values"):

@@ -38,7 +38,7 @@ class TestPMTableData:
         assert data.edc_limit_a == 0.0
         assert data.ppt_value_w == 0.0
         assert data.tdc_value_a == 0.0
-        assert data.edc_value_a == 0.0
+        assert data.edc_value_a is None
         assert data.tctl_c == 0.0
         assert data.tdie_c == 0.0
         assert data.raw_floats == []
@@ -148,7 +148,7 @@ class TestPMTableReader:
         assert result.tdc_limit_a == pytest.approx(190.0)
         assert result.tdc_value_a == pytest.approx(95.0)
         assert result.edc_limit_a == pytest.approx(230.0)
-        assert result.edc_value_a == 0.0  # value slot not located — absent
+        assert result.edc_value_a is None  # value slot not located — absent
         assert result.tctl_c == pytest.approx(70.0)
         assert result.tdie_c == 0.0  # not located — absent
         assert result.package_power_w == pytest.approx(142.0)

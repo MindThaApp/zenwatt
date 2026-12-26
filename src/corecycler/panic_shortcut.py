@@ -15,6 +15,7 @@ the install is refused when the app does not run as root.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -96,6 +97,22 @@ def _changeable_part(path: str | Path, owners: tuple[int, ...]) -> str | None:
         cur = cur.parent if part == ".." else cur / part
 
 
+def _import_folders(python: str) -> list[str]:
+    """Where the rule's own command imports from: it runs with -I, so without the
+    current folder and PYTHONPATH that this process may have."""
+    try:
+        r = subprocess.run(
+            [python, "-I", "-c", "import json, sys; print(json.dumps(sys.path))"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        return [str(p) for p in json.loads(r.stdout)]
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return list(sys.path)
+
+
 def changeable_path(python: str, owners: tuple[int, ...] = (0,)) -> str | None:
     """Something the root command would run that not only root can change, or
     None. Checks the interpreter, its settings, every import folder and the app."""
@@ -104,7 +121,10 @@ def changeable_path(python: str, owners: tuple[int, ...] = (0,)) -> str | None:
     exe, package = Path(python), Path(corecycler.__file__).parent
     if not exe.exists():
         return str(exe)
-    for p in (exe, exe.with_name("pyvenv.cfg"), exe.parent.parent / "pyvenv.cfg", package, *sys.path):
+    for p in (exe, exe.with_name("pyvenv.cfg"), exe.parent.parent / "pyvenv.cfg", package):
+        if found := _changeable_part(p, owners):
+            return found
+    for p in _import_folders(python):  # asked only now: nobody else can have changed the interpreter
         if found := _changeable_part(p, owners):
             return found
     for folder, folders, files in os.walk(package):

@@ -15,7 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import as_user, fix_sudo_ownership, hand_back_tree, user_home
+from corecycler.config import user_db
+from corecycler.config.paths import as_user, fix_sudo_ownership, hand_back_tree, mkdir_for_user, user_home
 
 if TYPE_CHECKING:
     from corecycler.tuner.state import CoreState, TunerSession
@@ -168,7 +169,7 @@ class HistoryDB:
     def __init__(self, db_path: str | Path = DEFAULT_DB_PATH) -> None:
         self._db_path = Path(db_path)
         if str(self._db_path) != ":memory:":
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_for_user(self._db_path.parent)
             # A sudo run opens the shared database with the user's own rights, so the
             # next non-sudo run can write it. Files an older run left to root go back first.
             hand_back_tree(self._db_path)
@@ -183,7 +184,7 @@ class HistoryDB:
         )
 
     def _open(self) -> None:
-        self.__conn = sqlite3.connect(
+        self.__conn = user_db.connect(
             str(self._db_path),
             isolation_level=None,  # autocommit
         )

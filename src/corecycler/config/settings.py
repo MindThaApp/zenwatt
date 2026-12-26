@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from corecycler.engine.backends.base import FFTPreset, StressMode
 
-from .paths import atomic_write, user_home
+from .paths import atomic_write, mkdir_for_user, user_home
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -181,7 +181,7 @@ def _migrated_stop_temp(raw_profiles: object, active_idx: object) -> int | None:
 
 def save_settings(settings: AppSettings) -> None:
     """Save settings to disk."""
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(CONFIG_DIR)
     settings_file = CONFIG_DIR / "settings.json"
 
     data = asdict(settings)
@@ -196,7 +196,7 @@ def load_profile(path: Path) -> TestProfile:
 
 def save_profile(profile: TestProfile, path: Path) -> None:
     """Save a test profile to a JSON file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(path.parent)
     atomic_write(path, json.dumps(asdict(profile), indent=2))
 
 
@@ -217,7 +217,7 @@ def save_co_profile(
         "source": source,
         "offsets": {str(k): v for k, v in sorted(offsets.items())},
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(path.parent)
     atomic_write(path, json.dumps(data, indent=2))
 
 

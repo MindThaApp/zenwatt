@@ -18,6 +18,7 @@ an existing file.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
@@ -31,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import as_user, fix_sudo_ownership, mkdir_for_user, user_home
+from corecycler.config.paths import as_user, in_users_hands, mkdir_for_user
 from corecycler.power import core_limits, os_power_mode
 from corecycler.power.zensmu import SIDECAR_SUFFIX, unique_path
 
@@ -578,13 +579,6 @@ def trash(
 # --- export and import ----------------------------------------------------------
 
 
-def _under(path: Path, folder: Path) -> bool:
-    try:
-        return path.resolve().is_relative_to(folder.resolve())
-    except OSError:
-        return False
-
-
 def bundle_name(toml: Path) -> str:
     return toml.stem + BUNDLE_SUFFIX
 
@@ -606,22 +600,22 @@ def export_bundle(toml: Path, dest: Path, overwrite: bool = False) -> tuple[bool
     except OSError as e:
         return False, f"Could not read the profile: {e}"
     tmp = dest.with_name(f".{dest.name}.tmp")
-    try:
-        with open(tmp, "xb") as f:  # "x": a stray temp file of the same name is left alone
-            f.write(buf.getvalue())
-    except OSError as e:
-        return False, f"Could not write {dest.name}: {e}"
-    if _under(dest, user_home()):
-        fix_sudo_ownership(tmp)  # our new temp file; it becomes the export
-    try:
-        if overwrite:
-            os.replace(tmp, dest)
-        else:
-            os.link(tmp, dest)  # fails rather than overwrite a file made meanwhile
-    except OSError as e:
-        return False, f"Could not write {dest.name}: {e}"
-    finally:
-        tmp.unlink(missing_ok=True)  # only the temp file made above
+    # In the user's folders with only their rights: a link they placed leads nowhere new.
+    with as_user() if in_users_hands(dest) else contextlib.nullcontext():
+        try:
+            with open(tmp, "xb") as f:  # "x": a stray temp file of the same name is left alone
+                f.write(buf.getvalue())
+        except OSError as e:
+            return False, f"Could not write {dest.name}: {e}"
+        try:
+            if overwrite:
+                os.replace(tmp, dest)
+            else:
+                os.link(tmp, dest)  # fails rather than overwrite a file made meanwhile
+        except OSError as e:
+            return False, f"Could not write {dest.name}: {e}"
+        finally:
+            tmp.unlink(missing_ok=True)  # only the temp file made above
     return True, f"Exported to {dest}"
 
 

@@ -7,7 +7,7 @@ import re
 import textwrap
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import atomic_write
+from corecycler.config.paths import atomic_write, rights_for
 from corecycler.engine.backends import register_backend
 
 from .base import (
@@ -266,12 +266,13 @@ class MprimeBackend(StressBackend):
         # On failure, preserve results.txt/prime.log for post-mortem — but RENAMED,
         # so a later run in the same work dir can never re-parse the old error as
         # its own.
-        if preserve_on_error:
-            for f in ("results.txt", "prime.log"):
+        with rights_for(work_dir / "results.txt"):
+            if preserve_on_error:
+                for f in ("results.txt", "prime.log"):
+                    p = work_dir / f
+                    if p.exists():
+                        p.replace(work_dir / f"failed-{f}")
+            for f in ("prime.txt", "local.txt", "prime.log", "results.txt", "prime.spl"):
                 p = work_dir / f
                 if p.exists():
-                    p.replace(work_dir / f"failed-{f}")
-        for f in ("prime.txt", "local.txt", "prime.log", "results.txt", "prime.spl"):
-            p = work_dir / f
-            if p.exists():
-                p.unlink()
+                    p.unlink()

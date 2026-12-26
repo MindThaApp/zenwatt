@@ -164,14 +164,14 @@ def _remember(group: str, values: dict) -> None:
     values = {k: v for k, v in values.items() if v is not None}
     if not values:
         return
-    from corecycler.config.paths import atomic_write
+    from corecycler.config.paths import atomic_write, mkdir_for_user
 
     data = _load_remembered()
     data.setdefault(group, {}).update(values)
     data["boot_id"] = _boot_id()
     path = _remembered_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(path.parent)
         atomic_write(path, json.dumps(data, indent=2, sort_keys=True))
     except OSError as e:
         log.info("ZenSMU values not remembered: %s", e)

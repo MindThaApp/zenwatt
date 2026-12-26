@@ -128,6 +128,11 @@ class AccessState:
         return self.helper_installed and not self.helper_current
 
     @property
+    def update_text(self) -> str:
+        """Another copy is only called an update where nobody but root could have changed it."""
+        return "helper update available" if source_protected() else "another helper version is installed"
+
+    @property
     def needs_restart(self) -> bool:
         """Setup is done, but this login session predates the group."""
         return not self.is_root and self.setup_done and not self.process_in_group
@@ -137,7 +142,7 @@ class AccessState:
         if self.is_root:
             return "Running as root: full hardware access"
         if self.ready:
-            extra = " (helper update available)" if self.update_available else ""
+            extra = f" ({self.update_text})" if self.update_available else ""
             return f"Hardware access set up (group zenwatt){extra}"
         if self.needs_restart:
             return "Read-only until ZenWatt restarts (new group zenwatt)"

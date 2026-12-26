@@ -242,7 +242,10 @@ def _listen_for_launches(socket_path: str, show):
     """Call *show* whenever another launch finds this instance running. Needs the instance lock."""
     from PySide6.QtNetwork import QLocalServer
 
-    QLocalServer.removeServer(socket_path)  # left by a crash; the lock proves nobody listens
+    from corecycler.config.paths import as_user
+
+    with as_user():
+        QLocalServer.removeServer(socket_path)  # left by a crash; the lock proves nobody listens
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
 
@@ -252,7 +255,9 @@ def _listen_for_launches(socket_path: str, show):
             show()
 
     server.newConnection.connect(_on_connection)
-    if not server.listen(socket_path):
+    with as_user():
+        listening = server.listen(socket_path)
+    if not listening:
         print(f"corecycler: cannot listen for further launches: {server.errorString()}", file=sys.stderr)
     return server
 
@@ -342,7 +347,7 @@ def setup_logging() -> None:
     try:
         from logging.handlers import RotatingFileHandler
 
-        from corecycler.config.paths import as_user, hand_back_tree, user_home
+        from corecycler.config.paths import as_user, hand_back_tree, mkdir_for_user, user_home
 
         class UserLog(RotatingFileHandler):
             """Opened with the user's own rights, also when root rotates it."""
@@ -352,7 +357,7 @@ def setup_logging() -> None:
                     return super()._open()
 
         log_dir = user_home() / ".local" / "share" / "corecycler" / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(log_dir)
         hand_back_tree(log_dir / "corecycler.log")
         file_handler = UserLog(log_dir / "corecycler.log", maxBytes=5_000_000, backupCount=3)
         file_handler.setLevel(logging.DEBUG)
@@ -452,15 +457,12 @@ def main() -> int:
     app._zoom = zoom.install(app, base_scale, zoom_percent)
 
     # One instance only — two engines would fight over the SMU.
-    from PySide6.QtCore import QLockFile
-
     from corecycler.config.paths import user_home
+    from corecycler.service import acquire_app_lock
 
-    lock_dir = user_home() / ".local" / "share" / "corecycler"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    instance_lock = QLockFile(str(lock_dir / "corecycler.lock"))
-    instance_socket = str(lock_dir / "corecycler.sock")
-    if not instance_lock.tryLock(0):
+    instance_socket = str(user_home() / ".local" / "share" / "corecycler" / "corecycler.sock")
+    instance_lock = acquire_app_lock()
+    if instance_lock is None:
         if _ask_running_instance(instance_socket):
             return 0
         print("corecycler: another instance is already running.", file=sys.stderr)

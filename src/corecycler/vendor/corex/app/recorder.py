@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import csv
 import json
-import sqlite3
 import time
 import zlib
 from pathlib import Path
 
-from corecycler.config.paths import as_user, hand_back_tree, monitor_data_dir
+from corecycler.config import user_db
+from corecycler.config.paths import as_user, hand_back_tree, mkdir_for_user, monitor_data_dir
 
 from corecycler.vendor.corex.core.model import Kind, Snapshot, UNITS
 
@@ -31,13 +31,12 @@ def data_dir() -> Path:
 class Recorder:
     def __init__(self, path: Path | None = None, keep_days: int = 30):
         self.path = path or data_dir() / "history.db"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(self.path.parent)
         hand_back_tree(self.path)
         self.keep_days = keep_days
-        with as_user():
-            self.db = sqlite3.connect(self.path)
-            self.db.execute("CREATE TABLE IF NOT EXISTS sensors (num INTEGER PRIMARY KEY, id TEXT UNIQUE, "
-                            "label TEXT, kind TEXT, device TEXT)")
+        self.db = user_db.connect(self.path)
+        self.db.execute("CREATE TABLE IF NOT EXISTS sensors (num INTEGER PRIMARY KEY, id TEXT UNIQUE, "
+                        "label TEXT, kind TEXT, device TEXT)")
         self.db.execute("CREATE TABLE IF NOT EXISTS minutes (ts INTEGER PRIMARY KEY, data BLOB)")
         self.db.commit()
         # reading id -> [num, label, kind, device]

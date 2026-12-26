@@ -61,6 +61,13 @@ build_smu() (
   sudo make -C "$src" dkms-install
 )
 
+warn_ref_unused() {
+  if [ -n "${RYZEN_SMU_REF:-}" ] && ! grep -qF "$SMU_REF" "$SMU_CONF" 2>/dev/null; then
+    warn "RYZEN_SMU_REF was not used: a driver is already installed. To replace it, remove it first:"
+    warn "  sudo dkms remove $(dkms status ryzen_smu | head -n 1 | cut -d, -f1 | tr -d ' ') --all"
+  fi
+}
+
 install_smu() {
   if ! grep -q AuthenticAMD /proc/cpuinfo; then
     say "ryzen_smu skipped: this is not an AMD CPU"
@@ -69,15 +76,13 @@ install_smu() {
   say "ryzen_smu kernel driver (asks for your password)"
   if smu_built; then
     echo "Already installed for kernel $(uname -r)."
-    if [ -n "${RYZEN_SMU_REF:-}" ] && ! grep -qF "$SMU_REF" "$SMU_CONF" 2>/dev/null; then
-      warn "RYZEN_SMU_REF was not used: a driver is already installed. To replace it, remove it first:"
-      warn "  sudo dkms remove $(dkms status ryzen_smu | head -n 1 | cut -d, -f1 | tr -d ' ') --all"
-    fi
+    warn_ref_unused
   else
     command -v apt-get >/dev/null || die "this step needs apt. See the ryzen_smu section of docs/installation.md"
     sudo apt-get install -y git dkms build-essential "linux-headers-$(uname -r)"
     if dkms status ryzen_smu 2>/dev/null | grep -q .; then
       # Known to DKMS from an earlier kernel: build it for this one.
+      warn_ref_unused
       sudo dkms autoinstall -k "$(uname -r)"
     else
       build_smu

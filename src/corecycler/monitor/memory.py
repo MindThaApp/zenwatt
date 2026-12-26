@@ -253,15 +253,14 @@ class SPD5118Reader:
     def is_available(self) -> bool:
         return len(self._devices) > 0
 
-    def read_temperatures(self) -> list[float]:
-        """Read temperature from each SPD5118 device (Celsius)."""
-        temps: list[float] = []
+    def read_temperatures(self) -> list[float | None]:
+        """Temperature of each SPD5118 device (Celsius), None for one that gives none now."""
+        temps: list[float | None] = []
         for dev in self._devices:
-            temp_file = dev / "temp1_input"
-            if temp_file.exists():
-                with contextlib.suppress(ValueError, OSError):
-                    raw = int(temp_file.read_text().strip())
-                    temp_c = raw / 1000.0
-                    if -40.0 <= temp_c <= 125.0:  # SPD5118 sensor range
-                        temps.append(temp_c)
+            temp_c = None
+            with contextlib.suppress(ValueError, OSError):
+                read = int((dev / "temp1_input").read_text().strip()) / 1000.0
+                if -40.0 <= read <= 125.0:  # SPD5118 sensor range
+                    temp_c = read
+            temps.append(temp_c)
         return temps
