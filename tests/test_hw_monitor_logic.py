@@ -12,6 +12,7 @@ import pytest
 from corecycler.monitor import gpu_metrics, hw_source, hw_view, limits
 from corecycler.vendor.corex.core.engine import Engine
 from corecycler.vendor.corex.core.sysfs import Roots
+from corecycler.vendor.corex.ui import pick
 
 
 def make_blob(package=18021, gpu=2919, cpu=4690, cores=None, fmt=3, content=0, size=264):
@@ -243,16 +244,50 @@ class TestSourceAndRows:
         assert {r.key for r in hw_view.limit_rows(snap)} == {"stapm", "slow", "ppt", "apu_slow"}
 
     def test_no_amdgpu_and_no_zensmu_means_no_power_device(self, tmp_path):
-        src = hw_source.PowerSource(None, None, drm_root=str(tmp_path / "none"))
+        src = hw_source.PowerSource(None, None, drm_root=str(tmp_path / "none"), smu_root=tmp_path / "none")
         eng = Engine(roots=fake_system(tmp_path), extras=[src])
         snap = eng.sample(now=1.0)
         assert snap.device("power") is None and snap.device("cpu") is not None
         assert hw_view.split_view(snap) is None and hw_view.limit_rows(snap) == []
 
+    @pytest.mark.parametrize(
+        ("version", "watts", "limit", "expected"),
+        [
+            (0x620205, 110.5, 162.0, (110.5, 162.0)),
+            (0x620205, 110.5, 0.0, (110.5, None)),  # a limit that cannot be real is left out
+            (0x620205, float("nan"), 162.0, None),
+            (0x620205, 5000.0, 162.0, None),
+            (0x540104, 110.5, 162.0, None),  # power header unknown for this generation
+        ],
+    )
+    def test_a_desktop_cpu_gets_its_package_power_from_ryzen_smu(self, tmp_path, version, watts, limit, expected):
+        smu = tmp_path / "smu"
+        smu.mkdir()
+        floats = [0.0] * 420
+        floats[2], floats[3] = limit, watts
+        (smu / "pm_table").write_bytes(struct.pack("<420f", *floats))
+        (smu / "pm_table_version").write_bytes(struct.pack("<I", version))
+        src = hw_source.PowerSource(None, None, drm_root=str(tmp_path / "none"), smu_root=smu)
+        snap = Engine(roots=fake_system(tmp_path), extras=[src]).sample(now=1.0)
+        assert snap.device("power") is None
+        assert [d.id for d in snap.devices].count("cpu") == 1
+        dev = snap.device("cpu")
+        names = [g.name for g in dev.groups]
+        if expected is None:
+            assert "Power" not in names
+            return
+        assert names[:2] == ["Temperatures", "Power"] and "Load" in names
+        assert dev.reading(hw_source.CPU_PACKAGE_ID).value == pytest.approx(expected[0])
+        held = dev.reading(hw_source.CPU_LIMIT_ID)
+        assert (held.value if held else None) == expected[1]
+        assert [hw_source.CPU_PACKAGE_ID] in pick.tiles(dev)
+        assert pick.summary(dev).endswith(pick.format_reading(dev.reading(hw_source.CPU_PACKAGE_ID)))
+        assert ("cpu", [hw_source.CPU_PACKAGE_ID]) in pick.overview_tiles(snap)
+
     def test_unsupported_metrics_format_hides_the_split_only(self, tmp_path):
         metrics = tmp_path / "gpu_metrics"
         metrics.write_bytes(make_blob(fmt=2))
-        src = hw_source.PowerSource(metrics, FakePoller(TestLimits.DATA))
+        src = hw_source.PowerSource(metrics, FakePoller(TestLimits.DATA), smu_root=tmp_path / "none")
         snap = Engine(roots=fake_system(tmp_path), extras=[src]).sample(now=1.0)
         assert hw_view.split_view(snap) is None
         assert len(hw_view.limit_rows(snap)) == 4
@@ -270,7 +305,9 @@ class TestSourceAndRows:
         assert hw_view.core_rows(snap, None) == []
 
     def test_heat_badge_from_snapshot(self, tmp_path):
-        src = hw_source.PowerSource(None, FakePoller(TestLimits.DATA), drm_root=str(tmp_path / "none"))
+        src = hw_source.PowerSource(
+            None, FakePoller(TestLimits.DATA), drm_root=str(tmp_path / "none"), smu_root=tmp_path / "none"
+        )
         snap = Engine(roots=fake_system(tmp_path, tctl_milli=95000), extras=[src]).sample(now=1.0)
         st = limits.limit_state(hw_view.limit_rows(snap), hw_view.find_tctl(snap))
         assert st.kind == limits.HEAT

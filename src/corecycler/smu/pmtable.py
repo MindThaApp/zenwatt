@@ -253,6 +253,19 @@ def read_power_limits(
     )
 
 
+def read_package_power(sysfs_path: Path = SYSFS_BASE) -> tuple[float, float | None] | None:
+    """(package W, PPT limit W or None) from the PM table, or None if it cannot be trusted.
+
+    World-readable, unlike the RAPL energy counter. Only the generations whose
+    power header is known decode to a value above zero.
+    """
+    data = PMTableReader(sysfs_path=sysfs_path).read()
+    if data is None or not math.isfinite(data.package_power_w) or not 0.0 < data.package_power_w <= _PPT_MAX_W:
+        return None
+    limit = data.ppt_limit_w
+    return data.package_power_w, limit if math.isfinite(limit) and _PPT_MIN_W <= limit <= _PPT_MAX_W else None
+
+
 # ===========================================================================
 # FCLK:UCLK ratio computation
 # ===========================================================================
