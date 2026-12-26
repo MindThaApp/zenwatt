@@ -42,6 +42,8 @@ def test_the_bar_shows_each_line_once_and_can_be_closed():
     assert not bar.isHidden() and bar.text.text() == "one\ntwo"
     bar.close_btn.click()
     assert bar.isHidden()
+    bar.add("late")
+    assert bar.text.text() == "late"
 
 
 @pytest.mark.parametrize(
@@ -50,6 +52,7 @@ def test_the_bar_shows_each_line_once_and_can_be_closed():
         (None, False),
         ("Lifted the per-core CPU clock limits left over from an earlier boot.", False),
         ("CPU clock limit 4000 MHz (Fmax below the firmware floor) kept in force.", False),
+        ("Lifted the CPU clock limit 4000 MHz: it is from an earlier boot.", False),
         ("Restored CPU clock limits (scaling_max_freq) left capped by an earlier run.", True),
         ("CPU clock limits left capped by an earlier run could not be restored; see /x.", True),
     ],
@@ -61,6 +64,7 @@ def test_only_what_the_user_should_know_is_said(line, said):
 def test_a_skipped_boot_value_and_a_paused_check_are_said(monkeypatch):
     status = boot_profile.BootProfileStatus("Daily", core_co={0: -10})
     monkeypatch.setattr(boot_profile.BootProfile, "status", lambda _s: status)
+    monkeypatch.setattr(boot_profile.BootProfile, "has_units", lambda _s: True)
     monkeypatch.setattr(boot_profile, "co_guard_tripped", lambda: True)
     monkeypatch.setattr(igpu_boot.IgpuBoot, "status", lambda _s: igpu_boot.BootStatus(True, 2600, paused=True))
     skipped, paused = sn.boot_notes()
@@ -71,10 +75,19 @@ def test_a_skipped_boot_value_and_a_paused_check_are_said(monkeypatch):
     assert sn.boot_notes() == []
 
 
+def test_no_note_about_what_is_not_installed(monkeypatch):
+    status = boot_profile.BootProfileStatus("Daily", core_co={0: -10})
+    monkeypatch.setattr(boot_profile.BootProfile, "status", lambda _s: status)
+    monkeypatch.setattr(boot_profile, "co_guard_tripped", lambda: True)
+    for off in (igpu_boot.BootStatus(False, 2600, paused=True), igpu_boot.BootStatus(True, 2600, 0, paused=True)):
+        monkeypatch.setattr(igpu_boot.IgpuBoot, "status", lambda _s, off=off: off)
+        assert sn.boot_notes() == []
+
+
 def test_the_window_says_that_a_stress_test_was_cut_off(monkeypatch, tmp_path, db):  # noqa: F811
     monkeypatch.setattr(db, "recover_incomplete_runs", lambda: [(1, "2026-01-01")])
     win = _build(monkeypatch, tmp_path, db=db)
-    assert "stopped during a stress test" in win.start_notes.text.text()
+    assert "stress test was cut off" in win.start_notes.text.text()
 
 
 def test_the_igpu_page_hands_its_start_lines_to_the_bar():
@@ -142,8 +155,10 @@ def test_an_undervolt_check_leaves_the_record_of_an_earlier_run(smu):
     before = CoresBefore().load()
     write = co_effect.RecordedWriter(smu)
     write({0: -10})
+    write({0: -20})
     write.done()
-    assert CoresBefore().load() == before
+    after = CoresBefore().load()
+    assert all(after[k] == before[k] for k in ("session", "before", "wrote", "finished", "first"))
 
 
 def test_the_timed_re_apply_stays_out_of_an_undervolt_check(smu):
@@ -199,6 +214,7 @@ def test_a_check_that_cannot_put_back_leaves_the_record(smu, monkeypatch):
 def test_the_bar_asks_zensmu_when_its_guard_cannot_be_seen(monkeypatch):
     status = boot_profile.BootProfileStatus("Daily", core_co={0: -10})
     monkeypatch.setattr(boot_profile.BootProfile, "status", lambda _s: status)
+    monkeypatch.setattr(boot_profile.BootProfile, "has_units", lambda _s: True)
     monkeypatch.setattr(igpu_boot.IgpuBoot, "status", lambda _s: igpu_boot.BootStatus(False, None))
     monkeypatch.setattr(boot_profile, "co_guard_tripped", lambda: False)
     guard = MagicMock()

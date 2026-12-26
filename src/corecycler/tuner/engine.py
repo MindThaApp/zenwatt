@@ -636,6 +636,7 @@ class TunerEngine(QObject):
             for core_id, val in self._smu.get_co_offsets(cores).items():
                 if val is not None:
                     current_offsets[core_id] = val
+            self._cores_before.clear_settled(self._smu)
             left = self._cores_before.earlier(current_offsets)
             if left:  # a value under test when a run broke off is nobody's choice
                 current_offsets.update(left)
@@ -4919,7 +4920,10 @@ class TunerEngine(QObject):
                 log.exception("CO journal not written for core %d; putting %d back anyway", core_id, value)
         log.debug("CO write: core=%d value=%d survived=%s", core_id, value, survived)
         self._co_applied[core_id] = None  # a refused or unconfirmed write may still have arrived
-        return self._smu.set_co_offset(core_id, value)
+        ok = self._smu.set_co_offset(core_id, value)
+        if ok is True and self._session_id is not None and not is_dry(self._smu):
+            self._cores_before.arrived({core_id: value})
+        return ok
 
     def _record_cores_before(self, core_id: int, value: int) -> None:
         """Keep what the cores held before this run, and what it writes, for a crash of ZenWatt."""

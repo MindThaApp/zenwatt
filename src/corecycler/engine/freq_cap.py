@@ -682,7 +682,8 @@ def _undo_stale_caps(capper: FreqCapper, rec: _Record, keep_ceiling, failed: str
             # Only the ceiling goes: this boot's per-core limits stay in force.
             if not (capper.clear_ceiling() and capper.restore()):
                 return failed
-            return f"Lifted the CPU clock limit {rec.ceiling // 1000} MHz: its Fmax is no longer in force."
+            why = "its Fmax is no longer in force" if rec.boot_id == _boot_id() else "it is from an earlier boot"
+            return f"Lifted the CPU clock limit {rec.ceiling // 1000} MHz: {why}."
         lines.append(f"CPU clock limit {rec.ceiling // 1000} MHz (Fmax below the firmware floor) kept in force.")
     # Offline CPUs are skipped and stay recorded: only online ones count as restored.
     online = {c for c in rec.originals if not capper.offline(c)}

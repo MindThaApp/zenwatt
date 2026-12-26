@@ -704,8 +704,10 @@ class IgpuTab(QWidget):
             # No password prompt while the window opens.
             # Not while a CPU run's tested values may be set: the bar over the pages comes first.
             free = ok and not CoresBefore().pending()
-            for line in limits.put_back(ask=False)[1] if power and free else ():
-                self._note(line)
+            if power and free:
+                back, lines = limits.put_back(ask=False)
+                for line in lines:  # what is left has its own bar, with Put back
+                    (self._note if back else self._append)(line)
             clock = igt.put_clock_back(st, boot) if clocked else ""
             if clock:
                 self._note(clock)

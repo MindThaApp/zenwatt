@@ -25,6 +25,26 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-26 your latest core values win)
+
+- After an undervolt check that was cut off, Reset to stock or Reset to boot on
+  Power & Clocks is the last word: the values from before the check are not
+  offered or sent again. This also holds on processors whose values cannot be
+  read back, and for a reset made outside ZenWatt where it can be told apart.
+- It stays that way after sleep, for the next check or tuning run, and with a
+  full disk. After a Rollback, which can bring a tested value back, the bar is
+  shown again.
+- Reset to stock, Reset to boot and Rollback are refused while a tuning run or
+  undervolt check holds the cores.
+- A second check that is cut off, and a value the processor did not replace, are
+  now on record too.
+- Where every core was at 0 when the check was cut off, the bar also has
+  **Keep 0**.
+- The bar appears at once when a check could not put the values back, and a
+  check that could change nothing leaves no record behind.
+- Notes at the start: a closed note stays closed, power limits are reported once,
+  and nothing is said about boot settings that are not installed or turned off.
+
 ### Fixed (2026-12-26 questions before something is lost)
 
 - Choosing a shorter time under **Keep history for** asks before it deletes the

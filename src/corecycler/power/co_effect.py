@@ -334,39 +334,51 @@ class RecordedWriter:
         from corecycler.tuner.cores_before import CoresBefore
 
         self._smu, self._record = smu, CoresBefore()
-        # What an unfinished run left there is not ours to change.
-        self._ours = not self._record.pending()
-        self._held: dict[int, int] | None = None
+        self._held: dict[int, int | None] | None = None
+        self._start: dict[int, int | None] = {}
+        self._left: set[int] = set()  # cores that hold what an earlier unfinished run left
+
+    def _begin(self, cores: Iterable[int]) -> None:
+        cores = list(cores)
+        self._record.clear_settled(self._smu)
+        pending, rec = self._record.pending(), self._record.load() or {}
+        try:
+            others = self._record.begin(rec.get("session", 0) if pending else 0, self._smu, cores)
+        except OSError as e:
+            raise CoEffectError(f"The values set now could not be saved first: {e}") from e
+        self._record.over()  # not "ours": the timed re-apply must not write in between
+        self._start = self._record.now(self._smu, cores)
+        self._left = set(self._record.earlier(self._start))
+        self._held = {}
+        for core, value in others.items():  # what a sleep took from a finished run
+            if self._smu.set_co_offset(core, value):
+                self._record.forget(core)
 
     def __call__(self, values: dict[int, int]) -> bool:
         values = dict(sorted(values.items()))
-        if self._ours:
-            if self._held is None:
-                try:
-                    others = self._record.begin(0, self._smu, values)
-                except OSError as e:
-                    raise CoEffectError(f"The values set now could not be saved first: {e}") from e
-                self._record.over()  # not "ours": the timed re-apply must not write in between
-                self._held = {}
-                for core, value in others.items():  # what a sleep took from a finished run
-                    if self._smu.set_co_offset(core, value):
-                        self._record.forget(core)
-            for core, value in values.items():
-                self._record.writing(core, value, self._held.get(core))
-                self._held[core] = value
-        return not self._smu.set_co_offsets(values)
+        if self._held is None:
+            self._begin(values)
+        for core, value in values.items():
+            self._record.writing(core, value, self._held.get(core))
+            self._held[core] = None  # a refused write may still have arrived
+        failed = self._smu.set_co_offsets(values)
+        taken = {c: v for c, v in values.items() if c not in failed}
+        self._held.update(taken)
+        self._record.arrived(taken)
+        return not failed
+
+    def holds(self, values: dict[int, int]) -> bool:
+        """The cores have these values already, whatever became of the write."""
+        return self._smu.trust_writes is not True and self._smu.get_co_offsets(sorted(values)) == values
 
     def before(self) -> dict[int, int]:
         """What the cores held before the check, where that could be read."""
-        if self._held is None:
-            return {}
-        was = (self._record.load() or {}).get("before", {})
-        return {c: v for c in self._held if type(v := was.get(str(c))) is int}
+        return {c: v for c, v in self._start.items() if v is not None}
 
     def done(self) -> None:
-        """Every core is back at its earlier value."""
+        """Every core is back at its earlier value. One that an earlier run left untested stays on record."""
         if self._held is not None:
-            self._record.end(self._held, back=True)
+            self._record.end(self._held.keys() - self._left, back=True)
 
 
 def default_writer() -> Callable[[dict[int, int]], bool]:
@@ -526,6 +538,8 @@ def measure_effect(
                 except Exception:
                     log.exception("could not restore CO values")
                     ok = False
+                if not ok and isinstance(write, RecordedWriter):
+                    ok = write.holds(restore)
                 if not ok:
                     res.warnings.append(f"Could not restore the earlier CO values ({restore}). Check them.")
                     log.error("CO restore failed: %s", restore)

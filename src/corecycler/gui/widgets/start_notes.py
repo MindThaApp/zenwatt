@@ -43,8 +43,12 @@ class StartNotes(QWidget):
         self.close_btn.setFlat(True)
         self.close_btn.setFixedWidth(24)
         self.close_btn.setToolTip("Close this message")
-        self.close_btn.clicked.connect(self.hide)
+        self.close_btn.clicked.connect(self._close)
         row.addWidget(self.close_btn)
+        self.hide()
+
+    def _close(self) -> None:
+        self._lines.clear()  # a note that comes later does not bring these back
         self.hide()
 
     def look(self, notes: Callable[[], list[str]]) -> threading.Thread:
@@ -81,13 +85,15 @@ def boot_notes() -> list[str]:
 
     notes = []
     try:
-        boot = BootProfile().status()
-        note = co_skip_note(boot)
-        if note is None and boot.core_co and zensmu_guard_tripped():  # asks ZenSMU where its folder cannot be read
+        profile = BootProfile()
+        boot, on = profile.status(), profile.has_units()
+        note = co_skip_note(boot) if on else None
+        if on and note is None and boot.core_co and zensmu_guard_tripped():  # may ask ZenSMU
             note = ZENSMU_GUARD_NOTE
         if note:
             notes.append(f"Power & Clocks: {note}.")
-        if IgpuBoot().status().paused:
+        igpu = IgpuBoot().status()
+        if igpu.enabled and igpu.check_minutes and igpu.paused:
             notes.append(
                 "Power & Clocks: the timed re-check of the iGPU clock is paused (after Try now, Panic or an "
                 "iGPU test that was cut off). Applying a profile starts it again."

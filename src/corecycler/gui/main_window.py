@@ -366,7 +366,9 @@ class MainWindow(QMainWindow):
         outer.insertWidget(1, self.start_notes)
         if self._crashed_runs:
             self.start_notes.add(
-                "ZenWatt or the PC stopped during a stress test. The test is listed as crashed on the History tab."
+                "A stress test was cut off when ZenWatt or the PC stopped. It is listed as crashed on the History tab."
+                if self._crashed_runs == 1
+                else f"{self._crashed_runs} stress tests were cut off. They are listed as crashed on the History tab."
             )
 
         self._igpu_tab = IgpuTab()
@@ -399,6 +401,7 @@ class MainWindow(QMainWindow):
             clock_guard=self._clock_guard,
             smu=lambda: getattr(self._smu_tab, "smu", None),
         )
+        self._zensmu_tab.cores_changed.connect(self._leftover_cores.refresh)
         self._tabs.addTab(self._zensmu_tab, "Power && Clocks")
         self._tabs.setTabToolTip(
             self._tabs.indexOf(self._zensmu_tab),

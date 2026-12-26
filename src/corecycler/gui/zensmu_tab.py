@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from corecycler import service as svc
 from corecycler.access.leftovers import ZENSMU_UNITS, unit_on
 from corecycler.config.paths import user_home
 from corecycler.config.settings import load_settings
@@ -71,6 +72,8 @@ from corecycler.power.zensmu import (
     shaper_set_args,
 )
 from corecycler.profiles import board_defaults, store
+from corecycler.smu.driver import clear_shadow_file, forget_shadow_file
+from corecycler.tuner.cores_before import CoresBefore, CoresReset, is_dry
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -79,6 +82,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+NOT_NOTED = (
+    "The note of the earlier core values could not be removed (is the disk full?). They may be set again after sleep, "
+    "until you restart the PC."
+)
 _BOOT_NOTE = (
     "This applies at every boot. If the tune crashes during boot, zensmu's boot-loop crash guard "
     "blocks auto-apply on the next boot until you clear it (zensmu profile clear-guard)."
@@ -373,6 +380,7 @@ class ZenSmuTab(QWidget):
     _sample = Signal(object)
     _slow = Signal(object)
     _caps_ready = Signal()
+    cores_changed = Signal()  # the core values, or the record of a run's, may be others now
 
     def __init__(
         self,
@@ -678,6 +686,7 @@ class ZenSmuTab(QWidget):
         from corecycler.gui.co_effect_dialog import CoEffectDialog
 
         CoEffectDialog(self).exec()
+        self.cores_changed.emit()  # it may have ended without putting the values back
 
     def _show_igpu_clock(self, st: IgpuClockState | None, heal: bool = False) -> None:
         """Show the live iGPU clock in the profile editor; with ``heal``, put a
@@ -1036,8 +1045,16 @@ class ZenSmuTab(QWidget):
     def _say(self, msg: str) -> None:
         self._status.setText(msg)
 
-    def _run_confirmed(self, title: str, args: list[str], extra: str = "", refresh_telemetry: bool = True) -> bool:
-        """Preview with zensmu --dry-run, confirm with the user, then write."""
+    def _run_confirmed(
+        self,
+        title: str,
+        args: list[str],
+        extra: str = "",
+        refresh_telemetry: bool = True,
+        cores: Callable[[], str] | None = None,
+    ) -> bool:
+        """Preview with zensmu --dry-run, confirm with the user, then write. ``cores``: the write
+        changes the core values; called after it, before anything else can set them, for a text to add."""
         if not access_dialog.ensure_access(self, "change hardware settings"):
             return False
         extreme = self._extreme.isChecked()
@@ -1049,12 +1066,25 @@ class ZenSmuTab(QWidget):
         answer = QMessageBox.question(self, title, text)
         if answer != QMessageBox.StandardButton.Yes:
             return False
-        ok, msg = self._zen.run_write(args, allow_extreme=extreme)
-        self._say(msg or ("Done" if ok else "Failed"))
+        lock = None
+        if cores is not None:
+            lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
+            if lock is None:
+                self._say("Nothing was changed: a tuning run or undervolt check holds the cores. Stop it first.")
+                return False
+        try:
+            ok, msg = self._zen.run_write(args, allow_extreme=extreme)
+            note = cores() if ok and cores is not None and not is_dry(self._zen) else ""
+        finally:
+            if lock is not None:
+                lock.unlock()
+        self._say(" ".join(x for x in (msg or ("Done" if ok else "Failed"), note) if x))
         if ok:
             if refresh_telemetry:
                 self._poll()
             self._refresh_slow()
+        if cores is not None:
+            self.cores_changed.emit()
         return ok
 
     def _clock_capper(self) -> FreqCapper:
@@ -1270,17 +1300,64 @@ class ZenSmuTab(QWidget):
         )
 
     def _rollback(self) -> None:
-        if self._run_confirmed("Rollback", ROLLBACK, "Restores the state saved before the last change."):
+        text = "Restores the state saved before the last change."
+        if self._run_confirmed("Rollback", ROLLBACK, text, cores=self._cores_rolled_back):
             self._lift_fmax_limit(reset=False)
 
     def _reset_boot(self) -> None:
-        if self._run_confirmed("Reset to boot baseline", RESET_BASELINE, "Restores the boot-time snapshot."):
+        text = "Restores the boot-time snapshot."
+        if self._run_confirmed("Reset to boot baseline", RESET_BASELINE, text, cores=self._cores_at_boot_values):
             self._lift_fmax_limit(reset=True)
 
     def _reset_stock(self) -> None:
         text = "Reverts CO, Shaper, scalar, PBO and APU limits to factory."
-        if self._run_confirmed("Reset to stock", RESET_STOCK, text):
+        if self._run_confirmed("Reset to stock", RESET_STOCK, text, cores=self._cores_at_stock):
             self._lift_fmax_limit(reset=True)
+
+    def _cores_at_stock(self) -> str:
+        """The user's own choice now: nothing from before is sent or offered again."""
+        CoresReset().keep()
+        if not (clear_shadow_file() or forget_shadow_file()):
+            return NOT_NOTED
+        CoresBefore().zeroed()
+        return ""
+
+    def _cores_at_boot_values(self) -> str:
+        CoresReset().keep()
+        now = self._note_live()
+        if now is None:
+            return NOT_NOTED
+        CoresBefore().zeroed(now=now or self._boot_profile.status().core_co)
+        return self._unknown_text(now)
+
+    def _cores_rolled_back(self) -> str:
+        """The state from before the last change can hold what a killed run tested."""
+        CoresReset().bring_back()
+        now = self._note_live()
+        return NOT_NOTED if now is None else self._unknown_text(now)
+
+    def _note_live(self) -> dict[int, int] | None:
+        """ZenSMU set the cores: note what they hold, {} where that cannot be read.
+        None when the old values could not be removed either."""
+        smu = self._smu() if self._smu is not None else None
+        if smu is not None and smu.trust_writes is not True and not is_dry(smu):
+            noted = smu.recorded_co()
+            cores = sorted((noted or {}).keys() | CoresBefore().cores())
+            live = smu.get_co_offsets(cores) if cores else {}
+            if all(type(v) is int for v in live.values()):
+                if noted is not None:
+                    smu.remember_co({**noted, **live}, live)
+                return live
+        return {} if forget_shadow_file() else None
+
+    def _unknown_text(self, now: dict[int, int]) -> str:
+        smu = self._smu() if self._smu is not None else None
+        if now or smu is None or smu.trust_writes is not True:
+            return ""
+        return (
+            "The core values set now cannot be read on this processor, so ZenWatt does not send them again after "
+            "sleep. To have that, set them on the Curve Optimizer page."
+        )
 
     def closeEvent(self, event) -> None:
         self._timer.stop()

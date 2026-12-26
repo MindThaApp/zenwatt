@@ -77,6 +77,17 @@ def clear_shadow_file(path: Path | None = None) -> bool:
     return True
 
 
+def forget_shadow_file(path: Path | None = None) -> bool:
+    """The recorded values no longer say what the cores hold: from now on that is unknown."""
+    path = path or default_shadow_path()
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("Could not remove CO shadow %s: %s", path, exc)
+        return False
+    return True
+
+
 def read_shadow_file(path: Path | None = None) -> dict[int, int]:
     """The shadow's values for this boot ({} when absent, stale or unreadable)."""
     return _recorded(path or default_shadow_path()) or {}

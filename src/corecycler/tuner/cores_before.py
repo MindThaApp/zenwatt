@@ -61,18 +61,23 @@ class CoresBefore(BootRecord):
                 out[int(core)] = [v for v in values if type(v) is int]
         return out
 
-    def _live(self, smu, wrote: dict[int, list[int]]) -> dict[int, int | None]:
+    def _live(self, smu, wrote: Iterable[int]) -> dict[int, int | None]:
         """What the recorded cores hold now. In trust mode without the file of
         written values (a full disk) that is unknown, not 0."""
         if getattr(smu, "trust_writes", False) is True and smu.recorded_co() is None:
             return dict.fromkeys(wrote)
         return self._read(smu, wrote) if wrote else {}
 
+    def now(self, smu, cores: Iterable[int]) -> dict[int, int | None]:
+        """What these cores hold; None: not known."""
+        return self._live(smu, list(cores))
+
     def begin(self, session_id: int, smu, cores: Iterable[int]) -> dict[int, int]:
         """Call before a run's first write. What an unfinished run of this boot
         recorded stays for each core that still holds its value. Returns values
         that other cores must get after a sleep: write them, then :meth:`forget`
         those cores. OSError when it cannot be saved."""
+        self.clear_settled(smu)
         rec = self.load() or {"boot_id": self._boot_id(), "before": {}}
         slept, cores, was = self._slept(rec), set(cores), self._was(rec)
         todo = {c: v for c, v in self.settle(smu).items() if c not in cores}
@@ -90,7 +95,7 @@ class CoresBefore(BootRecord):
             if core not in todo and now is not None and (now not in held or (slept and now == 0)):
                 before.pop(core, None)
                 del wrote[core]
-        new = self._read(smu, missing) if (missing := [c for c in cores if c not in before]) else {}
+        new = self._live(smu, missing) if (missing := [c for c in cores if c not in before]) else {}
         before.update(new)
         wrote.update({c: [] if v is None else [v] for c, v in new.items()})
         # Finished cores tuned again: their value goes back to the older one once a sleep takes its limits.
@@ -139,6 +144,13 @@ class CoresBefore(BootRecord):
         wrote = self._wrote(rec, all_cores=True)
         wrote[core] = list(dict.fromkeys([*(wrote.get(core, []) if now is None else [now]), value]))
         self._try_save({**rec, "wrote": wrote, "finished": sorted(self._finished(rec) - {core})})
+
+    def arrived(self, values: dict[int, int]) -> None:
+        """Call after writes that worked: from now on another value is somebody else's."""
+        rec = self.load()
+        if rec is not None:
+            wrote = {**self._wrote(rec, all_cores=True), **{c: [v] for c, v in values.items()}}
+            self._try_save({**rec, "wrote": wrote})
 
     def woke(self) -> None:
         """The run noticed a sleep and sets its values again."""
@@ -196,8 +208,8 @@ class CoresBefore(BootRecord):
         left = {name: {c: v for c, v in part.items() if c != core} for name, part in parts.items()}
         self._try_save({**rec, **left, "finished": sorted(self._finished(rec) - {core})})
 
-    def zeroed(self, cores: Iterable[int] | None = None) -> None:
-        """Panic set these cores (None: all) to 0: nothing older goes back later. Which values a
+    def zeroed(self, cores: Iterable[int] | None = None, now: dict[int, int] | None = None) -> None:
+        """These cores (None: all) were set to 0, or to ``now``: nothing older goes back later. Which values a
         finished run proved under its own limits only is kept, for Restore last known good."""
         rec = self.load()
         if rec is None:
@@ -208,7 +220,7 @@ class CoresBefore(BootRecord):
         if not wrote:
             self.drop()
             return
-        before = {c: 0 if c in done else was.get(c) for c in wrote}
+        before = {c: (now or {}).get(c, 0) if c in done else was.get(c) for c in wrote}
         first = {c: v for c, v in _ints(rec.get("first")).items() if c in wrote and c not in done}
         self._try_save(
             {**rec, "wrote": wrote, "before": before, "first": first, "finished": sorted(finished & wrote.keys())}
@@ -272,6 +284,11 @@ class CoresBefore(BootRecord):
             return False
         was = self._was(rec)
         return any(v != _target(was.get(c)) for c, held in self._wrote(rec).items() for v in held)
+
+    def cores(self) -> set[int]:
+        """Every core on record."""
+        rec = self.load()
+        return set() if rec is None else set(self._wrote(rec, all_cores=True))
 
     def bound(self) -> set[int]:
         """Cores of this run whose values from before it were proven under an earlier session's limits only."""
@@ -338,7 +355,28 @@ class CoresBefore(BootRecord):
             and v != _target(before[c])
             and not (slept and v == 0)  # what sleep leaves
         }
+        if all(v == 0 for v in live.values()) and any(0 not in values for values in wrote.values()):
+            return None  # all at stock, where the run had another value: somebody reset them
         return Leftover(session, held, {c: before[c] for c in held}) if held else None
+
+    def clear_settled(self, smu) -> None:
+        """Forget the cores that hold nothing of the run any more. Hold the tuner lock.
+        Only where the values can be read, and never those of a run in this process."""
+        rec = self.load()
+        if rec is None or smu is None or getattr(smu, "trust_writes", False) is True or is_dry(smu):
+            return
+        if self._slept(rec) or self.ours():
+            return
+        wrote = self._wrote(rec)
+        live = self._live(smu, wrote)
+        if any(v is None for v in live.values()):
+            return
+        found = self.find(smu)
+        done = wrote.keys() - (found.live.keys() if found else set()) - _ints(rec.get("first")).keys()
+        if done:
+            if (recorded := smu.recorded_co()) is not None:  # else a sleep would bring the run's value back
+                smu.remember_co({**recorded, **{c: live[c] for c in done}}, done)
+            self.end(done)
 
     def put_back(self, smu, found: Leftover) -> list[int]:
         """Write the earlier values; the cores that failed. ``found`` is from :meth:`find`, just now."""
@@ -356,6 +394,27 @@ class CoresBefore(BootRecord):
         if not failed:
             self.end(self._wrote(self.load() or {}), back=True)
         return failed
+
+
+class CoresReset(CoresBefore):
+    """The record a reset settled. A ZenSMU rollback brings the values from before the reset back."""
+
+    NAME = "cores-before-reset.json"
+
+    def keep(self) -> None:
+        """Call before the reset clears the record."""
+        record = CoresBefore()
+        if record.pending() and (rec := record.load()) is not None:
+            self._try_save(rec)
+        else:
+            self.drop()
+
+    def bring_back(self) -> None:
+        """After a rollback: what the run left may be set again."""
+        record, rec = CoresBefore(), self.load()
+        if rec is not None and not record.pending():
+            record._try_save(rec)
+        self.drop()
 
 
 def is_dry(smu) -> bool:

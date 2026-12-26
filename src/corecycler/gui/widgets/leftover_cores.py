@@ -11,13 +11,14 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 from corecycler import service as svc
 from corecycler.gui.style import theme
 from corecycler.tuner import persistence as tp
-from corecycler.tuner.cores_before import CoresBefore, is_dry, values_text
+from corecycler.tuner.cores_before import CoresBefore, is_dry, users_choice, values_text
 from corecycler.tuner.session_limits import LimitsBefore
 
 TIP = (
     "Sets the core values from before the tuning again, then its Fmax and power limits if it changed those. "
     "Limits over 100 W ask for the administrator password."
 )
+KEEP_TIP = "Leaves the cores at 0 (stock) and forgets the values from before."
 BUSY = "Stop the running test first."
 
 
@@ -49,6 +50,10 @@ class LeftoverCores(QWidget):
         self.button = QPushButton("Put back")
         self.button.clicked.connect(self._put_back)
         row.addWidget(self.button)
+        self.keep = QPushButton("Keep 0")
+        self.keep.clicked.connect(self._keep)
+        row.addWidget(self.keep)
+        self.keep.hide()
         self.set_busy(False)
         self.hide()
 
@@ -56,6 +61,8 @@ class LeftoverCores(QWidget):
         self._busy = busy
         self.button.setEnabled(not busy)
         self.button.setToolTip(BUSY if busy else TIP)
+        self.keep.setEnabled(not busy)
+        self.keep.setToolTip(BUSY if busy else KEEP_TIP)
 
     def refresh(self) -> None:
         """Look again. Touches the hardware only to read, and only when a run left a record."""
@@ -67,6 +74,7 @@ class LeftoverCores(QWidget):
             self.hide()
             return
         try:
+            self._record.clear_settled(self._smu)
             found = self._record.find(self._smu)
             if found is not None:
                 self._show(found)
@@ -77,14 +85,23 @@ class LeftoverCores(QWidget):
 
     def _show(self, found, failed: str = "") -> None:
         self._limits_shown = False
+        self.keep.setVisible(bool(found) and bool(found.live) and not any(found.live.values()))
         if found is None:
             self.hide()
             return
         if found.live:
+            if self.keep.isHidden():
+                note = "Values that were not tested yet can crash the PC."
+            else:
+                note = "0 is stock and safe. If you chose it yourself, press Keep 0."
+            if getattr(self._smu, "trust_writes", False) is True:
+                note += (
+                    " They cannot be read back on this processor: if you changed them outside ZenWatt since, "
+                    "do not press Put back."
+                )
             self.text.setText(
                 f"{failed}{_what(found)} ended or was paused without putting the core values back. Still set: "
-                f"{values_text(found.live)}. Before the tuning: {values_text(found.before)}. "
-                "Values that were not tested yet can crash the PC."
+                f"{values_text(found.live)}. Before that: {values_text(found.before)}. {note}"
             )
         else:
             self.text.setText(
@@ -110,12 +127,13 @@ class LeftoverCores(QWidget):
         return found
 
     def _show_limits(self, failed: str = "") -> None:
+        self.keep.hide()
         left = self._left_limits()
         if not left and self._record.unclear(self._smu):
             self._limits_shown = True
             self._say(
-                f"{failed + ' ' if failed else ''}A CPU tuning session ended without cleaning up. Core values it "
-                "tested, and any limits of its own, may still be set. Restart the PC to reset them."
+                f"{failed + ' ' if failed else ''}A CPU tuning or undervolt check ended without cleaning up. "
+                "Core values it tested, and any limits of its own, may still be set. Restart the PC to reset them."
             )
             return
         if not left:
@@ -146,7 +164,24 @@ class LeftoverCores(QWidget):
         else:
             self._say(" ".join(done) or "The limits have changed since the session, so nothing was written.")
 
+    def _keep(self) -> None:
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
+        if lock is None:
+            self._say("Another tuning run holds the cores now, so nothing was changed.")
+            return
+        try:
+            found = self._record.find(self._smu)
+            if found is not None and is_dry(self._smu):
+                self._show(found, "Dry Run is on (Curve Optimizer tab), so nothing was changed. ")
+                return
+            if found is not None and found.live and not any(found.live.values()):
+                users_choice(self._smu, found.live)
+        finally:
+            lock.unlock()
+        self.refresh()
+
     def _say(self, text: str) -> None:
+        self.keep.hide()
         self.text.setText(text)
         self.button.hide()
         self.show()
@@ -179,7 +214,7 @@ class LeftoverCores(QWidget):
                 else:
                     self._show(left, f"Not put back: {names}. ")
                 return
-            lines = [f"The core values from before the tuning were put back: {values_text(found.before)}."]
+            lines = [f"The earlier core values were put back: {values_text(found.before)}."]
             lines += LimitsBefore("cpu").put_back()[1]
             for line in lines:
                 self._log(found.session_id, line)
