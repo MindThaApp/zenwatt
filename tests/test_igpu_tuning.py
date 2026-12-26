@@ -591,6 +591,66 @@ def test_an_error_mid_slot_still_writes_zero(tmp_path):
     assert hw.zen.values[-1] == 0 and hw.zen.values[-2] == 0
 
 
+def test_a_clock_that_a_graphics_reset_changed_is_set_again_before_the_next_test(tmp_path):
+    hw = Hw(tmp_path, floor=-4)
+    hw.cap = 2200
+    st = hw.new()
+    tuner, caps = hw.tuner_for(st), []
+    start = Load.start
+
+    def reset_after(load):
+        caps.append((load.value, hw.cap))
+        start(load)
+        hw.cap = None  # the reset put the clock back to automatic
+
+    tuner._load_factory = lambda mixed: type("L", (Load,), {"start": reset_after})(mixed, hw, st.next_value)
+    assert tuner.run() == igt.COMPLETED
+    assert caps and {cap for _, cap in caps} == {2200}
+
+
+def test_no_test_runs_when_the_session_clock_cannot_be_set_again(tmp_path):
+    hw = Hw(tmp_path)
+    hw.cap = 2200
+    st = hw.new()
+    tuner = hw.tuner_for(st)
+    hw.cap, hw.cap_fail = None, {2200}
+    out = tuner.run_slot(-4, igt.SOAK, 300)
+    assert out.verdict == igt.PAUSE and "2200 MHz" in out.reason and "write refused" in out.reason
+    assert hw.loads == [] and hw.zen.values == [] and st.inflight is None
+
+
+def test_an_igpu_that_could_not_be_set_to_zero_is_remembered(tmp_path):
+    hw = Hw(tmp_path, script={-4: "stop"})
+    st = hw.new()
+    tuner = hw.tuner_for(st)
+    start = Load.start
+
+    def fails_from_here(load):
+        hw.zen.fail_zero = load.value == -4
+        start(load)
+
+    tuner._load_factory = lambda mixed: type("L", (Load,), {"start": fails_from_here})(mixed, hw, st.next_value)
+    tuner.run()
+    left = igt.load_state(hw.path)
+    assert left.not_at_zero == "boot-1" and left.inflight is None
+    hw.zen.fail_zero, hw.script = False, {}
+    assert hw.tuner_for(left).run() == igt.COMPLETED
+    assert igt.load_state(hw.path).not_at_zero == ""
+
+
+def test_a_crash_is_still_counted_when_zero_cannot_be_written_at_resume(tmp_path):
+    hw = Hw(tmp_path)
+    st = hw.new()
+    st.inflight = {"value": -8, "kind": igt.SOAK, "started": 999.0, "boot_id": "boot-0"}
+    hw.zen.fail_zero = True
+    assert hw.tuner_for(st).run() == igt.PAUSED
+    left = igt.load_state(hw.path)
+    assert left.inflight["value"] == -8 and left.not_at_zero == "boot-1"
+    hw.zen.fail_zero = False
+    hw.tuner_for(left).run()
+    assert (igt.SOAK, -8, igt.FAIL) in soaked(igt.load_state(hw.path))
+
+
 def test_zero_write_failure_pauses(tmp_path):
     hw = Hw(tmp_path)
     hw.zen.fail_zero = True

@@ -586,6 +586,8 @@ class IgpuTab(QWidget):
         ):
             return
         ok, text = igt.restore_session_value(st, self._zen_obj())
+        if ok:
+            igt.left_dealt_with()
         self._append(text)
         if not ok:
             QMessageBox.warning(self, "Restore last known good", text)
@@ -613,6 +615,7 @@ class IgpuTab(QWidget):
             lock.unlock()
         self._append(f"Manual iGPU CO {value}: {'done' if ok else msg}")
         if ok:
+            igt.left_dealt_with()
             self.last_igpu_co = value
         else:
             QMessageBox.warning(self, "iGPU Curve Optimizer", msg)
@@ -632,7 +635,9 @@ class IgpuTab(QWidget):
             return
         ok, msg = igt.apply_result(st, self._zen_obj())
         self._append(f"Apply result: iGPU CO {st.result_value}: {'done' if ok else msg}")
-        if not ok:
+        if ok:
+            igt.left_dealt_with()
+        else:
             QMessageBox.warning(self, "Apply result", msg)
 
     # --- helpers ---
@@ -648,8 +653,9 @@ class IgpuTab(QWidget):
         limits = LimitsBefore("igpu")
         rec = limits.load()
         power = rec is not None
-        to_zero = testing or (power and rec.get("igpu_at_zero") is False)
-        if not (testing or clocked or power):
+        left = st is not None and st.not_at_zero == boot
+        to_zero = testing or left or (power and rec.get("igpu_at_zero") is False)
+        if not (to_zero or clocked or power):
             return
         lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:  # someone is tuning right now: theirs to handle
@@ -658,6 +664,9 @@ class IgpuTab(QWidget):
             ok, msg = self._zen_obj().run_write(igt.co_args(0)) if to_zero else (True, "")
             if to_zero and ok:
                 limits.igpu_left(True)
+                igt.left_dealt_with()
+                if st is not None:
+                    st.not_at_zero = ""
             # No password prompt while the window opens.
             # Not while a CPU run's tested values may be set: the bar over the pages comes first.
             free = ok and not CoresBefore().pending()
@@ -678,7 +687,8 @@ class IgpuTab(QWidget):
                 self._append(
                     "The last run could not set the iGPU back to 0: it is at 0 now"
                     if ok
-                    else f"The iGPU could not be set to 0 ({msg}), so the last run's power limits stay set."
+                    else f"The iGPU could not be set to 0 ({msg}); use Panic."
+                    + (" The last run's power limits stay set." if power else "")
                 )
             return
         self._append(

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import json
+import sqlite3
 import time
 import zlib
 from pathlib import Path
@@ -81,14 +82,19 @@ class Recorder:
         if self.db is None:
             return
         if self._acc and self._minute is not None:
-            self.db.execute("INSERT OR REPLACE INTO minutes (ts, data) VALUES (?, ?)",
-                            (self._minute * 60, _pack(self._acc)))
+            row = (self._minute * 60, _pack(self._acc))
             self._acc = {}
+            self.db.execute("INSERT OR REPLACE INTO minutes (ts, data) VALUES (?, ?)", row)
+        self.db.commit()
         now = time.time()
         if now - self._purged > 3600:
-            self.db.execute("DELETE FROM minutes WHERE ts < ?", (int(now - self.keep_days * 86400),))
+            try:                                         # on its own: undoing it takes nothing else along
+                self.db.execute("DELETE FROM minutes WHERE ts < ?", (int(now - self.keep_days * 86400),))
+                self.db.commit()
+            except sqlite3.Error:
+                self.db.rollback()                       # or a later commit would delete after all
+                raise
             self._purged = now
-        self.db.commit()
 
     def older_than(self, days: int) -> tuple[int, float]:
         """How many recorded minutes keeping only `days` would delete, and when the first of them was."""
@@ -97,10 +103,15 @@ class Recorder:
         return count, first or 0.0
 
     def set_keep_days(self, days: int) -> None:
-        """Deletes what is older at once, for good: ask first (see older_than)."""
-        self.keep_days = days
-        self._purged = 0.0
-        self.flush()
+        """Deletes what is older at once, for good: ask first (see older_than).
+        When that fails nothing is deleted, the old time stays and the error is raised."""
+        before = self.keep_days, self._purged, self._acc
+        self.keep_days, self._purged = days, 0.0
+        try:
+            self.flush()
+        except sqlite3.Error:
+            self.keep_days, self._purged, self._acc = before
+            raise
 
     def close(self) -> None:
         if self.db is not None:

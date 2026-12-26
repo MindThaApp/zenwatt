@@ -159,6 +159,7 @@ class IgpuState:
     best: int | None = None  # most aggressive value that passed a soak
     fail_bound: int | None = None  # least aggressive value that failed
     inflight: dict | None = None  # the write-ahead journal: value resident right now
+    not_at_zero: str = ""  # the boot in which a run could not set the iGPU back to 0
     interrupted: dict | None = None  # the slot a stop/pause cut short (a panic counts it failed)
     tests: list[dict] = field(default_factory=list)
     log: list[str] = field(default_factory=list)
@@ -220,6 +221,17 @@ def save_state(state: IgpuState, path: Path | None = None) -> None:
     mkdir_for_user(path.parent)
     state.updated = time.time()
     atomic_write(path, json.dumps(state.to_dict(), indent=1))
+
+
+def left_dealt_with(path: Path | None = None) -> None:
+    """The iGPU value was set on purpose since a run left one: no longer to be set to 0 at the next start."""
+    st = load_state(path)
+    if st is not None and st.not_at_zero:
+        st.not_at_zero = ""
+        try:
+            save_state(st, path)
+        except OSError as e:
+            log.warning("iGPU tuning state not saved: %s", e)
 
 
 def new_session(
@@ -560,8 +572,10 @@ class IgpuTuner:
         """Run until the session completes, fails, pauses or stops. Returns the status."""
         st = self.state
         self._sleep_watch.reset()
+        journal = None
         try:
             if not self._write_zero("before the session"):
+                journal = st.inflight  # not looked at yet: it still counts as failed at the next Resume
                 st.status = PAUSED
                 st.note = f"Could not set the iGPU Curve Optimizer to 0 first: {self._zero_error}"
                 return st.status
@@ -592,7 +606,8 @@ class IgpuTuner:
             zero = self._write_zero("at the end of the run")
             if not zero and st.status == RUNNING:
                 st.status = PAUSED
-            st.inflight = None
+            st.inflight = journal
+            st.not_at_zero = "" if zero else self._boot_id()
             self._leave_clock()
             self._leave_power(zero)
             try:
@@ -658,6 +673,12 @@ class IgpuTuner:
                 "The kernel log cannot be read, or the GPU still reports errors with the iGPU back at 0. "
                 "Nothing was tested; look at the log, then Resume.",
             )
+        # A GPU reset puts the clock back to automatic: never test at another clock than the session's.
+        ok, msg = self._apply_clock(st.igpu_cap_mhz)
+        if not ok:
+            return SlotOutcome(PAUSE, f"The session's iGPU clock ({_clock_text(st.igpu_cap_mhz)}) is not set: {msg}")
+        if msg:
+            self._log(f"Session iGPU max clock set again: {_clock_text(st.igpu_cap_mhz)}")
         st.inflight = {"value": value, "kind": kind, "started": started_wall, "boot_id": self._boot_id(), "mark": mark}
         self._save()  # the journal entry lands BEFORE the value is written
         self._log(f"{kind} at iGPU CO {value} for {seconds / 60:g} min")

@@ -338,3 +338,34 @@ def test_nothing_can_be_changed_until_the_chosen_cards_own_values_are_shown(tab,
     tab.apply()
     _wait(lambda: not tab._reading and not tab._applying)
     assert daemon.written_to == [] and tab._changes == {}
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_nothing_can_be_changed_until_keep_or_revert_is_answered(tab, daemon, monkeypatch, keep):
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive() and not tab._reading)
+    answer, confirm = threading.Event(), tab._client.confirm
+    monkeypatch.setattr(tab._client, "confirm", lambda k: (answer.wait(5), confirm(k)))
+    (tab.keep_btn if keep else tab.revert_btn).click()
+    for w in (tab.keep_btn, tab.revert_btn, tab.apply_btn, tab.settings_box, tab.fan_box, tab.gpu_combo):
+        assert not w.isEnabled()
+    assert "Keeping" in tab.status.text() if keep else "previous settings" in tab.status.text()
+    answer.set()
+    _wait(lambda: tab.keep_btn.isHidden())
+    assert tab.settings_box.isEnabled() and tab.gpu_combo.isEnabled()
+    assert daemon.config.get("power_cap") == (250 if keep else None)
+
+
+def test_a_failed_keep_says_so_and_frees_the_page(tab, daemon, monkeypatch):
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive() and not tab._reading)
+
+    def refused(_keep):
+        raise lact.LactError("no pending config")
+
+    monkeypatch.setattr(tab._client, "confirm", refused)
+    tab.keep_btn.click()
+    _wait(lambda: tab.keep_btn.isHidden())
+    assert "no pending config" in tab.status.text() and tab.settings_box.isEnabled()

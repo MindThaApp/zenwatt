@@ -443,12 +443,14 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
     """zensmu ``co reset`` (cores and iGPU); else per-core 0 through the driver."""
     from corecycler.power import zensmu as zs
     from corecycler.tuner.cores_before import CoresBefore, is_dry
+    from corecycler.tuner.igpu_tuner import left_dealt_with
 
     problems = []
     if zen.available():
         ok, msg = zen.run_write(list(zs.CO_RESET))
         if ok:
             CoresBefore().zeroed()
+            left_dealt_with()
             return True, "every core and the iGPU set to 0 (zensmu co reset)"
         problems.append(f"zensmu co reset failed: {msg}")
     if smu is None:
@@ -473,6 +475,8 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         ok, msg = zen.run_write(zs.co_set_args(igpu=0))
         problems.append("iGPU CO set to 0" if ok else f"iGPU CO not reset: {msg}")
         failed += [] if ok else ["igpu"]
+        if ok:
+            left_dealt_with()
     else:
         problems.append("iGPU CO unchanged (needs zensmu)")
     return not failed, "; ".join(problems)
@@ -618,6 +622,7 @@ def restore_good(
     from corecycler.power import zensmu as zs
     from corecycler.power.igpu_clock import IgpuClock
     from corecycler.service import parse_limits, reapply_limits
+    from corecycler.tuner.igpu_tuner import left_dealt_with
 
     report = Report()
     if lock_holder(state, proc_root) is not None:
@@ -653,6 +658,8 @@ def restore_good(
             ok, msg = zen.run_write(zs.co_set_args(igpu=plan.igpu_co))
             report.add("iGPU Curve Optimizer", ok, f"set to {plan.igpu_co} ({plan.igpu_source})" if ok else msg)
             log.warning("restore good: iGPU CO %s (%s): %s", plan.igpu_co, plan.igpu_source, "ok" if ok else msg)
+            if ok:
+                left_dealt_with()
         except Exception as e:
             report.add("iGPU Curve Optimizer", False, str(e))
     return report

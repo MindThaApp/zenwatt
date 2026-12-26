@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 import time
 
@@ -77,3 +78,56 @@ def test_a_choice_that_deletes_nothing_does_not_ask(dialog, monkeypatch, days):
     asked = _answer(monkeypatch, QMessageBox.StandardButton.No)
     _choose(dialog, days)
     assert not asked and dialog.keep_days == days and _rows(dialog) == 3
+
+
+@pytest.mark.parametrize("locked", ["before", "during"])
+def test_a_locked_history_file_keeps_everything_and_says_so(dialog, monkeypatch, tmp_path, locked):
+    rec, told = dialog.recorder, []
+    rec.db.execute("PRAGMA busy_timeout = 1")
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text: told.append(text))
+    other = sqlite3.connect(tmp_path / "history.db", isolation_level=None)
+    if locked == "before":
+        monkeypatch.setattr(rec, "older_than", lambda _days: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    else:
+        other.execute("BEGIN IMMEDIATE")
+        _answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    rec._minute, rec._acc = int(time.time()) // 60, {"cpu": [1.0, 1, 1.0, 1.0]}
+    monkeypatch.setattr("corecycler.vendor.corex.app.recorder._pack", lambda _acc: b"")
+    _choose(dialog, 7)
+    if locked == "during":
+        other.execute("ROLLBACK")
+    other.close()
+    assert len(told) == 1 and "locked" in told[0] and "Nothing was deleted" in told[0]
+    assert dialog.keep.currentData() == dialog.keep_days == rec.keep_days == 30
+    assert rec._acc  # the minute being recorded is not lost
+    rec.flush()
+    assert _rows(dialog) == 4
+
+
+def test_a_failed_delete_is_not_carried_out_later(dialog, monkeypatch):
+    rec = dialog.recorder
+    real = rec.db
+
+    class CommitFails:
+        """The delete itself works; saving it does not."""
+
+        deleted = False
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def execute(self, sql, *args):
+            self.deleted = self.deleted or sql.startswith("DELETE")
+            return real.execute(sql, *args)
+
+        def commit(self):
+            if self.deleted:
+                raise sqlite3.OperationalError("database is locked")
+            real.commit()
+
+    rec.db = CommitFails()
+    with pytest.raises(sqlite3.OperationalError):
+        rec.set_keep_days(7)
+    rec.db = real
+    real.commit()
+    assert _rows(dialog) == 3 and rec.keep_days == 30

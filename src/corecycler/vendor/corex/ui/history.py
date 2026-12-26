@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import sqlite3
 import time
 
 from pathlib import Path
@@ -122,13 +123,20 @@ class HistoryDialog(QDialog):
 
     def _set_keep(self) -> None:
         days = self.keep.currentData()
-        minutes, first = self.recorder.older_than(days)
-        if minutes and not self._may_delete(minutes, first):
+        try:
+            minutes, first = self.recorder.older_than(days)
+            agreed = not minutes or self._may_delete(minutes, first)
+            if agreed:
+                self.recorder.set_keep_days(days)
+        except sqlite3.Error as e:                        # locked by another program, read-only, damaged
+            agreed = False
+            QMessageBox.warning(self, "History", f"The history file could not be changed: {e}.\n\n"
+                                                 "Nothing was deleted, and the time to keep it stays as it was.")
+        if not agreed:
             with QSignalBlocker(self.keep):
                 self.keep.setCurrentIndex(max(0, self.keep.findData(self.keep_days)))
             return
         self.keep_days = days
-        self.recorder.set_keep_days(self.keep_days)
         self._show_disk()
 
     def _may_delete(self, minutes: int, first: float) -> bool:

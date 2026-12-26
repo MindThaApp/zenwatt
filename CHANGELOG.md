@@ -39,6 +39,14 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - iGPU tuning does not start when the system cannot say for sure which graphics
   are the processor's own. Before, a separate card that was alone could be tested
   in their place on an old kernel.
+- When the sensor history cannot be changed, for example because it is locked, a
+  shorter time to keep it is not taken over, nothing is deleted and a message says why.
+- On the LACT page nothing can be changed while LACT is still answering Keep or Revert.
+- iGPU tuning sets the session's own clock again before each test, because a graphics
+  reset puts it back to automatic. Before, a value could count as proven at a clock
+  it was not tested at.
+- When a tuning run could not set the iGPU back to 0, ZenWatt remembers it and does it
+  at the next start.
 - The install steps for Ubuntu and Debian start with installing git, and say when
   to restart and what the script does not install.
 

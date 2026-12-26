@@ -52,6 +52,7 @@ class LactTab(ServicePage):
         self._is_busy = is_busy
         self._reading = False
         self._applying = False
+        self._confirming = False  # Keep or Revert is on its way to LACT
         self._gpu = ""  # the card the user chose; it stays chosen when it disappears
         self._gpu_name = ""
         self._shown = ""  # the card whose settings are in the boxes
@@ -187,6 +188,7 @@ class LactTab(ServicePage):
                 else:
                     self._say(UNCONFIRMED, bad=True)  # the card disappeared meanwhile
         elif what in ("keep", "revert"):
+            self._confirming = False
             if isinstance(error, lact.LactUnavailable):
                 self._say(f"LACT did not confirm this, so check the settings: {error}", bad=True)
             elif error is not None:
@@ -265,7 +267,7 @@ class LactTab(ServicePage):
         if self._countdown.isActive():
             self._countdown.stop()
             self._say(UNCONFIRMED, bad=True)
-        elif self._changes and not self._applying:
+        elif self._changes and not self._applying and not self._confirming:
             self._say(f"{name} disappeared, so the changes you had not applied were dropped.", bad=True)
         self._changes.clear()
         self._shown = ""
@@ -385,6 +387,8 @@ class LactTab(ServicePage):
 
     def _answer(self, keep: bool) -> None:
         self._countdown.stop()
+        self._confirming = True
+        self._say("Keeping these settings..." if keep else "Putting the previous settings back...")
         self._sync_buttons()
         self._run("keep" if keep else "revert", lambda: self._client.confirm(keep))
 
@@ -393,9 +397,11 @@ class LactTab(ServicePage):
         self.status.setText(text)
 
     def _sync_buttons(self) -> None:
-        waiting, busy = self._countdown_active(), self._is_busy()
+        waiting, busy = self._countdown_active() or self._confirming, self._is_busy()
         self.keep_btn.setVisible(waiting)
         self.revert_btn.setVisible(waiting)
+        self.keep_btn.setEnabled(not self._confirming)
+        self.revert_btn.setEnabled(not self._confirming)
         self.apply_btn.setVisible(not waiting)
         self.undo_btn.setVisible(not waiting)
         shown = self._shown == self._gpu  # else the boxes hold another card's values, or none

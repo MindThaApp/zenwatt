@@ -248,6 +248,41 @@ def test_only_a_run_that_could_not_reset_the_igpu_is_reset_at_start(at_zero):
     assert ("it is at 0 now" in tab.log_view.toPlainText()) is not at_zero
 
 
+@pytest.mark.parametrize("this_boot", [True, False])
+def test_a_run_that_left_the_igpu_off_zero_is_reset_at_start_once(this_boot):
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.status, st.not_at_zero = igt.PAUSED, igt.boot_id() if this_boot else "an-earlier-boot"
+    igt.save_state(st)
+    tab, zen, _ = _tab()
+    assert zen.values == ([0] if this_boot else [])
+    assert ("it is at 0 now" in tab.log_view.toPlainText()) is this_boot
+    if this_boot:
+        assert igt.load_state().not_at_zero == ""
+        assert _tab()[1].values == []
+
+
+def test_a_value_set_on_purpose_is_not_reset_at_the_next_start(monkeypatch):
+    tab, _, _ = _tab()
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.status, st.not_at_zero = igt.PAUSED, igt.boot_id()
+    igt.save_state(st)
+    monkeypatch.setattr(tab, "_ask", lambda *_a: True)
+    monkeypatch.setattr("corecycler.gui.igpu_tab.access_dialog.ensure_access", lambda *_a: True)
+    assert tab.apply_manual(-5)
+    assert _tab()[1].values == []
+
+
+def test_panic_puts_the_igpu_at_zero_so_nothing_is_left():
+    from corecycler import panic
+
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.not_at_zero = igt.boot_id()
+    igt.save_state(st)
+    zen = type("Z", (), {"available": lambda _s: True, "run_write": lambda _s, _a: (True, "Done")})()
+    assert panic._reset_co(zen, None)[0]
+    assert igt.load_state().not_at_zero == ""
+
+
 def test_a_leftover_from_an_earlier_boot_needs_nothing():
     st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
     st.inflight = {"value": -12, "kind": igt.SOAK, "started": 1.0, "boot_id": "an-earlier-boot"}
