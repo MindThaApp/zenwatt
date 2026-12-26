@@ -7,6 +7,8 @@ has alerts set or shows the floating widget. Nothing here reads sensors on the G
 from __future__ import annotations
 
 import copy
+import logging
+import sqlite3
 import sys
 from typing import TYPE_CHECKING
 
@@ -34,6 +36,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from corecycler.vendor.corex.core.model import Snapshot
+
+log = logging.getLogger(__name__)
 
 
 class MonitorController(QObject):
@@ -260,7 +264,12 @@ class MonitorController(QObject):
                     10000,
                 )
             return
-        self.recorder.flush()
+        try:
+            self.recorder.flush()
+        except sqlite3.Error as e:  # locked or damaged: what is there can still be looked at
+            log.warning("the sensor history could not be saved: %s", e)
+            if self.view:
+                self.view.show_message(f"The last minute is not in the history yet: {e}", 10000)
         dlg = HistoryDialog(self.recorder, reading_id or None, self.settings.history_days, self.view)
         dlg.exec()
         if dlg.keep_days != self.settings.history_days:

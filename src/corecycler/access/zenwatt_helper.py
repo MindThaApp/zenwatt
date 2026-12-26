@@ -498,6 +498,8 @@ def tuner_unit_text(owner: str, python: str, pythonpath: str, trust: bool, reapp
         "Type=simple\n"
         f"User={owner}\n"
         "SupplementaryGroups=zenwatt\n"
+        # Its own cgroup, to lock a test to one core: a user's scopes need a login, which ends at logout.
+        "Delegate=cpu cpuset memory pids\n"
         f"{env_lines}"
         f'ExecStart="{path_field(python)}" -m corecycler.main {" ".join(args)}\n'
         "Restart=on-failure\n"

@@ -213,6 +213,8 @@ class LactTab(ServicePage):
                 return devices, gpu, None
             try:
                 return devices, gpu, self._client.read(gpu)
+            except lact.LactUnavailable:  # LACT itself, not this card
+                raise
             except lact.LactError as e:  # only this card: the others can still be chosen
                 return devices, gpu, e
 

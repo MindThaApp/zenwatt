@@ -462,9 +462,9 @@ class FansTab(ServicePage):
         if not driven or self._applying or not self._may_reset(list(driven.values()), list(edited.values())):
             return
         # A reading may have come in while the question was open: only what it named, and still there.
-        for box in [b for k, b in self._boxes.items() if k in driven or k in edited]:
+        for box in [b for k, b in self._boxes.items() if b is driven.get(k) or b is edited.get(k)]:
             box.drop_changes()
-        fans = [b.fan for k, b in self._boxes.items() if k in driven]
+        fans = [b.fan for k, b in self._boxes.items() if b is driven.get(k)]
         self._apply([(f, cc.Plan()) for f in fans if f.controllable and f.plan.mode != cc.AUTO], [])
 
     def _may_reset(self, driven: list[FanBox], edited: list[FanBox]) -> bool:

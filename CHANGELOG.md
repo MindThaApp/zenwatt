@@ -55,6 +55,16 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   Optimizer values also when ZenSMU was removed or one part fails. It then checks what
   is still set at boot and names it. Before, the first failure left the rest on.
 - The Power & Clocks page shows what ZenWatt sets at boot also when ZenSMU was removed.
+- **Continue automatically after a crash** can test again: the background service gets its
+  own place to lock a test to one core. Before, it depended on a desktop login it does not
+  have. The service is updated the next time you turn it on or start tuning with it.
+- Logging out ends ZenWatt also when it is kept in the top bar, after it stopped its tests
+  and put their values back. A stress test ended that way is listed as stopped, not crashed.
+- Closing the window no longer lifts the clock limit of a tuning run in the background service.
+- The bar that names untested values still set after a crash also shows with history turned off.
+- **All fans automatic** leaves a fan alone that disappeared and came back while it asked.
+- When LACT itself stops while a card is read, the page says so instead of naming the card.
+- History opens also when the last minute could not be saved, and says so.
 
 ### Documentation (2026-12-26 what is set, and when)
 

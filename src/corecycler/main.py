@@ -368,6 +368,94 @@ def setup_logging() -> None:
     logging.basicConfig(level=logging.DEBUG, handlers=handlers)
 
 
+def _stop_everything(window) -> None:
+    """Stop what runs in this window and put its values back, when the app ends without closing it."""
+    from corecycler.engine import freq_cap
+    from corecycler.engine.execution import STOP_WAIT_MS
+    from corecycler.power import core_limits
+
+    # Each subsystem wrapped independently — one failure must not block others
+    try:
+        if window._worker and window._worker.isRunning():
+            if window._logger:  # stopped by a logout or the like, not a crash
+                with contextlib.suppress(Exception):
+                    window._logger.on_test_stopped()
+            window._worker.scheduler.force_stop()
+            if not window._worker.wait(STOP_WAIT_MS):
+                window._worker.terminate()
+                window._worker.wait(2000)
+    except Exception as e:
+        print(f"exit cleanup: stress worker stop failed: {e}", file=sys.stderr)
+
+    try:
+        if window._tuner_tab.needs_stop:
+            window._tuner_tab.force_stop()
+    except Exception as e:
+        print(f"exit cleanup: tuner stop failed: {e}", file=sys.stderr)
+
+    try:  # its value, clock and load go back; a session in the background service carries on
+        window._igpu_tab.force_stop()
+    except Exception as e:
+        print(f"exit cleanup: iGPU tuning stop failed: {e}", file=sys.stderr)
+
+    try:
+        window._memory_tab.force_stop()
+    except Exception as e:
+        print(f"exit cleanup: memory stop failed: {e}", file=sys.stderr)
+
+    try:  # test caps of a run in the background service are not ours to lift
+        if not core_limits.tuner_elsewhere() and not freq_cap.FreqCapper().restore():
+            print("exit cleanup: CPU clock cap restore failed (retried at next start)", file=sys.stderr)
+    except Exception as e:
+        print(f"exit cleanup: CPU clock cap restore failed: {e}", file=sys.stderr)
+
+    try:  # per-core limits lifted for a run that is still open come back (not under a service run)
+        ok, msg = core_limits.put_back()
+        if msg:
+            print(f"exit cleanup: {msg}", file=sys.stderr if not ok else sys.stdout)
+    except Exception as e:
+        print(f"exit cleanup: per-core clock limits not put back: {e}", file=sys.stderr)
+
+
+def _on_exit(app, clean_up) -> None:
+    """Run ``clean_up`` once: when a signal (logout, Ctrl+C) asks to stop, else when Python ends.
+
+    A signal only wakes the event loop. Work done inside its handler could wait
+    for ever for a lock that the interrupted code holds."""
+    import atexit
+    import signal
+    import socket
+
+    from PySide6.QtCore import QSocketNotifier
+
+    done, asked = [], []
+
+    def once() -> None:
+        if not done:
+            done.append(True)
+            clean_up()
+
+    def on_wake() -> None:
+        with contextlib.suppress(BlockingIOError):
+            while woken.recv(64):
+                pass
+        if asked:
+            once()
+            app.exit(0)  # not quit(): a window kept in the tray refuses that, and the PC is logging out
+
+    woken, wake = socket.socketpair()
+    woken.setblocking(False)
+    wake.setblocking(False)
+    signal.set_wakeup_fd(wake.fileno(), warn_on_full_buffer=False)
+    notifier = QSocketNotifier(woken.fileno(), QSocketNotifier.Type.Read, app)
+    notifier.activated.connect(on_wake)
+    app._corecycler_exit = (woken, wake, notifier)
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: asked.append(True))
+    atexit.register(once)
+
+
 def main() -> int:
     import os
 
@@ -497,8 +585,6 @@ def main() -> int:
 
     tools.load_configured_paths()
 
-    from corecycler.engine.execution import STOP_WAIT_MS
-
     window = MainWindow()
 
     auto_resume_delay = _parse_auto_resume(sys.argv[1:])
@@ -507,64 +593,7 @@ def main() -> int:
 
         QTimer.singleShot(auto_resume_delay * 1000, window.attempt_auto_resume)
 
-    import atexit
-    import signal
-
-    def _cleanup_on_exit():
-        """Kill any running stress processes on forced exit."""
-        # Each subsystem wrapped independently — one failure must not block others
-        try:
-            if window._worker and window._worker.isRunning():
-                window._worker.scheduler.force_stop()
-                if not window._worker.wait(STOP_WAIT_MS):
-                    window._worker.terminate()
-                    window._worker.wait(2000)
-        except Exception as e:
-            print(f"exit cleanup: stress worker stop failed: {e}", file=sys.stderr)
-
-        try:
-            if window._tuner_tab.needs_stop:
-                window._tuner_tab.force_stop()
-        except Exception as e:
-            print(f"exit cleanup: tuner stop failed: {e}", file=sys.stderr)
-
-        try:  # its value, clock and load go back; a session in the background service carries on
-            window._igpu_tab.force_stop()
-        except Exception as e:
-            print(f"exit cleanup: iGPU tuning stop failed: {e}", file=sys.stderr)
-
-        try:
-            window._memory_tab.force_stop()
-        except Exception as e:
-            print(f"exit cleanup: memory stop failed: {e}", file=sys.stderr)
-
-        try:
-            if not freq_cap.FreqCapper().restore():
-                print("exit cleanup: CPU clock cap restore failed (retried at next start)", file=sys.stderr)
-        except Exception as e:
-            print(f"exit cleanup: CPU clock cap restore failed: {e}", file=sys.stderr)
-
-        try:  # per-core limits lifted for a run that is still open come back (not under a service run)
-            from corecycler.power import core_limits
-
-            ok, msg = core_limits.put_back()
-            if msg:
-                print(f"exit cleanup: {msg}", file=sys.stderr if not ok else sys.stdout)
-        except Exception as e:
-            print(f"exit cleanup: per-core clock limits not put back: {e}", file=sys.stderr)
-
-    atexit.register(_cleanup_on_exit)
-
-    # Handle SIGTERM/SIGINT/SIGHUP gracefully — save tuner state on exit
-    def _signal_handler(signum, frame):
-        _cleanup_on_exit()
-        app.quit()
-
-    signal.signal(signal.SIGTERM, _signal_handler)
-    signal.signal(signal.SIGINT, _signal_handler)
-    if hasattr(signal, "SIGHUP"):
-        signal.signal(signal.SIGHUP, _signal_handler)
-
+    _on_exit(app, lambda: _stop_everything(window))
     _install_exception_hooks(window)
 
     window.show()

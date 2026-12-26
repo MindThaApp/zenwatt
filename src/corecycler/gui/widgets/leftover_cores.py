@@ -63,7 +63,7 @@ class LeftoverCores(QWidget):
             self.hide()
             return
         try:
-            found = self._record.find(self._smu) if self._db is not None and self._smu is not None else None
+            found = self._record.find(self._smu)
             if found is not None:
                 self._show(found)
             else:
@@ -184,6 +184,6 @@ class LeftoverCores(QWidget):
             lock.unlock()
 
     def _log(self, session_id: int, line: str) -> None:
-        if session_id:
+        if session_id and self._db is not None:
             with contextlib.suppress(sqlite3.Error):  # the history is only a record; the values are back
                 tp.log_event(self._db, session_id, line)

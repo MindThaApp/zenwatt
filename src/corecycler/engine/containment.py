@@ -29,6 +29,10 @@ log = logging.getLogger(__name__)
 
 MECHANISM_USER = "systemd-user-scope"
 MECHANISM_SYSTEM = "systemd-system-scope"
+MECHANISM_SERVICE = "service-cgroup"  # the background service: works without a login
+
+_CGROUPS = Path("/sys/fs/cgroup")
+_SERVICE_MAIN = "main"  # where the service itself goes: a cgroup with children holds no processes
 
 _PROBE_TIMEOUT = 10.0
 
@@ -38,6 +42,12 @@ NOT_ENFORCED = (
     "this system does not let ZenWatt lock a test to one core. On Ubuntu and Debian, run "
     "install.sh cores from the ZenWatt folder once, then restart the PC; other systems: "
     "see Core locking in docs/installation.md"
+)
+
+
+OLD_SERVICE = (
+    "the background service was set up by an older ZenWatt and cannot lock a test to one core. Turn "
+    "Continue automatically after a crash off and on again in the Auto-Tuner"
 )
 
 
@@ -101,6 +111,11 @@ def stop_leftover_scopes(run: Callable[..., subprocess.CompletedProcess] = subpr
 
 def stop_scope(unit: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
     """Stop what a tool that ended by itself may have left in its own scope."""
+    own = _service_cgroup()
+    if own is not None and (lane := own / f"{unit.removesuffix('.scope')}.scope").is_dir():
+        with contextlib.suppress(OSError):
+            (lane / "cgroup.kill").write_text("1")
+        return
     base = _systemctl()
     if base:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -157,7 +172,59 @@ def _systemd_run_path() -> str | None:
     return str(resolution.path) if resolution.path else None
 
 
+def _service_cgroup(proc_base: Path = Path("/proc")) -> Path | None:
+    """This process's own cgroup when it runs as the background service, else None."""
+    from corecycler.service import SERVICE_NAME
+
+    try:
+        own = unified_cgroup_path((proc_base / "self" / "cgroup").read_text())
+    except OSError:
+        return None
+    own = (own or "").removesuffix(f"/{_SERVICE_MAIN}")
+    return _CGROUPS / own.lstrip("/") if own.endswith(f"/{SERVICE_NAME}") else None
+
+
+def _take_over(own: Path) -> None:
+    """Get the cgroup systemd handed to the service ready for lanes. OSError: it was not handed over."""
+    main = own / _SERVICE_MAIN
+    main.mkdir(exist_ok=True)
+    for pid in (own / "cgroup.procs").read_text().split():
+        with contextlib.suppress(ProcessLookupError):
+            (main / "cgroup.procs").write_text(pid)
+    (own / "cgroup.subtree_control").write_text("+cpuset")
+
+
+def _service_lane(own: Path, unit: str, cpus: list[int]) -> list[str]:
+    """A new cgroup held to ``cpus``, and the prefix that enters it. Entering fails: nothing is started."""
+    for old in own.glob("corecycler-*.scope"):
+        with contextlib.suppress(OSError):  # still in use
+            old.rmdir()
+    lane = own / f"{unit}.scope"
+    lane.mkdir()
+    (lane / "cpuset.cpus").write_text(cpu_list(cpus))
+    return ["/bin/sh", "-c", 'echo $$ > "$0" && exec "$@"', str(lane / "cgroup.procs")]
+
+
+def _probe_service(own: Path) -> Probe:
+    try:
+        _take_over(own)
+        prefix = _service_lane(own, _next_unit(), [0])
+        result = subprocess.run(
+            [*prefix, "cat", "/proc/self/status"], capture_output=True, text=True, timeout=_PROBE_TIMEOUT
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("the service cannot use its own cgroup: %s", exc)
+        return Probe(None, None, OLD_SERVICE)
+    if result.returncode != 0 or _allowed_cpus(result.stdout) != {0}:
+        log.warning("the service's own cgroup does not hold a test: %s", result.stderr.strip()[:200])
+        return Probe(None, None, OLD_SERVICE)
+    return Probe(MECHANISM_SERVICE, f"/{own.relative_to(_CGROUPS)}")
+
+
 def _probe_mechanism() -> Probe:
+    own = _service_cgroup()
+    if own is not None and os.geteuid() != 0:
+        return _probe_service(own)
     systemd_run = _systemd_run_path()
     if systemd_run is None:
         return Probe(None, None)
@@ -232,10 +299,19 @@ def contain(cpus: set[int] | tuple[int, ...] | list[int]) -> Containment:
             "no cgroup cpuset mechanism available (systemd-run scope probe failed); "
             "refusing to launch an uncontained stress process"
         )
+    unit = _next_unit()
+    if mechanism == MECHANISM_SERVICE:
+        own = _service_cgroup()
+        try:
+            prefix = _service_lane(own, unit, cpuset) if own is not None else []
+        except OSError as exc:
+            raise ContainmentUnavailable(f"the service cannot lock a test to its cores: {exc}") from exc
+        if not prefix:
+            raise ContainmentUnavailable("the service's own cgroup disappeared")
+        return Containment(prefix=[*prefix, *_bound_to_us()], unit=unit)
     systemd_run = _systemd_run_path()
     if systemd_run is None:
         raise ContainmentUnavailable("systemd-run disappeared after probe")
-    unit = _next_unit()
     prefix = [systemd_run]
     if mechanism == MECHANISM_USER:
         prefix.append("--user")
@@ -248,11 +324,16 @@ def contain(cpus: set[int] | tuple[int, ...] | list[int]) -> Containment:
         "-p",
         f"AllowedCPUs={cpu_list(cpuset)}",
     ]
+    prefix += ["--", *_bound_to_us()]
+    return Containment(prefix=prefix, unit=unit)
+
+
+def _bound_to_us() -> list[str]:
+    """The payload ends when its parent does."""
     setpriv = tools.resolve("setpriv")
     if setpriv.path is None:
         raise ContainmentUnavailable("setpriv is required and was not found (util-linux)")
-    prefix += ["--", str(setpriv.path), "--pdeathsig", "SIGKILL", "--"]
-    return Containment(prefix=prefix, unit=unit)
+    return [str(setpriv.path), "--pdeathsig", "SIGKILL", "--"]
 
 
 def observed_tree_cpus(pid: int, *, proc_base: Path | None = None) -> set[int]:
