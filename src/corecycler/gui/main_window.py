@@ -717,7 +717,7 @@ class MainWindow(QMainWindow):
                 cpu_abort = abort
 
                 def abort() -> None:
-                    self._igpu_tab.force_stop()
+                    self._igpu_tab.force_stop(panic=True)
                     if cpu_abort is not None:
                         cpu_abort()
 

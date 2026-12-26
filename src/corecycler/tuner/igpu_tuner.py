@@ -24,6 +24,7 @@ one-tuner lock so CPU and iGPU tuning never run at the same time.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
@@ -312,7 +313,30 @@ def put_clock_back(st: IgpuState, boot: str, set_cap=None, reset_cap=None) -> st
     if not ok:
         return f"Could not put the iGPU max clock back to {_clock_text(mhz)}: {msg}"
     st.clock_before = None
-    return f"iGPU max clock back to {_clock_text(mhz)}"
+    note = _hold_recheck(False) if rec.get("recheck") else None
+    return f"iGPU max clock back to {_clock_text(mhz)}" + (f". {note}" if note else "")
+
+
+def _hold_recheck(hold: bool) -> str | None:
+    """Pause the timed re-check of the iGPU clock, or let it go on. Why it did not work, else None."""
+    from corecycler.power import igpu_boot
+
+    return igpu_boot.follow(True, None, trying=True) if hold else igpu_boot.follow(False, None)
+
+
+def _recheck_on() -> bool:
+    from corecycler.power import igpu_boot
+
+    boot = igpu_boot.IgpuBoot().status()
+    return boot.enabled and bool(boot.check_minutes) and not boot.paused
+
+
+def clock_dealt_with(path: Path | None = None) -> None:
+    """Panic set the iGPU clock to automatic: nothing older goes back later."""
+    st = load_state(path)
+    if st is not None and st.clock_before is not None:
+        st.clock_before = None
+        save_state(st, path)
 
 
 def advance_pass(st: IgpuState, value: int) -> None:
@@ -416,6 +440,40 @@ def own_card() -> gl.Card | None:
     return gl.Card(dev.resolve().name, vendor, device)
 
 
+def _shared_driver(card: gl.Card) -> bool:
+    """Another card uses amdgpu too, so a kernel line that names no card may be about that one."""
+    from corecycler.power import igpu_clock
+
+    devices = {(c / "device").resolve() for c in igpu_clock._DRM.glob("card[0-9]*") if "-" not in c.name}
+    return any(d.name != card.pci and (d / "driver").resolve().name == "amdgpu" for d in devices)
+
+
+def draws_desktop() -> bool:
+    """The processor's own graphics have a screen, or were the first card at boot."""
+    from corecycler.power import igpu_clock
+
+    dev = igpu_clock.IgpuClock().sure_device()
+    if dev is None:
+        return False
+    with contextlib.suppress(OSError):
+        if (dev / "boot_vga").read_text().strip() == "1":
+            return True
+    for socket in igpu_clock._DRM.glob("card[0-9]*-*"):
+        with contextlib.suppress(OSError):
+            if (socket / "device/device").resolve() == dev.resolve() and (
+                socket / "status"
+            ).read_text().strip() == "connected":
+                return True
+    return False
+
+
+DESKTOP_WARNING = (
+    "These graphics also draw your desktop. A value that fails can freeze the screen or end the whole "
+    "session, ZenWatt included, and unsaved work is lost. ZenWatt then sets the iGPU back to 0 from the "
+    "background. If the screen stays frozen, restart the PC: that resets it too."
+)
+
+
 def _graphics_count() -> int:
     from corecycler.power import igpu_clock
 
@@ -438,7 +496,12 @@ def card_problem() -> str:
 def scan_own(since_epoch: float, after: float | None = None):
     """gpu_monitor.scan_since without another card's errors."""
     card = own_card()
-    return gm.scan_since(since_epoch, after=after, card=card.pci if card else None)
+    return gm.scan_since(
+        since_epoch,
+        after=after,
+        card=card.pci if card else None,
+        shared=card is not None and _shared_driver(card),
+    )
 
 
 def preflight(config: IgpuTuneConfig, zen=None, which=None, source_picker=None) -> list[str]:
@@ -477,7 +540,7 @@ def default_factories(config: IgpuTuneConfig):
     card = own_card()
     if card is None:  # never a load whose card is not checked
         raise RuntimeError(card_problem() or "the processor's own graphics could not be read; try again")
-    device = IgpuClock().sure_device()
+    device, shared = IgpuClock().sure_device(), _shared_driver(card)
 
     def load_factory(mixed: bool):
         return gl.GpuLoad(tool.argv, mixed=mixed, card=card)
@@ -492,6 +555,7 @@ def default_factories(config: IgpuTuneConfig):
             temp_reader=lambda: gm.read_gpu_temp(device),
             temp_limit_c=temp_limit_c,
             card=card.pci,
+            shared=shared,
         )
 
     return load_factory, monitor_factory
@@ -511,6 +575,14 @@ class SlotOutcome:
     verdict: str  # PASS | FAIL | PAUSE | STOP
     reason: str = ""
     seconds: float = 0.0
+
+
+def _unclear_text(w: gm.GpuWarning) -> str:
+    return (
+        f"The kernel reported a graphics error without saying which graphics card it was ({w.text()}). "
+        "This PC has more than one, so the value counts neither as failed nor as passed. Paused; close "
+        "programs that use the other card, then Resume."
+    )
 
 
 class IgpuTuner:
@@ -538,10 +610,12 @@ class IgpuTuner:
         on_log: Callable[[str], None] | None = None,
         pause_requested: Callable[[], bool] | None = None,
         sleep_watch: SleepWatch | None = None,
+        guard: Callable[[], object] | None = None,
     ) -> None:
         self.state = state
         self._sleep_watch = sleep_watch or SleepWatch()
         self._zen = zen
+        self._start_guard = guard  # sets 0 when this process is killed (igpu_guard)
         self._load_factory = load_factory
         self._monitor_factory = monitor_factory
         self._path = path
@@ -561,6 +635,7 @@ class IgpuTuner:
         self._on_log = on_log
         self._pause_poll = pause_requested or (lambda: False)
         self._ask = True
+        self._clock_is_panics = False
         self._stop_req = threading.Event()
         self._pause_req = threading.Event()
         self._zero_error = ""
@@ -573,6 +648,10 @@ class IgpuTuner:
         """``ask`` False: no password prompt at the end (the window is closing, or Panic)."""
         self._ask = self._ask and ask
         self._stop_req.set()
+
+    def leave_clock_to_panic(self) -> None:
+        """Panic sets the clock to automatic and keeps the re-check paused: this run puts neither back."""
+        self._clock_is_panics = True
 
     def request_pause(self) -> None:
         self._pause_req.set()
@@ -592,7 +671,13 @@ class IgpuTuner:
         st = self.state
         self._sleep_watch.reset()
         journal = None
+        guard = None
         try:
+            if self._start_guard is not None:
+                try:
+                    guard = self._start_guard()
+                except OSError as e:
+                    self._log(f"The helper that sets the iGPU back to 0 when ZenWatt is killed did not start: {e}")
             if not self._write_zero("before the session"):
                 journal = st.inflight  # not looked at yet: it still counts as failed at the next Resume
                 st.status = PAUSED
@@ -640,6 +725,8 @@ class IgpuTuner:
                     f"The state could not be saved ({e}), so the last test may count as failed on Resume."
                 )
             self._log(f"iGPU tuning {st.status}" + (f": {st.note}" if st.note else ""))
+            if guard is not None:
+                guard.done()
         return st.status
 
     def _one_slot(self) -> None:
@@ -813,6 +900,12 @@ class IgpuTuner:
             return SlotOutcome(PAUSE, SLEPT, took)
         if hits:
             w = hits[0]
+            if w.kind == gm.UNCLEAR:
+                self._sleep(FINAL_SCAN_DELAY_S)  # a card that fails goes on logging, with its name
+                late = self._scan(started_wall, after=mark)
+                if isinstance(late, gm.GpuWarning) and late.kind == gm.KERNEL:
+                    return SlotOutcome(FAIL, late.text(), took)
+                return self._unclear(w, load, took)
             if w.kind == gm.KERNEL:
                 return SlotOutcome(FAIL, w.text(), took)
             if w.kind == gm.TEMPERATURE:
@@ -825,6 +918,8 @@ class IgpuTuner:
         if self._sleep_watch.slept():
             return SlotOutcome(PAUSE, SLEPT, took)
         if isinstance(late, gm.GpuWarning):
+            if late.kind == gm.UNCLEAR:
+                return self._unclear(late, load, took)
             return SlotOutcome(FAIL, late.text(), took)
         if late is False:
             return SlotOutcome(
@@ -842,6 +937,13 @@ class IgpuTuner:
             if res.not_tested:
                 return SlotOutcome(PAUSE, f"{res.not_tested} Paused; the iGPU is back at 0.", took)
         return SlotOutcome(PASS, "", took)
+
+    def _unclear(self, w: gm.GpuWarning, load, took: float) -> SlotOutcome:
+        """The log does not say which card it was; the load may."""
+        res = load.result() if load is not None else None
+        if res is not None and res.device_lost and (res.worked or not res.not_tested):
+            return SlotOutcome(FAIL, f"{w.text()}; the load lost the GPU", took)
+        return SlotOutcome(PAUSE, _unclear_text(w), took)
 
     # --- recovery ---
 
@@ -864,7 +966,7 @@ class IgpuTuner:
             mark = inf.get("mark")
             after = float(mark) if isinstance(mark, (int, float)) and not isinstance(mark, bool) else None
             hit = self._scan(float(inf.get("started") or 0), after=after)
-            if isinstance(hit, gm.GpuWarning):
+            if isinstance(hit, gm.GpuWarning) and hit.kind == gm.KERNEL:
                 reason = f"GPU reset the kernel survived: {hit.text()}"
             else:
                 reason = f"The app or the desktop ended during the {kind} at {value}"
@@ -915,6 +1017,16 @@ class IgpuTuner:
         if rec is None:
             st.clock_before = {"mhz": now, "boot_id": boot}
             self._save()  # recorded BEFORE the clock changes
+        if _recheck_on():  # it would set the boot profile's clock in the middle of a test
+            st.clock_before["recheck"] = True  # ours to end, also after a crash
+            self._save()
+            why = _hold_recheck(True)
+            if why:
+                del st.clock_before["recheck"]
+                st.status = PAUSED
+                st.note = f"The timed re-check of the iGPU clock could not be paused, so nothing was tested. {why}"
+                return
+            self._log("The timed re-check of the iGPU clock is paused for this run")
         ok, msg = self._apply_clock(st.igpu_cap_mhz, now)
         if not ok:
             st.status = PAUSED
@@ -944,8 +1056,8 @@ class IgpuTuner:
         rec = st.clock_before
         if rec is None:
             return
-        if rec.get("boot_id") != self._boot_id():
-            st.clock_before = None  # a restart already reset the clock
+        if self._clock_is_panics or rec.get("boot_id") != self._boot_id():
+            st.clock_before = None  # Panic sets it, or a restart already reset the clock
             return
         mhz = rec.get("mhz")
         if isinstance(mhz, bool) or not (mhz is None or isinstance(mhz, int)):
@@ -955,6 +1067,9 @@ class IgpuTuner:
             st.clock_before = None
             if msg:
                 self._log(f"iGPU max clock back to {_clock_text(mhz)}")
+            if rec.get("recheck") and (why := _hold_recheck(False)):
+                self._log(why)
+                st.note = f"{st.note} {why}. It stays paused until the next Apply.".strip()
             return
         self._log(f"Could not put the iGPU max clock back to {_clock_text(mhz)}: {msg}")
         if st.status == RUNNING:

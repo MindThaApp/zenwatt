@@ -365,7 +365,13 @@ def panic(
         if igpu.find() is None:
             report.add("iGPU clock", True, "no supported iGPU; nothing to reset")
         else:
-            report.add("iGPU clock", *igpu.reset())
+            _hold_recheck(report)  # first: it would set its clock again
+            ok, msg = igpu.reset()
+            report.add("iGPU clock", ok, msg)
+            if ok:
+                from corecycler.tuner.igpu_tuner import clock_dealt_with
+
+                clock_dealt_with()
     except Exception as e:
         report.add("iGPU clock", False, str(e))
 
@@ -392,6 +398,24 @@ def panic(
             if session is not None:
                 tp.log_event(db, session.id, "PANIC: all offsets and clock caps set to stock", severity="error")
     return report
+
+
+def _hold_recheck(report: Report) -> None:
+    """Pause the timed re-check of the iGPU clock until the next Apply."""
+    from corecycler.power import igpu_boot
+
+    boot = igpu_boot.IgpuBoot().status()
+    if not boot.enabled or not boot.check_minutes:
+        return
+    why = igpu_boot.follow(True, None, trying=True)
+    clock = "automatic" if boot.target is None else f"{boot.target} MHz"
+    report.add(
+        "iGPU clock re-check",
+        why is None,
+        f"{why}. It sets {clock} again within {boot.check_minutes} min; use Stop at boot to end that"
+        if why
+        else "paused until you apply a profile",
+    )
 
 
 def _limits_after(rec: dict, read_limits) -> str:

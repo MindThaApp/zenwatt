@@ -805,6 +805,7 @@ def run_igpu(
 ) -> int:
     """Run (or resume) the iGPU session in this process. The caller holds the tuner lock."""
     from corecycler.power import zensmu as zs
+    from corecycler.tuner import igpu_guard
     from corecycler.tuner import igpu_tuner as igt
 
     zen = zen or zs.ZenSmu()
@@ -836,6 +837,8 @@ def run_igpu(
         state = igt.new_session(config)
     for line in igt.describe(state):
         print(line, flush=True)
+    if igt.draws_desktop():
+        print(f"Warning: {igt.DESKTOP_WARNING}", flush=True)
     load_factory, monitor_factory = factories or igt.default_factories(config)
     tuner = igt.IgpuTuner(
         state,
@@ -844,7 +847,7 @@ def run_igpu(
         monitor_factory=monitor_factory,
         on_log=lambda m: print(m, flush=True),
         pause_requested=pause_requested,
-        **(tuner_kw or {}),
+        **{"guard": igpu_guard.start, **(tuner_kw or {})},
     )
     stopped: dict[str, int] = {}
 

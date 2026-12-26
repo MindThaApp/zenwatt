@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 KERNEL, TEMPERATURE, MONITOR = "kernel", "temperature", "monitor"
+UNCLEAR = "unclear"  # a kernel line that names no card, on a PC where it can be another card's
 DEFAULT_TEMP_LIMIT_C = 95.0
 KMSG = Path("/dev/kmsg")
 
@@ -55,7 +56,7 @@ DEFAULT_PATTERNS: tuple[tuple[str, str], ...] = (
 
 @dataclass(frozen=True)
 class GpuWarning:
-    kind: str  # KERNEL | TEMPERATURE | MONITOR
+    kind: str  # KERNEL | UNCLEAR | TEMPERATURE | MONITOR
     label: str
     line: str
 
@@ -80,6 +81,14 @@ def match_line(line: str, patterns: list[tuple[str, re.Pattern]] | None = None, 
         if rx.search(line):
             return label
     return None
+
+
+def kernel_warning(line: str, patterns, card: str | None, shared: bool) -> GpuWarning | None:
+    """The warning a kernel line gives. ``shared``: other cards use the same driver."""
+    label = match_line(line, patterns, card)
+    if label is None:
+        return None
+    return GpuWarning(UNCLEAR if card and shared and not _FROM_CARD.search(line) else KERNEL, label, line.strip())
 
 
 # --- kernel log sources -----------------------------------------------------------
@@ -193,23 +202,22 @@ def scan_since(
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     after: float | None = None,
     card: str | None = None,
+    shared: bool = False,
 ) -> GpuWarning | None | bool:
     """The first amdgpu failure line in this boot's kernel log since a time.
 
     ``after`` is :func:`log_mark` from that moment: only lines newer than it
     count, so an earlier test's failure is never found again. Returns the
     warning, None when the log is clean, or False when the log could not be
-    read (the caller then cannot rule a failure out).
+    read (the caller then cannot rule a failure out). With ``shared``, a line
+    that names the card goes before one that names none.
     """
     compiled = patterns if patterns is not None else compile_patterns()
     lines = _lines_since(since_epoch, which, run, after)
     if lines is None:
         return False
-    for line in lines:
-        label = match_line(line, compiled, card)
-        if label:
-            return GpuWarning(KERNEL, label, line.strip())
-    return None
+    found = [w for line in lines if (w := kernel_warning(line, compiled, card, shared))]
+    return next((w for w in found if w.kind == KERNEL), found[0] if found else None)
 
 
 def log_mark(
@@ -294,8 +302,9 @@ class GpuMonitor:
         patterns: Iterable[tuple[str, str]] | None = None,
         poll_s: float = 1.0,
         card: str | None = None,
+        shared: bool = False,
     ) -> None:
-        self._card = card
+        self._card, self._shared = card, shared
         self._on_warning = on_warning
         self._source = source
         self._temp = temp_reader
@@ -337,9 +346,9 @@ class GpuMonitor:
             for line in self._source.lines():
                 if self._stop.is_set():
                     return
-                label = match_line(line, self._patterns, self._card)
-                if label:
-                    self.fire(GpuWarning(KERNEL, label, line.strip()))
+                warning = kernel_warning(line, self._patterns, self._card, self._shared)
+                if warning:
+                    self.fire(warning)
                     return
         except Exception as e:  # any reader fault: tuning must not continue blind
             if not self._stop.is_set():

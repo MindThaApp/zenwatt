@@ -440,4 +440,4 @@ def test_header_says_the_target_follows_the_applied_profile():
     text, _ = igpu_boot.enforced_text(igpu_boot.BootStatus(True, 2650, 5, "auto"))
     assert text.startswith("Enforced at boot, after sleep and every 5 min: automatic (follows")
     text, conflict = igpu_boot.enforced_text(igpu_boot.BootStatus(True, 2650, 5, 2750, True), 2800)
-    assert "paused while values are tried" in text and not conflict
+    assert "re-check is paused until the next Apply" in text and not conflict

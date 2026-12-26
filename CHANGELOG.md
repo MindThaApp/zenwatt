@@ -71,6 +71,15 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - The bar that names untested values still set after a crash also shows with history turned off.
 - **All fans automatic** leaves a fan alone that disappeared and came back while it asked.
 - When LACT itself stops while a card is read, the page says so instead of naming the card.
+- Core tests of a few seconds pass only when the test was seen on its core. Before, one that
+  ended before the first check could pass without it.
+- iGPU tuning on graphics that also draw the desktop: a clear warning, and when ZenWatt is
+  killed during a test, a small helper sets the iGPU back to 0 at once.
+- The timed re-check of the iGPU clock is paused during iGPU tuning, and after Panic until
+  the next Apply. Before, it could change the clock in the middle of a test.
+- With two AMD graphics, a kernel error that names no card pauses iGPU tuning instead of
+  counting against the iGPU, unless a later line names it.
+- Apply result and Restore last known good on the iGPU page wait for a tuner that runs elsewhere.
 - What ZenWatt found or put right at start is said in a bar over the pages: a stress test that
   was cut off, clock limits or loads left by a crash, an iGPU value set back to 0, boot
   values that were skipped after a crash, and a paused iGPU clock re-check.

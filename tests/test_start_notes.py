@@ -64,7 +64,7 @@ def test_a_skipped_boot_value_and_a_paused_check_are_said(monkeypatch):
     monkeypatch.setattr(boot_profile, "co_guard_tripped", lambda: True)
     monkeypatch.setattr(igpu_boot.IgpuBoot, "status", lambda _s: igpu_boot.BootStatus(True, 2600, paused=True))
     skipped, paused = sn.boot_notes()
-    assert "skipped after a crash" in skipped and "paused since Try now" in paused
+    assert "skipped after a crash" in skipped and "is paused" in paused
     monkeypatch.setattr(boot_profile, "co_guard_tripped", lambda: False)
     monkeypatch.setattr(boot_profile, "zensmu_guard_tripped", lambda *_: False)
     monkeypatch.setattr(igpu_boot.IgpuBoot, "status", lambda _s: igpu_boot.BootStatus(True, 2600))

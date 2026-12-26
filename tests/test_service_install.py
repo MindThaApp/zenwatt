@@ -64,6 +64,7 @@ class TestUnitText:
             'ExecStart="/home/alice/code/corecycler/.venv/bin/python" -m corecycler.main service '
             "--co-reapply-minutes 10 --trust-co-writes"
         ) in text
+        assert 'ExecStopPost=-"/home/alice/code/corecycler/.venv/bin/python" -m corecycler.tuner.igpu_guard' in text
 
     def test_trust_off_passes_no_trust_flag(self):
         text = si.unit_text(si.ServiceSpec(python="/p/python", pythonpath="/p/src", owner="alice"))

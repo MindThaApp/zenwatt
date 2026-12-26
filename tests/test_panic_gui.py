@@ -359,3 +359,19 @@ def test_profile_fmax_reads_the_profile_file(tmp_path):
     p.write_text("[pbo]\nppt_w = 100\n")
     assert profile_fmax(p) is None
     assert profile_fmax(tmp_path / "missing.toml") is None
+
+
+def test_panic_tells_an_igpu_run_to_leave_the_clock(monkeypatch):
+    from corecycler.gui import main_window as mw
+
+    told = []
+    monkeypatch.setattr(panic, "panic", lambda **kw: kw["abort_engine"]() or panic.Report())
+    monkeypatch.setattr(mw, "QMessageBox", MagicMock())
+    window = MagicMock()
+    window._worker = None
+    window._tuner_tab.needs_stop = False
+    window._igpu_tab = SimpleNamespace(
+        runs_here=True, last_igpu_co=None, force_stop=lambda *, panic=False: told.append(panic)
+    )
+    mw.MainWindow._panic(window)
+    assert told == [True]

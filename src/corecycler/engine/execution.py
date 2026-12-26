@@ -516,6 +516,17 @@ class Supervisor:
                 return self.stop_on_first_failure
         return False
 
+    def _not_on_its_core(self, run: _LaneRun) -> str | None:
+        if run.verdict is not None or run.proc is None or run.unit is None:
+            return None
+        fault = self._containment_fault(run, time.monotonic()) if run.proc.poll() is None else None
+        if fault is None and run.cgroup is None:
+            return (
+                f"scope {run.unit} was never seen around the stress payload "
+                "— containment fault, not a core verdict"
+            )
+        return fault
+
     def _containment_fault(self, run: _LaneRun, now: float) -> str | None:
         if run.proc is None or run.unit is None:
             return None
@@ -610,6 +621,8 @@ class Supervisor:
             if run.proc is not None and run.proc.poll() is None:
                 self._we_killed = True
         elapsed = time.monotonic() - start  # stopping the tools below takes seconds of its own
+        # A short test can end before the watchdog saw it on its core: look while the tools still run.
+        unseen = {id(run): why for run in runs if (why := self._not_on_its_core(run))}
         ended_alone = [run for run in runs if run.proc is not None and run.proc.poll() is not None]
         stop_process_groups([run.proc for run in runs if run.proc is not None])
         for run in ended_alone:
@@ -649,6 +662,8 @@ class Supervisor:
         for run in runs:
             if run.verdict is None and run.proc is not None:
                 run.verdict = self._final_verdict(run, elapsed, cut_short)
+                if run.verdict is not None and run.verdict.passed and id(run) in unseen:
+                    self._fail(run, unseen[id(run)], start, error_type="startup")
         fault = self._sleep.fault()
         for run in runs:
             if fault and run.verdict is not None and run.verdict.passed:

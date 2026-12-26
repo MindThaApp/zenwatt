@@ -89,7 +89,8 @@ def boot_notes() -> list[str]:
             notes.append(f"Power & Clocks: {note}.")
         if IgpuBoot().status().paused:
             notes.append(
-                "Power & Clocks: the iGPU clock re-check is paused since Try now. Applying a profile starts it again."
+                "Power & Clocks: the timed re-check of the iGPU clock is paused (after Try now, Panic or an "
+                "iGPU test that was cut off). Applying a profile starts it again."
             )
     except Exception as e:
         log.info("boot settings not read at start: %s", e)

@@ -502,6 +502,8 @@ def tuner_unit_text(owner: str, python: str, pythonpath: str, trust: bool, reapp
         "Delegate=cpu cpuset memory pids\n"
         f"{env_lines}"
         f'ExecStart="{path_field(python)}" -m corecycler.main {" ".join(args)}\n'
+        # Killed during an iGPU test: back to 0 at once, not only at the restart (or never, after a stop).
+        f'ExecStopPost=-"{path_field(python)}" -m corecycler.tuner.igpu_guard --now\n'
         "Restart=on-failure\n"
         "RestartSec=30\n"
         f"RestartPreventExitStatus={TUNER_NO_RESTART}\n"

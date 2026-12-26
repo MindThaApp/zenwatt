@@ -539,6 +539,10 @@ class CoreScheduler:
         cycle = 0
         try:
             while elapsed < total_duration and not self._stop_event.is_set():
+                rest = total_duration - elapsed
+                if cycle and rest < load_seconds and rest < execution.STARTUP_WINDOW_SECONDS:
+                    elapsed = total_duration  # too short for a load to start: not a test of its own
+                    break
                 cycle += 1
                 stress_cfg = StressConfig(
                     mode=self.stress_config.mode,

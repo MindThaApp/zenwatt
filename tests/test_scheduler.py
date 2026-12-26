@@ -354,6 +354,19 @@ class TestRapidTransitions:
         assert passed is True and error is None
         assert sched.state == TestState.FINISHED
 
+    def test_a_rest_too_short_for_a_load_is_no_test(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(execution, "watch_idle", lambda **kwargs: None)
+        sched, asked = make_scheduler(tmp_path), []
+
+        def timed(sup, lanes, config_for, duration):
+            asked.append(duration)
+            time.sleep(0.05)
+            return {one.core_id: ok(one.core_id) for one in lanes}
+
+        ScriptedSupervisor.script = [timed] * 40
+        assert sched.run_rapid_transitions([0], total_duration=0.12, load_seconds=0.05) == (True, None)
+        assert asked == [0.05, 0.05]
+
     def test_a_failure_names_its_cycle(self, tmp_path):
         sched = make_scheduler(tmp_path)
 

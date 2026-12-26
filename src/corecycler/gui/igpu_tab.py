@@ -46,6 +46,7 @@ from corecycler.gui.style import button_qss, font_mono, theme
 from corecycler.gui.widgets import limit_hint
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.power.limits_ranges import IGPU_MAX_MHZ, IGPU_MIN_MHZ, WATTS_MAX, WATTS_MIN
+from corecycler.tuner import igpu_guard
 from corecycler.tuner import igpu_tuner as igt
 from corecycler.tuner.cores_before import CoresBefore
 from corecycler.tuner.session_limits import LimitsBefore
@@ -91,7 +92,7 @@ class CautionDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Before iGPU tuning")
         v = QVBoxLayout(self)
-        text = QLabel(CAUTION_TEXT)
+        text = QLabel(f"{igt.DESKTOP_WARNING}\n\n{CAUTION_TEXT}" if igt.draws_desktop() else CAUTION_TEXT)
         text.setWordWrap(True)
         text.setMinimumWidth(460)
         v.addWidget(text)
@@ -165,6 +166,11 @@ class IgpuTab(QWidget):
 
     def _build(self) -> None:
         root = page_layout(self, (9, 9, 9, 9))
+        self.desktop_label = QLabel(f"\u26a0 {igt.DESKTOP_WARNING}")
+        self.desktop_label.setWordWrap(True)
+        self.desktop_label.setStyleSheet(f"color: {theme.COLOR_WARN};")
+        self.desktop_label.hide()
+        root.addWidget(self.desktop_label)
         box = QGroupBox("Search settings")
         form = QFormLayout(box)
         self.start_spin = _spin(igt.HARD_FLOOR, 0, 0, "Value tested first (0 = stock).")
@@ -555,10 +561,12 @@ class IgpuTab(QWidget):
             if not ok:
                 QMessageBox.warning(self, "iGPU tuning", msg)
 
-    def force_stop(self) -> None:
+    def force_stop(self, *, panic: bool = False) -> None:
         """Panic and window close: stop and wait until the iGPU is back at 0."""
         if self._worker is not None and self._worker.isRunning():
             if self._worker.tuner is not None:
+                if panic:
+                    self._worker.tuner.leave_clock_to_panic()
                 self._worker.tuner.request_stop(ask=False)
             self._worker.wait(STOP_WAIT_MS)
 
@@ -589,9 +597,13 @@ class IgpuTab(QWidget):
             "This is the last proven value; a value that was under test is never used.",
         ):
             return
-        ok, text = igt.restore_session_value(st, self._zen_obj())
+        got = self._locked("Restore last known good", lambda: igt.restore_session_value(st, self._zen_obj()))
+        if got is None:
+            return
+        ok, text = got
         if ok:
             igt.left_dealt_with(value)
+            self.last_igpu_co = value
         self._append(text)
         if not ok:
             QMessageBox.warning(self, "Restore last known good", text)
@@ -609,14 +621,10 @@ class IgpuTab(QWidget):
             f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING} It resets when the PC sleeps or restarts.",
         ):
             return False
-        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
-        if lock is None:
-            QMessageBox.warning(self, "iGPU Curve Optimizer", "Another tuner is running; stop it first.")
+        got = self._locked("iGPU Curve Optimizer", lambda: self._zen_obj().run_write(igt.co_args(value)))
+        if got is None:
             return False
-        try:
-            ok, msg = self._zen_obj().run_write(igt.co_args(value))
-        finally:
-            lock.unlock()
+        ok, msg = got
         self._append(f"Manual iGPU CO {value}: {'done' if ok else msg}")
         if ok:
             igt.left_dealt_with(value)
@@ -637,14 +645,33 @@ class IgpuTab(QWidget):
             "It stays until the PC sleeps or restarts; it is not applied at boot.",
         ):
             return
-        ok, msg = igt.apply_result(st, self._zen_obj())
+        got = self._locked("Apply result", lambda: igt.apply_result(st, self._zen_obj()))
+        if got is None:
+            return
+        ok, msg = got
         self._append(f"Apply result: iGPU CO {st.result_value}: {'done' if ok else msg}")
         if ok:
             igt.left_dealt_with(st.result_value)
+            self.last_igpu_co = st.result_value
         else:
             QMessageBox.warning(self, "Apply result", msg)
 
     # --- helpers ---
+
+    def _locked(self, title: str, write: Callable[[], tuple[bool, str]]) -> tuple[bool, str] | None:
+        """``write`` while no tuner can start; None when one is running."""
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
+        if lock is None:
+            QMessageBox.warning(self, title, "Another tuner is running; stop it first.")
+            return None
+        try:
+            return write()
+        finally:
+            lock.unlock()
+
+    def showEvent(self, event) -> None:
+        self.desktop_label.setVisible(igt.draws_desktop())  # a cable or the BIOS setting can change it
+        super().showEvent(event)
 
     def _clear_leftover(self) -> None:
         """A test of this boot ended without cleaning up (the app or the desktop
@@ -735,6 +762,7 @@ class IgpuTab(QWidget):
             load_factory=load_factory,
             monitor_factory=monitor_factory,
             on_log=worker.log_line.emit,
+            guard=igpu_guard.start,
             **self._tuner_kw,
         )
         worker.log_line.connect(self._append)

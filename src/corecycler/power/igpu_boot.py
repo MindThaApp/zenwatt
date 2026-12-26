@@ -273,7 +273,7 @@ def enforced_text(boot: BootStatus | None, live_mhz: int | None = None) -> tuple
         when = f"at boot, after sleep and every {boot.check_minutes} min"
     head = f"Enforced {when}: {_target_text(boot)} (follows the applied profile)"
     if boot.paused:
-        return f"{head}. The re-check is paused while values are tried, until the next Apply.", False
+        return f"{head}. The re-check is paused until the next Apply.", False
     if live_mhz is not None and live_mhz != boot.target:
         if not boot.check_minutes:  # nothing puts it back before then: not an error
             return f"{head}. The live {live_mhz} MHz holds until the next sleep or reboot.", False
@@ -287,7 +287,7 @@ def enforced_note(boot: BootStatus | None, value: int) -> tuple[str, bool] | Non
     if boot is None or not boot.enabled or boot.mhz is None or not value or value == boot.target:
         return None
     if boot.paused:
-        return "re-check paused while values are tried, until the next Apply", False
+        return "re-check paused until the next Apply", False
     if not boot.check_minutes:
         return (
             f"startup cap {_target_text(boot)} set at boot and after sleep (re-check off); "

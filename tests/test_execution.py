@@ -411,6 +411,37 @@ class TestContainmentWatchdog:
         assert verdict is not None and not verdict.passed
         assert "never adopted" in verdict.error_message
 
+    @pytest.mark.parametrize(
+        ("cgroup", "cpus"),
+        [
+            pytest.param([None], {0}, id="never seen in its scope"),
+            pytest.param([None, "/u/cc-test.scope"], {0, 3}, id="seen late, on other cpus"),
+        ],
+    )
+    def test_a_short_test_passes_only_when_seen_on_its_core(self, tmp_path, cgroup, cpus):
+        """Shorter than the watchdog's interval and the grace time for the start."""
+        backend = FakeBackend(_child("import time; time.sleep(30)"))
+        supervisor, _, _ = make_supervisor(backend, containment_for=self._contained)
+        seen = iter(cgroup)
+        with (
+            patch.object(execution, "STARTUP_WINDOW_SECONDS", 0.05),
+            patch.object(containment, "payload_cgroup", side_effect=lambda *_a: next(seen, cgroup[-1])),
+            patch.object(containment, "scope_effective_cpus", return_value=cpus),
+        ):
+            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 0.4)
+        assert verdict is not None and not verdict.passed
+        assert verdict.error_type == "startup" and "containment fault" in verdict.error_message
+
+    def test_a_tool_that_ends_unseen_does_not_pass(self, tmp_path):
+        backend = FakeBackend(_child("import time; time.sleep(0.3)"))
+        supervisor, _, _ = make_supervisor(backend, containment_for=self._contained, poll_interval=0.7)
+        with (
+            patch.object(execution, "STARTUP_WINDOW_SECONDS", 0.05),
+            patch.object(containment, "payload_cgroup", return_value=None),
+        ):
+            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 0.6)
+        assert verdict is not None and not verdict.passed
+
     def test_a_vanished_kernel_record_is_a_fault(self, tmp_path):
         backend = FakeBackend(_child("import time; time.sleep(30)"))
         supervisor, _, _ = make_supervisor(backend, containment_for=self._contained)
