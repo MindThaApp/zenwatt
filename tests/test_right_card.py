@@ -25,8 +25,8 @@ from corecycler.vendor.corex.core.hwmon import HwmonPool
 from corecycler.vendor.corex.core.model import Snapshot
 from corecycler.vendor.corex.core.sysfs import Roots
 
-OWN, CARD = "0000:76:00.0", "0000:03:00.0"
-IDS = "1002  AMD\n\t13c0  Granite Ridge [Radeon Graphics]\n\t7551  Navi 48 [Radeon AI PRO R9700]\n"
+OWN, CARD = "0000:10:00.0", "0000:05:00.0"
+IDS = "1002  AMD\n\t164e  Raphael [Radeon Graphics]\n\t7550  Navi 48 [Radeon RX 9070 XT]\n"
 HEAD_OWN, HEAD_CARD = b"\x08\x01\x03\x00", b"\x08\x00\x01\x03"
 
 
@@ -40,7 +40,7 @@ def pc(root, order, same_name=False, kernel_says=True):
             dev.mkdir(parents=True)
             (dev / "driver").symlink_to(driver)
             (dev / "vendor").write_text("0x1002")
-            (dev / "device").write_text("0x7551" if slot == CARD or same_name else "0x13c0")
+            (dev / "device").write_text("0x7550" if slot == CARD or same_name else "0x164e")
             (dev / "gpu_busy_percent").write_text("90" if slot == CARD else "3")
             for name in ("pp_od_clk_voltage", "power_dpm_force_performance_level"):
                 (dev / name).write_text("x")
@@ -131,11 +131,11 @@ def test_the_history_follows_the_card_when_the_numbers_change(tmp_path):
 
 def test_two_cards_of_the_same_name_can_be_told_apart(tmp_path):
     devices = snap(pc(tmp_path, (OWN, CARD), same_name=True), tmp_path, 0.0).devices
-    assert [d.name for d in devices] == ["Radeon AI PRO R9700 (76:00.0)", "Radeon AI PRO R9700 (03:00.0)"]
-    assert "card1" in devices[1].detail and "03:00.0" in devices[1].detail
+    assert [d.name for d in devices] == ["Radeon RX 9070 XT (10:00.0)", "Radeon RX 9070 XT (05:00.0)"]
+    assert "card1" in devices[1].detail and "05:00.0" in devices[1].detail
 
 
-NAMES = {"card0": "Radeon Graphics", "card1": "Radeon AI PRO R9700"}
+NAMES = {"card0": "Radeon Graphics", "card1": "Radeon RX 9070 XT"}
 
 
 def old_files(tmp_path, names=NAMES):
@@ -155,7 +155,7 @@ def old_files(tmp_path, names=NAMES):
     rec = Recorder(tmp_path / "h.db", keep_days=365)
     minute = int(time.time() // 60) - 10
     for card, name in names.items():
-        rec._acc[rec._num(f"gpu/{card}/load", "GPU", "load", name)] = [90.0 if "R9700" in name else 3.0, 1, 5.0]
+        rec._acc[rec._num(f"gpu/{card}/load", "GPU", "load", name)] = [90.0 if "9070" in name else 3.0, 1, 5.0]
     rec._minute = minute
     rec.close()
 
@@ -301,6 +301,6 @@ def test_back_to_the_older_version_and_forward_again(tmp_path, controller):
 
 
 def test_one_card_whose_name_is_written_differently_now(tmp_path, controller):
-    old_files(tmp_path, {"card0": "Some older name R9700"})
+    old_files(tmp_path, {"card0": "Some older name 9070"})
     controller(pc(tmp_path, (CARD,)))
     assert loads(tmp_path, CARD) == [90.0]
