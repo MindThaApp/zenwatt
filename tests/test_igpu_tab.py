@@ -272,6 +272,85 @@ def test_a_value_set_on_purpose_is_not_reset_at_the_next_start(monkeypatch):
     assert _tab()[1].values == []
 
 
+@pytest.mark.parametrize("left", ["crash", "limits"])
+def test_a_value_of_the_users_own_is_not_reset_whatever_the_run_left(monkeypatch, left):
+    from corecycler.tuner.session_limits import POWER, LimitsBefore
+
+    tab, _, _ = _tab()
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    if left == "crash":
+        st.inflight = {"value": -12, "kind": igt.SOAK, "started": 1.0, "boot_id": igt.boot_id()}
+        igt.save_state(st)
+    else:
+        LimitsBefore("igpu").remember(POWER)
+        LimitsBefore("igpu").igpu_left(False)
+    monkeypatch.setattr(tab, "_ask", lambda *_a: True)
+    monkeypatch.setattr("corecycler.gui.igpu_tab.access_dialog.ensure_access", lambda *_a: True)
+    assert tab.apply_manual(-5)
+    assert _tab()[1].values == []
+    if left == "crash":
+        assert igt.load_state().inflight["value"] == -12  # still counted as failed on Resume
+    else:
+        assert LimitsBefore("igpu").load()["igpu_at_zero"] is None  # and the limits stay
+
+
+@pytest.mark.parametrize("left", ["zero failed", "crash"])
+def test_a_new_session_that_never_runs_does_not_forget_what_was_left(left):
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    if left == "crash":
+        st.inflight = {"value": -12, "kind": igt.SOAK, "started": 1.0, "boot_id": igt.boot_id()}
+    else:
+        st.not_at_zero = igt.boot_id()
+    igt.save_state(st)
+    igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    assert _tab()[1].values == [0]
+
+
+def test_a_run_that_ends_while_the_start_waits_is_not_overwritten(monkeypatch):
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.inflight = {"value": -12, "kind": igt.SOAK, "started": 1.0, "boot_id": igt.boot_id()}
+    st.clock_before = {"mhz": None, "boot_id": igt.boot_id()}
+    igt.save_state(st)
+    from corecycler import service as svc
+
+    real = svc.acquire_tuner_lock
+
+    def ends_meanwhile(*a, **k):
+        st.status, st.inflight, st.clock_before, st.result_value = igt.COMPLETED, None, None, -8
+        igt.save_state(st)
+        return real(*a, **k)
+
+    monkeypatch.setattr(svc, "acquire_tuner_lock", ends_meanwhile)
+    _, zen, _ = _tab()
+    now = igt.load_state()
+    assert now.status == igt.COMPLETED and now.inflight is None and zen.values == []
+
+
+def test_applying_a_profile_counts_as_the_users_own_value():
+    from corecycler.profiles import workload as wl
+
+    class Device:
+        def __getattr__(self, _name):
+            return lambda *_a, **_k: None
+
+        def available(self):
+            return True
+
+        def capabilities(self):
+            return frozenset({"igpu_co", "co"})
+
+        def run_write(self, _args, **_kw):
+            return True, "Done"
+
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.not_at_zero = igt.boot_id()
+    igt.save_state(st)
+    prof = wl.WorkloadProfile(name="p", gpu_result=None, cpu_result=None, igpu_set=False, co_igpu=-5)
+    kw = {"preview": False, "allow_unproven": True, "current": wl.CurrentState(), "card_max_mhz": 2900}
+    assert wl.apply(prof, Device(), Device(), [], is_tuning=lambda: False, **kw).ok
+    assert igt.load_state().not_at_zero == ""
+
+
 def test_panic_puts_the_igpu_at_zero_so_nothing_is_left():
     from corecycler import panic
 

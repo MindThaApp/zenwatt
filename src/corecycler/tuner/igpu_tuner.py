@@ -223,15 +223,32 @@ def save_state(state: IgpuState, path: Path | None = None) -> None:
     atomic_write(path, json.dumps(state.to_dict(), indent=1))
 
 
-def left_dealt_with(path: Path | None = None) -> None:
-    """The iGPU value was set on purpose since a run left one: no longer to be set to 0 at the next start."""
+def left_dealt_with(value: int, path: Path | None = None) -> None:
+    """The iGPU was set to ``value`` on purpose: what a run left there is gone, so the next
+    start does not set 0 over it. A test that crashed still counts as failed on Resume."""
+    limits = LimitsBefore("igpu")
+    if value == 0:
+        limits.igpu_left(True)
+    elif (limits.load() or {}).get("igpu_at_zero") is False:
+        limits.igpu_left(None)  # nothing to reset, and the limits stay until the iGPU is at 0
     st = load_state(path)
-    if st is not None and st.not_at_zero:
-        st.not_at_zero = ""
-        try:
-            save_state(st, path)
-        except OSError as e:
-            log.warning("iGPU tuning state not saved: %s", e)
+    if st is None or not (st.not_at_zero or st.inflight):
+        return
+    st.not_at_zero = ""
+    if st.inflight:
+        st.inflight["reset"] = True
+    try:
+        save_state(st, path)
+    except OSError as e:
+        log.warning("iGPU tuning state not saved: %s", e)
+
+
+def left_off_zero(st: IgpuState | None, boot: str) -> bool:
+    """A run of this boot may have left a tested value applied."""
+    if st is None:
+        return False
+    inf = st.inflight or {}
+    return st.not_at_zero == boot or (inf.get("boot_id") == boot and not inf.get("reset"))
 
 
 def new_session(
@@ -250,8 +267,9 @@ def new_session(
         raise ValueError("; ".join(errors))
     path = path or state_path()
     before = None
+    this_boot = (boot or boot_id)()
     old = load_state(path) if path.exists() else None
-    if old is not None and old.clock_before and old.clock_before.get("boot_id") == (boot or boot_id)():
+    if old is not None and old.clock_before and old.clock_before.get("boot_id") == this_boot:
         before = old.clock_before
     if path.exists():
         n = 1
@@ -261,6 +279,7 @@ def new_session(
     now = time.time()
     cap = config.session_igpu_mhz or (read_cap or _read_cap)()
     st = IgpuState(config=config, next_value=config.start, igpu_cap_mhz=cap, clock_before=before, created=now)
+    st.not_at_zero = this_boot if left_off_zero(old, this_boot) else ""  # this session may never get to run
     save_state(st, path)
     return st
 
@@ -608,6 +627,9 @@ class IgpuTuner:
                 st.status = PAUSED
             st.inflight = journal
             st.not_at_zero = "" if zero else self._boot_id()
+            if not zero and self._zero_error not in st.note:
+                note = st.note.replace("; the iGPU is back at 0", "")
+                st.note = f"{note} The iGPU could not be set back to 0 ({self._zero_error}). Use Panic.".strip()
             self._leave_clock()
             self._leave_power(zero)
             try:

@@ -131,3 +131,17 @@ def test_a_failed_delete_is_not_carried_out_later(dialog, monkeypatch):
     rec.db = real
     real.commit()
     assert _rows(dialog) == 3 and rec.keep_days == 30
+
+
+def test_a_lock_when_a_minute_ends_does_not_lose_that_minute(dialog, tmp_path):
+    rec = dialog.recorder
+    rec.db.execute("PRAGMA busy_timeout = 1")
+    rec._minute, rec._acc = int(time.time()) // 60, {1: [1.0, 1, 1.0]}
+    other = sqlite3.connect(tmp_path / "history.db", isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):
+        rec.flush()
+    other.execute("ROLLBACK")
+    other.close()
+    rec.flush()
+    assert _rows(dialog) == 4

@@ -239,8 +239,9 @@ class LimitsBefore(BootRecord):
         rec["session"], rec["asleep"] = self._now(), self._asleep_s()
         self._try_save(rec)
 
-    def igpu_left(self, at_zero: bool) -> None:
-        """Record whether the run left the iGPU at 0: only then may the limits go back."""
+    def igpu_left(self, at_zero: bool | None) -> None:
+        """Record whether the run left the iGPU at 0: only then may the limits go back.
+        None: not at 0, but at a value the user chose since."""
         rec = self.load()
         if rec is not None:
             rec["igpu_at_zero"] = at_zero

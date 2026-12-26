@@ -801,6 +801,12 @@ def apply(
         from corecycler.tuner.cores_before import users_choice
 
         users_choice(smu, chosen)
+    for s in steps:  # the same for the iGPU
+        args = list(s.argv or ())
+        if "--igpu" in args or args == list(CO_RESET):
+            from corecycler.tuner.igpu_tuner import left_dealt_with
+
+            left_dealt_with(int(args[args.index("--igpu") + 1]) if "--igpu" in args else 0)
     report.message = f"Applied {profile.name}"
     return report
 

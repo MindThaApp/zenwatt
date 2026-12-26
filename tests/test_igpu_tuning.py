@@ -633,6 +633,7 @@ def test_an_igpu_that_could_not_be_set_to_zero_is_remembered(tmp_path):
     tuner.run()
     left = igt.load_state(hw.path)
     assert left.not_at_zero == "boot-1" and left.inflight is None
+    assert "back at 0" not in left.note and "could not be set back to 0 (smu busy)" in left.note
     hw.zen.fail_zero, hw.script = False, {}
     assert hw.tuner_for(left).run() == igt.COMPLETED
     assert igt.load_state(hw.path).not_at_zero == ""

@@ -450,7 +450,7 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         ok, msg = zen.run_write(list(zs.CO_RESET))
         if ok:
             CoresBefore().zeroed()
-            left_dealt_with()
+            left_dealt_with(0)
             return True, "every core and the iGPU set to 0 (zensmu co reset)"
         problems.append(f"zensmu co reset failed: {msg}")
     if smu is None:
@@ -476,7 +476,7 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         problems.append("iGPU CO set to 0" if ok else f"iGPU CO not reset: {msg}")
         failed += [] if ok else ["igpu"]
         if ok:
-            left_dealt_with()
+            left_dealt_with(0)
     else:
         problems.append("iGPU CO unchanged (needs zensmu)")
     return not failed, "; ".join(problems)
@@ -659,7 +659,7 @@ def restore_good(
             report.add("iGPU Curve Optimizer", ok, f"set to {plan.igpu_co} ({plan.igpu_source})" if ok else msg)
             log.warning("restore good: iGPU CO %s (%s): %s", plan.igpu_co, plan.igpu_source, "ok" if ok else msg)
             if ok:
-                left_dealt_with()
+                left_dealt_with(plan.igpu_co)
         except Exception as e:
             report.add("iGPU Curve Optimizer", False, str(e))
     return report

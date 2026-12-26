@@ -83,8 +83,8 @@ class Recorder:
             return
         if self._acc and self._minute is not None:
             row = (self._minute * 60, _pack(self._acc))
-            self._acc = {}
             self.db.execute("INSERT OR REPLACE INTO minutes (ts, data) VALUES (?, ?)", row)
+            self._acc = {}                               # only now: a locked file would lose the minute
         self.db.commit()
         now = time.time()
         if now - self._purged > 3600:

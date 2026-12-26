@@ -587,7 +587,7 @@ class IgpuTab(QWidget):
             return
         ok, text = igt.restore_session_value(st, self._zen_obj())
         if ok:
-            igt.left_dealt_with()
+            igt.left_dealt_with(value)
         self._append(text)
         if not ok:
             QMessageBox.warning(self, "Restore last known good", text)
@@ -615,7 +615,7 @@ class IgpuTab(QWidget):
             lock.unlock()
         self._append(f"Manual iGPU CO {value}: {'done' if ok else msg}")
         if ok:
-            igt.left_dealt_with()
+            igt.left_dealt_with(value)
             self.last_igpu_co = value
         else:
             QMessageBox.warning(self, "iGPU Curve Optimizer", msg)
@@ -636,7 +636,7 @@ class IgpuTab(QWidget):
         ok, msg = igt.apply_result(st, self._zen_obj())
         self._append(f"Apply result: iGPU CO {st.result_value}: {'done' if ok else msg}")
         if ok:
-            igt.left_dealt_with()
+            igt.left_dealt_with(st.result_value)
         else:
             QMessageBox.warning(self, "Apply result", msg)
 
@@ -646,27 +646,30 @@ class IgpuTab(QWidget):
         """A test of this boot ended without cleaning up (the app or the desktop
         crashed, nothing rebooted): its value may still be applied. Set 0 now;
         Resume testing counts the value as failed later."""
-        st = igt.load_state()
         boot = igt.boot_id()
-        testing = st is not None and bool(st.inflight) and st.inflight.get("boot_id") == boot
-        clocked = st is not None and bool(st.clock_before) and st.clock_before.get("boot_id") == boot
         limits = LimitsBefore("igpu")
-        rec = limits.load()
-        power = rec is not None
-        left = st is not None and st.not_at_zero == boot
-        to_zero = testing or left or (power and rec.get("igpu_at_zero") is False)
-        if not (to_zero or clocked or power):
+
+        def look():
+            st, rec = igt.load_state(), limits.load()
+            left = igt.left_off_zero(st, boot)
+            testing = left and bool(st.inflight) and not st.not_at_zero
+            clocked = st is not None and bool(st.clock_before) and st.clock_before.get("boot_id") == boot
+            to_zero = left or (rec is not None and rec.get("igpu_at_zero") is False)
+            # None: the user set another value since, so the limits stay with it.
+            power = rec is not None and rec.get("igpu_at_zero", True) is not None
+            return st, testing, clocked, power, to_zero
+
+        if not any(look()[1:]):
             return
         lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:  # someone is tuning right now: theirs to handle
             return
         try:
+            st, testing, clocked, power, to_zero = look()  # again: a run may have ended during the wait
             ok, msg = self._zen_obj().run_write(igt.co_args(0)) if to_zero else (True, "")
             if to_zero and ok:
-                limits.igpu_left(True)
-                igt.left_dealt_with()
-                if st is not None:
-                    st.not_at_zero = ""
+                igt.left_dealt_with(0)
+                st = igt.load_state() or st
             # No password prompt while the window opens.
             # Not while a CPU run's tested values may be set: the bar over the pages comes first.
             free = ok and not CoresBefore().pending()
