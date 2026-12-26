@@ -71,7 +71,7 @@ class CoresBefore(BootRecord):
     def begin(self, session_id: int, smu, cores: Iterable[int]) -> dict[int, int]:
         """Call before a run's first write. What an unfinished run of this boot
         recorded stays for each core that still holds its value. Returns values
-        that other cores must get after a sleep: write them, then :meth:`end`
+        that other cores must get after a sleep: write them, then :meth:`forget`
         those cores. OSError when it cannot be saved."""
         rec = self.load() or {"boot_id": self._boot_id(), "before": {}}
         slept, cores, was = self._slept(rec), set(cores), self._was(rec)
@@ -84,7 +84,10 @@ class CoresBefore(BootRecord):
         live = self._live(smu, wrote)
         for core, held in list(wrote.items()):
             now = live.get(core)
-            if core not in todo and now is not None and (now not in held or (slept and now == 0)):  # set by somebody else, or by sleep
+            if core in todo and now and now not in held and getattr(smu, "trust_writes", False) is not True:
+                del todo[core]  # set by another program since the sleep
+            # Set by somebody else, or by sleep.
+            if core not in todo and now is not None and (now not in held or (slept and now == 0)):
                 before.pop(core, None)
                 del wrote[core]
         new = self._read(smu, missing) if (missing := [c for c in cores if c not in before]) else {}
@@ -179,6 +182,37 @@ class CoresBefore(BootRecord):
             self._try_save({**rec, **left})
         else:
             self.drop()
+
+    def forget(self, core: int) -> None:
+        """This one core is dealt with; the record of the run going on stays, whatever it holds."""
+        rec = self.load()
+        if rec is None:
+            return
+        parts = {
+            "wrote": self._wrote(rec, all_cores=True),
+            "before": _ints(rec["before"]),
+            "first": _ints(rec.get("first")),
+        }
+        left = {name: {c: v for c, v in part.items() if c != core} for name, part in parts.items()}
+        self._try_save({**rec, **left, "finished": sorted(self._finished(rec) - {core})})
+
+    def zeroed(self, cores: Iterable[int] | None = None) -> None:
+        """Panic set these cores (None: all) to 0: nothing older goes back later. Which values a
+        finished run proved under its own limits only is kept, for Restore last known good."""
+        rec = self.load()
+        if rec is None:
+            return
+        every, was, finished = self._wrote(rec, all_cores=True), _ints(rec["before"]), self._finished(rec)
+        done = set(every) if cores is None else set(cores)
+        wrote = {c: held for c, held in every.items() if c not in done or c in finished}
+        if not wrote:
+            self.drop()
+            return
+        before = {c: 0 if c in done else was.get(c) for c in wrote}
+        first = {c: v for c, v in _ints(rec.get("first")).items() if c in wrote and c not in done}
+        self._try_save(
+            {**rec, "wrote": wrote, "before": before, "first": first, "finished": sorted(finished & wrote.keys())}
+        )
 
     def slept(self) -> bool:
         """There is a record from before the PC slept."""

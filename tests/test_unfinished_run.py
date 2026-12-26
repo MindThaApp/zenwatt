@@ -373,6 +373,64 @@ def test_after_a_sleep_a_new_session_also_resets_a_core_it_does_not_tune(pc):  #
     assert (1, STARTED_WITH) in pc.smu.writes and pc.smu.live[1] == STARTED_WITH
 
 
+def test_a_run_after_a_sleep_keeps_its_own_record(pc):  # noqa: F811
+    """Setting the cores of an earlier run back must not end the record of the new one."""
+    eng = pc.crash()
+    assert eng._apply_co(1, -31) and eng._apply_co(1, -32)
+    pc.asleep = 600.0
+    pc.smu.live = dict.fromkeys(pc.smu.live, 0)
+    new = pc.engine()
+    new._config.cores_to_test = [0]
+    new.start()
+    assert new._apply_co_isolation(0, -40)
+    assert "core 0 at -40" in pc.banner().text.text()
+
+
+def test_a_new_session_leaves_what_another_program_set_after_a_sleep(pc):  # noqa: F811
+    pc.crash()
+    pc.asleep = 600.0
+    pc.smu.live = {**dict.fromkeys(pc.smu.live, 0), 1: -15}
+    new = pc.engine()
+    new._config.cores_to_test = [0]
+    new.start()
+    assert new._apply_co_isolation(0, -10) and pc.smu.live[1] == -15
+
+
+def test_a_dry_run_between_two_pauses_hides_nothing(pc):  # noqa: F811
+    eng = pc.crash()
+    eng.pause()
+    real = pc.smu.set_co_offset
+    pc.smu.dry_run, pc.smu.set_co_offset = True, lambda _c, _v: True
+    eng.resume(eng.session_id)
+    eng.pause()
+    pc.smu.dry_run, pc.smu.set_co_offset = False, real
+    eng.abort()
+    assert pc.smu.live[1] == eng.core_states[1].baseline_offset
+
+
+@pytest.mark.parametrize("zensmu", [True, False])
+def test_limit_bound_values_restored_after_panic_end_with_the_next_sleep(zensmu, monkeypatch):
+    from corecycler import panic
+
+    record = _run({0: -7, 1: -7}, {0: -29, 1: -29})
+    record.end([0, 1], keep=True)
+    zen = SimpleNamespace(available=lambda: zensmu, run_write=lambda _a: (True, "Done"))
+    smu = MagicMock(
+        set_co_offset=lambda _c, _v: True, dry_run=False, get_all_co_offsets=lambda _n: {0: -29, 1: -29}
+    )
+    panic._reset_co(zen, smu)
+    assert panic._apply_offsets({0: -29, 1: -29}, smu, zen)[0]
+    _sleep(monkeypatch)
+    after = Remembering({0: -29, 1: -29})
+    assert boot_profile.apply_co("resume", BOOT, lambda: after) == 0 and after.sent == [{0: 0, 1: 0}]
+
+
+def test_agreeing_to_higher_limits_does_not_cover_unreadable_ones(pc, monkeypatch):  # noqa: F811
+    eng, calls = _paused(pc, monkeypatch, _values(88), (None, _values(45)[1]))
+    eng.limits_approved = True
+    assert not eng._notice_sleep() and calls == [] and "Fmax cannot be read" in eng.limits_note
+
+
 def test_a_crashed_core_still_counts_after_a_sleep(monkeypatch):
     record = _run({0: -7}, {0: -30})
     _sleep(monkeypatch)

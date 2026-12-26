@@ -1077,13 +1077,14 @@ def cmd_service(
                 reapply_recorded,
             )
 
-            if request is None or request.get("limits_approved") is not True:
-                fmax, power = (read_limits or rt.read_limits)()
-                chosen = chosen_limits(TunerConfig.from_json(session.config_json))
-                why = not_raised(*lowered(limits, chosen, {"fmax_mhz": fmax, **power}))
-                if why:
-                    _service_hold(db, sid, why)
-                    return EXIT_PAUSED
+            fmax, power = (read_limits or rt.read_limits)()
+            chosen = chosen_limits(TunerConfig.from_json(session.config_json))
+            lower, unknown = lowered(limits, chosen, {"fmax_mhz": fmax, **power})
+            approved = request is not None and request.get("limits_approved") is True
+            why = not_raised([] if approved else lower, unknown)
+            if why:
+                _service_hold(db, sid, why)
+                return EXIT_PAUSED
             ok, lines = reapply_recorded(
                 limits,
                 LimitsBefore("cpu", read=read_limits, zen=zen),

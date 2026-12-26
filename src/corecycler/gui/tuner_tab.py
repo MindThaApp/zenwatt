@@ -1576,7 +1576,7 @@ class TunerTab(QWidget):
         fmax, power = rt.read_limits()
         now = {"fmax_mhz": fmax, **power}
         chosen = session_limits.chosen_limits(TunerConfig.from_json(session.config_json))
-        chosen = session_limits.LimitsBefore("cpu").unchanged(chosen, now)
+        chosen = session_limits.LimitsBefore("cpu").unchanged(chosen, now, after_sleep=True)
         lower, unknown = session_limits.lowered(limits, chosen, now)
         if unknown or not lower:  # unknown: the session waits and says so
             return None

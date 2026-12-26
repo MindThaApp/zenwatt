@@ -246,10 +246,11 @@ class LimitsBefore(BootRecord):
             rec["igpu_at_zero"] = at_zero
             self._try_save(rec)
 
-    def unchanged(self, chosen: Iterable[str], now: dict) -> list[str]:
-        """The session's own limits without those that somebody lowered since it set them."""
+    def unchanged(self, chosen: Iterable[str], now: dict, *, after_sleep: bool = False) -> list[str]:
+        """The session's own limits without those that somebody lowered since it set them.
+        After a sleep that cannot be told from what sleep does: ``after_sleep`` counts it too."""
         rec = self.load()
-        was = {} if rec is None or self._slept(rec) else rec.get("session") or {}
+        was = {} if rec is None or (self._slept(rec) and not after_sleep) else rec.get("session") or {}
         return [
             k
             for k in chosen
@@ -384,7 +385,8 @@ def not_raised(lower: list[str], unknown: list[str]) -> str:
     if lower and not unknown:
         return (
             f"Limits are lower now than when this session started: {', '.join(lower)}. A restart or sleep can do that "
-            "too. ZenWatt does not raise them by itself, so the session waits. Resume in the window asks what to do."
+            "too. ZenWatt does not raise them by itself, so the session waits. Resume in the window asks "
+            "what to do. Without the window, set the earlier limits yourself, then resume."
         )
     if unknown:
         return (

@@ -442,13 +442,13 @@ def _stop_tuning(abort_engine, state, proc_root, systemctl, kill, sleep, service
 def _reset_co(zen, smu) -> tuple[bool, str]:
     """zensmu ``co reset`` (cores and iGPU); else per-core 0 through the driver."""
     from corecycler.power import zensmu as zs
-    from corecycler.tuner.cores_before import CoresBefore, users_choice
+    from corecycler.tuner.cores_before import CoresBefore, is_dry
 
     problems = []
     if zen.available():
         ok, msg = zen.run_write(list(zs.CO_RESET))
         if ok:
-            CoresBefore().drop()  # every core is at 0 on purpose: nothing goes back later
+            CoresBefore().zeroed()
             return True, "every core and the iGPU set to 0 (zensmu co reset)"
         problems.append(f"zensmu co reset failed: {msg}")
     if smu is None:
@@ -463,7 +463,8 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         except Exception:
             log.exception("panic: CO reset failed on core %d", core)
             failed.append(core)
-    users_choice(smu, set(cores) - set(failed))
+    if not is_dry(smu):
+        CoresBefore().zeroed(set(cores) - set(failed))
     if failed:
         problems.append(f"cores {failed} could not be set to 0")
     else:

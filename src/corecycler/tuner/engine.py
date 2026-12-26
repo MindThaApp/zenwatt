@@ -559,6 +559,7 @@ class TunerEngine(QObject):
         self._limits_before = session_limits.LimitsBefore("cpu", read=lambda: self._read_limits())
         self._cores_before = CoresBefore()
         self._cores_recorded: int | None = None  # the session whose earlier core values are on record
+        self._was_dry = is_dry(smu)
         self._cores_unsaved: int | None = None  # the session for which that failed: later reads hold tested values
         self._limits_slept = False
         self.limits_approved = False  # the user agreed to the session's higher limits at Resume
@@ -981,6 +982,8 @@ class TunerEngine(QObject):
             for c, v in tp.journal_survived_values(self._db, self._session_id).items():
                 self._co_survived[c] = v
 
+        self._notice_dry_run()
+
         if session.status == "quarantined":
             self._reengage_quarantined(session_id)
 
@@ -1207,6 +1210,7 @@ class TunerEngine(QObject):
         """Stop immediately, revert CO to baseline, save state. ``ask`` False: no
         password prompt (the window is closing); limits that need one stay, and the log says so."""
         self._abort_requested = True
+        self._notice_dry_run()
         tested_core: int | None = None
         if self._worker is not None:
             tested_core = self._last_tested_core
@@ -4865,7 +4869,7 @@ class TunerEngine(QObject):
         # Limits the session did not choose are the user's own from its start: sleep reset those too.
         chosen = self._chosen_limits()
         known = {k: v for k, v in limits.items() if k not in chosen} if self._limits_slept else None
-        if not self.limits_approved and not self._limits_still_allowed(limits, chosen):
+        if not self._limits_still_allowed(limits, chosen):
             self.pause()
             return False
         ok, lines = session_limits.reapply_recorded(limits, self._limits_before, reapply_limits, known)
@@ -4884,7 +4888,7 @@ class TunerEngine(QObject):
         fmax, power = self._read_limits()
         now = {"fmax_mhz": fmax, **power}
         lower, unknown = session_limits.lowered(limits, self._limits_before.unchanged(chosen, now), now)
-        why = session_limits.not_raised(lower, unknown)
+        why = session_limits.not_raised([] if self.limits_approved else lower, unknown)
         if why:
             self._say_limits(why)
         return not why
@@ -4944,12 +4948,19 @@ class TunerEngine(QObject):
                 log.exception("core %d not set back", core)
                 ok = False
             if ok:
-                self._cores_before.end([core])
+                self._cores_before.forget(core)
+                self.log_message.emit(f"Core {core} set back to {value}, its value from before an earlier run.")
             else:
                 self.log_message.emit(
                     f"Core {core} may still hold a value of an earlier run: {value} could not be set. "
                     "Restart the PC to reset it."
                 )
+
+    def _notice_dry_run(self) -> None:
+        """Dry Run was switched during a pause: what counts as written was not, or the other way round."""
+        if is_dry(self._smu) != self._was_dry:
+            self._was_dry = is_dry(self._smu)
+            self._co_applied = dict.fromkeys(self._co_applied)
 
     def _close_cores_record(self, safe: dict[int, int]) -> None:
         """The run is over. Its record goes when every core holds its ``safe`` value."""
