@@ -48,7 +48,7 @@ from . import persistence as tp
 from . import retest as rt
 from . import session_limits
 from .config import TunerConfig
-from .cores_before import CoresBefore
+from .cores_before import CoresBefore, values_text
 from .state import CoreState, TunerPhase
 
 if TYPE_CHECKING:
@@ -499,6 +499,7 @@ class TunerEngine(QObject):
         self._last_tested_core: int | None = None
         self._ccd_last_tested: dict[int, int | None] = {}  # CCD index → last core_id tested in that CCD
         self._sleep = SleepWatch()
+        self.limits_note = ""  # what became of the session's limits, for the page
         self._limits_owed = False  # a sleep took the session's limits and they are not back yet
         self._co_applied: dict[int, int | None] = {}  # core_id → last CO value written to SMU (None = unknown)
         # core_id → most-aggressive CO value proven survivable this session (the
@@ -559,6 +560,8 @@ class TunerEngine(QObject):
         self._cores_before = CoresBefore()
         self._cores_recorded: int | None = None  # the session whose earlier core values are on record
         self._limits_slept = False
+        self.limits_approved = False  # the user agreed to the session's higher limits at Resume
+        self._limits_check = False  # a resumed session has yet to look whether the user lowered the limits
         self._start_failed: Callable[[], None] = self._write_limits_back
 
         # Clamp max_offset to CPU generation range
@@ -632,6 +635,13 @@ class TunerEngine(QObject):
             for core_id, val in self._smu.get_co_offsets(cores).items():
                 if val is not None:
                     current_offsets[core_id] = val
+            left = self._cores_before.earlier(current_offsets)
+            if left:  # a value under test when a run broke off is nobody's choice
+                current_offsets.update(left)
+                self.log_message.emit(
+                    "An earlier run left untested values on some cores. Used instead, from before that run: "
+                    f"{values_text(left)}."
+                )
             self.log_message.emit(f"Inherited current CO offsets from SMU: {current_offsets}")
             if getattr(self._smu, "trust_writes", False) is True:
                 # Read-back is unsupported: these are this app's own writes this
@@ -762,6 +772,7 @@ class TunerEngine(QObject):
 
     def _session_limits_applied(self) -> bool:
         """Apply the configured per-session limits; False refuses the start."""
+        self.limits_note = ""
         self._note_ignored_igpu_clock()
         if not session_limits.wanted(self._config):
             return True
@@ -782,9 +793,7 @@ class TunerEngine(QObject):
         return ok
 
     def _chosen_limits(self) -> list[str]:
-        """The limits this session sets itself."""
-        keys = ["fmax_mhz"] if self._config.session_fmax_mhz else []
-        return keys + (list(session_limits.POWER) if self._config.session_power_w else [])
+        return session_limits.chosen_limits(self._config)
 
     def _new_session(self) -> SystemContext:
         """Create the session's row; when that fails its limits do not stay behind."""
@@ -806,15 +815,19 @@ class TunerEngine(QObject):
             raise
         return ctx
 
+    def _say_limits(self, *lines: str) -> None:
+        self.limits_note = " ".join(lines)
+        for line in lines:
+            self.log_message.emit(line)
+
     def _keep_started_limits(self) -> None:
-        self.log_message.emit(
+        self._say_limits(
             "The session's Fmax and power limits may still be set: an earlier session did not end, "
-            "so its core values may be in force. Resume and Stop that session, or restart the PC."
+            "so its core values may be in force. Resume and Abort that session, or restart the PC."
         )
 
     def _write_limits_back(self, *, ask: bool = True) -> None:
-        for line in self._limits_before.put_back(ask=ask)[1]:
-            self.log_message.emit(line)
+        self._say_limits(*self._limits_before.put_back(ask=ask)[1])
 
     def _put_limits_back(self, safe: dict[int, int] | None = None, *, ask: bool = True) -> None:
         """Fmax and power from before the session: only with every core written back to its safe value
@@ -826,7 +839,7 @@ class TunerEngine(QObject):
         if self._smu is not None and (
             any(self._co_applied.get(c) != v for c, v in safe.items()) or self._cores_before.in_force()
         ):
-            self.log_message.emit(
+            self._say_limits(
                 "The session's Fmax and power limits stay set, because some cores may still hold tested values. "
                 "Sleep or a restart resets both."
             )
@@ -837,7 +850,7 @@ class TunerEngine(QObject):
         """A finished session leaves its offsets applied, so its limits stay with them. True when it had any."""
         before = self._limits_before.text()
         if before:
-            self.log_message.emit(
+            self._say_limits(
                 f"The session's Fmax and power limits stay set, because the values were proven with them. "
                 f"Before the session: {before}. Sleep or a restart resets the limits and the values."
             )
@@ -976,7 +989,10 @@ class TunerEngine(QObject):
         # baseline restore below — they must agree on what world they are in.
         rebooted = _rebooted_since(self._db.latest_session_activity(session_id))
         # A restart or an earlier Stop took the session's limits away: set before the next test.
-        self._limits_owed = self._limits_owed or rebooted or session_limits.wanted(self._config)
+        # So may a sleep or a profile have done for limits it only recorded; equal ones are not written.
+        self._limits_owed = True
+        self._limits_check = not (self.limits_approved or rebooted or slept or self._cores_before.slept())
+        self.limits_note = ""
 
         # Check for CO drift — warn only when the SMU differs from what the
         # TUNER last wrote (the CO journal); validation deliberately leaves the
@@ -1184,7 +1200,7 @@ class TunerEngine(QObject):
         self.log_message.emit("Tuner paused — will stop after current test")
         if self._limits_before.load() is not None and not self._limits_owed:
             self.log_message.emit(
-                "The session's Fmax and power limits stay set while it is paused; Resume and then Stop puts them back."
+                "The session's Fmax and power limits stay set while it is paused; Resume and then Abort puts them back."
             )
 
     def abort(self, *, ask: bool = True) -> None:
@@ -4001,6 +4017,7 @@ class TunerEngine(QObject):
             log.warning("validation position not cleared: %s", e)
         limited = self._keep_limits()
         self._cores_before.end(self._core_states, keep=limited)
+        self._cores_before.over()
         self._cores_recorded = None
         self._set_status("idle")
         self._emit_progress()
@@ -4842,14 +4859,35 @@ class TunerEngine(QObject):
         # Limits the session did not choose are the user's own from its start: sleep reset those too.
         chosen = self._chosen_limits()
         known = {k: v for k, v in limits.items() if k not in chosen} if self._limits_slept else None
+        if self._limits_check and not self._limits_slept and not self._limits_still_allowed(limits, chosen):
+            self.pause()
+            return False
         ok, lines = session_limits.reapply_recorded(limits, self._limits_before, reapply_limits, known)
         self._limits_slept = self._limits_slept and not ok
         self._limits_owed = not ok  # tried again before the next slot
+        self._limits_check = self._limits_check and not ok
         for line in lines:
             self.log_message.emit(line)
         if not ok:
             self.pause()
         return ok
+
+    def _limits_still_allowed(self, limits: dict, chosen: list[str]) -> bool:
+        """Resumed without a restart or sleep: a limit the session did not choose is
+        the user's own, so one that is lower now, or cannot be read, is not raised."""
+        fmax, power = self._read_limits()
+        lower, unknown = session_limits.lowered(limits, chosen, {"fmax_mhz": fmax, **power})
+        if lower:
+            self._say_limits(
+                f"Limits are lower now than when this session started: {', '.join(lower)}. They stay as they are, and "
+                "the session is paused. Resume in the window asks what to do; Abort ends the session."
+            )
+        elif unknown:
+            self._say_limits(
+                f"{', '.join(unknown)} cannot be read now, so no limit was changed and the session is paused. "
+                "Press Resume to try again."
+            )
+        return not (lower or unknown)
 
     def _apply_co(self, core_id: int, value: int, *, revert: bool = False) -> bool:
         """Apply a CO offset through the write-ahead journal.
@@ -4883,21 +4921,25 @@ class TunerEngine(QObject):
         """Keep what the cores held before this run, and what it writes, for a crash of ZenWatt."""
         if self._session_id is None:
             return
-        if self._cores_recorded != self._session_id:
+        first = self._cores_recorded != self._session_id
+        # Values applied by hand during a pause take their cores out of the record.
+        if first or not self._cores_before.covers(core_id):
             self._cores_recorded = self._session_id
             try:
                 self._cores_before.begin(self._session_id, self._smu, {core_id, *self._core_states})
             except OSError as e:
-                self.log_message.emit(
-                    f"The core values from before this run could not be saved ({e}). "
-                    "If ZenWatt crashes, restart the PC to reset them."
-                )
+                if first:
+                    self.log_message.emit(
+                        f"The core values from before this run could not be saved ({e}). "
+                        "If ZenWatt crashes, restart the PC to reset them."
+                    )
         self._cores_before.writing(core_id, value, self._co_applied.get(core_id))
 
     def _close_cores_record(self, safe: dict[int, int]) -> None:
         """The run is over. Its record goes when every core holds its ``safe`` value."""
         if all(self._co_applied.get(c) == v for c, v in safe.items()):
-            self._cores_before.end(self._core_states)
+            self._cores_before.end(self._core_states, back=True)
+        self._cores_before.over()
         self._cores_recorded = None
 
     def _apply_validation_offsets(self, test_core_id: int, test_offset: int) -> bool:

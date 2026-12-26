@@ -50,15 +50,24 @@ class CoReapplier:
         from corecycler.tuner.cores_before import CoresBefore
 
         record = CoresBefore()
-        if not record.slept():
-            return self._smu.reapply_shadow()
         lock = service.acquire_tuner_lock()
         if lock is None:
-            log.info("CO re-apply left out: a run holds the cores and has not set them again since the sleep")
+            if record.ours() and not record.slept():  # this program's own run: the driver keeps the two apart
+                skip = record.foreign()
+                return self._smu.reapply_shadow(skip) if skip else self._smu.reapply_shadow()
+            log.info("CO re-apply left out: a run holds the cores and sets them itself")
             return True
         try:
-            record.settle(self._smu)
-            return self._smu.reapply_shadow()
+            if record.in_force():
+                log.info("CO re-apply left out: an unfinished run may have left untested values")
+                return True
+            todo = record.settle(self._smu)
+            zeros = {c: v for c, v in todo.items() if v == 0}  # the re-apply sends no zeros
+            ok = not (zeros and self._smu.set_co_offsets(zeros))
+            ok = self._smu.reapply_shadow() and ok
+            if ok and todo:
+                record.drop()
+            return ok
         finally:
             lock.unlock()
 

@@ -200,6 +200,20 @@ class _LeaveSpin(QSpinBox):
             super().setValue(self._lo)
 
 
+def chosen_watts(spins: list[_LeaveSpin]) -> list[int]:
+    """The power limits for a session; [] when one is missing or none was chosen (only filled in, maybe a while ago)."""
+    watts = [sp.value() for sp in spins]
+    return watts if all(watts) and not all(sp.filled_in for sp in spins) else []
+
+
+LIMIT_MISSING = "Set all three power limits, or none."
+
+
+def some_chosen(spins: list[_LeaveSpin]) -> bool:
+    """The user or a profile set at least one of the boxes."""
+    return any(sp.value() and not sp.filled_in for sp in spins)
+
+
 def _read_current_limits():
     """(clocks and limits in force now, iGPU card maximum), or None."""
     from corecycler.power.igpu_clock import IgpuClock
@@ -281,6 +295,11 @@ class TunerTab(QWidget):
         status_layout.addWidget(self._progress_label)
         status_layout.addStretch()
         layout.addLayout(status_layout)
+        self._limits_note = QLabel("")
+        self._limits_note.setWordWrap(True)
+        self._limits_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._limits_note.hide()
+        layout.addWidget(self._limits_note)
 
         # Settings, then the core table, then the log: one after another on the page.
         top = QWidget()
@@ -979,10 +998,8 @@ class TunerTab(QWidget):
             start_offsets={str(c): sp.value() for c, sp in self._per_core_start_spins.items()}
             if self._per_core_start_check.isChecked()
             else {},
-            session_fmax_mhz=self._session_fmax_spin.value(),
-            session_power_w=[sp.value() for sp in self._session_power_spins]
-            if all(sp.value() for sp in self._session_power_spins)
-            else [],
+            session_fmax_mhz=0 if self._session_fmax_spin.filled_in else self._session_fmax_spin.value(),
+            session_power_w=chosen_watts(self._session_power_spins),
         )
 
     def _build_session_limits_group(self) -> QGroupBox:
@@ -990,7 +1007,7 @@ class TunerTab(QWidget):
         box.setToolTip(
             "Applied before the session starts and recorded with it: the tuned values\n"
             "are proven at these settings. A box you have not changed shows the value\n"
-            "in force now, and that value is kept. Stop puts Fmax and power back as they were;\n"
+            "in force now, and that value is kept. Abort puts Fmax and power back as they were;\n"
             "a finished session keeps them, until the PC sleeps or restarts."
         )
         form = QFormLayout(box)
@@ -1025,6 +1042,20 @@ class TunerTab(QWidget):
         super().showEvent(event)
         # Read after the tab is painted: zensmu takes a moment.
         QTimer.singleShot(0, self._refresh_session_current)
+
+    def _config_to_start(self) -> TunerConfig | None:
+        """The settings with the limits in force now; None when they cannot be used (said)."""
+        spins = self._session_power_spins
+        if some_chosen(spins) and any(sp.filled_in for sp in spins):
+            self._refresh_session_current()  # the others may have been filled in a while ago
+        config = self._get_config()
+        errors = config.validate()
+        if some_chosen(spins) and not config.session_power_w:
+            errors = [*errors, LIMIT_MISSING]
+        if errors:
+            QMessageBox.warning(self, "Invalid Configuration", "\n".join(errors))
+            return None
+        return config
 
     def _refresh_session_current(self) -> None:
         """Fill each box the user has not changed with the value in force now."""
@@ -1230,10 +1261,8 @@ class TunerTab(QWidget):
         if backend is None:
             return
 
-        config = self._get_config()
-        errors = config.validate()
-        if errors:
-            QMessageBox.warning(self, "Invalid Configuration", "\n".join(errors))
+        config = self._config_to_start()
+        if config is None:
             return
         self._run_engine(backend, config)
 
@@ -1307,7 +1336,9 @@ class TunerTab(QWidget):
         backend = self._get_backend()
         if backend is None:
             return False
-        config = self._get_config()
+        config = self._config_to_start()
+        if config is None:
+            return False
         if offsets is not None:
             config = clock_raise.deeper_config(config, offsets)
         errors = config.validate()
@@ -1338,10 +1369,8 @@ class TunerTab(QWidget):
         backend = self._get_backend()
         if backend is None:
             return
-        config = self._get_config()
-        errors = config.validate()
-        if errors:
-            QMessageBox.warning(self, "Invalid Configuration", "\n".join(errors))
+        config = self._config_to_start()
+        if config is None:
             return
         spec = rt.build_spec(plan, snapshot, chosen)
         self._run_engine(backend, config, spec)
@@ -1535,7 +1564,33 @@ class TunerTab(QWidget):
             if not (self._service_view or running):
                 core_limits_prompt.put_back(self)
 
+    def _limits_agreed(self, session_id: int) -> bool | None:
+        """None: no limit is lower now than in the session. Else whether the user wants the session's back."""
+        from corecycler.tuner import session_limits
+
+        session = tp.get_session(self._db, session_id) if self._db else None
+        limits = svc.parse_limits(session.limits_json) if session is not None else {}
+        if not limits:
+            return None
+        fmax, power = rt.read_limits()
+        chosen = session_limits.chosen_limits(TunerConfig.from_json(session.config_json))
+        lower, _ = session_limits.lowered(limits, chosen, {"fmax_mhz": fmax, **power})
+        if not lower:
+            return None
+        reply = QMessageBox.question(
+            self,
+            "Resume",
+            f"Limits are lower now than when this session started: {', '.join(lower)}.\n\n"
+            "A restart or sleep can do that too. Set the session's limits again and resume?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
     def _resume_now(self, session_id: int) -> None:
+        agreed = self._limits_agreed(session_id)
+        if agreed is False:
+            return
         if self._auto_resume_check.isChecked():
             if self._engine is not None:
                 if self._engine.test_in_flight or self._engine.status in ACTIVE_STATUSES:
@@ -1546,7 +1601,9 @@ class TunerTab(QWidget):
                 # Hand the paused session over to the service.
                 self._engine = None
                 self._release_tuner_lock()
-            self._start_via_service("resume", session_id=session_id)
+            self._start_via_service(
+                "resume", session_id=session_id, **({"limits_approved": True} if agreed else {})
+            )
             return
         if not self._smu or not self._smu.is_available():
             QMessageBox.warning(
@@ -1591,6 +1648,7 @@ class TunerTab(QWidget):
             )
         if not self._take_tuner_lock():
             return
+        self._engine.limits_approved = bool(agreed)
         self._engine.resume(session_id)
         if self._engine.status not in ACTIVE_STATUSES:
             self._not_started()
@@ -1783,8 +1841,16 @@ class TunerTab(QWidget):
         self._refresh_retest_panel()
         self._notify(
             "Tuning complete",
-            f"{len(profile)} core(s) confirmed. Load the profile from the Curve Optimizer or History tab.",
+            f"{len(profile)} core(s) confirmed. Load the profile from the Curve Optimizer or History tab. "
+            f"{self._show_limits_note()}".strip(),
         )
+
+    def _show_limits_note(self) -> str:
+        """What became of the session's Fmax and power limits, once it ended."""
+        note = self._engine.limits_note if self._engine is not None and not self.is_running else ""
+        self._limits_note.setText(note)
+        self._limits_note.setVisible(bool(note))
+        return note
 
     def _notify(self, title: str, body: str, *, urgency: str = "normal") -> None:
         # A notification must never take the app down: swallow any failure
@@ -2140,6 +2206,7 @@ class TunerTab(QWidget):
     def _refresh_session_summary(self) -> None:
         """Show what the newest unfinished session looks like, straight from the DB,
         and keep the Resume/Start tooltips in step with it."""
+        self._show_limits_note()
         if not self._db:
             return
         recoverable = self._db.list_recoverable_tuner_sessions(limit=1)
@@ -2182,7 +2249,7 @@ class TunerTab(QWidget):
         advice = f"Resume continues from here ({crash}). Start tuning begins a new session from your settings."
         if LimitsBefore("cpu").load() is not None:
             advice += (
-                " Fmax or power limits from a session may still be set: Resume and then Stop puts the earlier "
+                " Fmax or power limits from a session may still be set: Resume and then Abort puts the earlier "
                 "ones back, and sleep or a restart resets them."
             )
         self._summary_advice.setText(advice)
@@ -2281,7 +2348,7 @@ class TunerTab(QWidget):
     def _take_tuner_lock(self) -> bool:
         if self._tuner_lock is not None:
             return True
-        self._tuner_lock = svc.acquire_tuner_lock()
+        self._tuner_lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if self._tuner_lock is None:
             QMessageBox.warning(
                 self,

@@ -43,8 +43,9 @@ def ignored_igpu_note(cfg: TunerConfig) -> str:
 def apply_power_limits(watts: list[int], zen: ZenSmu) -> tuple[bool, list[str]]:
     """Write STAPM/Slow/Fast for a session. (ok, log lines)."""
     stapm, slow, fast = watts
-    # The app bounds watts itself; zensmu's generic 100 W guard would refuse stock limits.
-    ok, msg = zen.set_limits(stapm, slow, fast, allow_extreme=True)
+    from corecycler.service import needs_password
+
+    ok, msg = zen.set_limits(stapm, slow, fast, allow_extreme=needs_password(watts))
     if not ok and "firmware clamped" in msg:
         # Not above the board ceiling: zensmu reports the cap (and may roll back); safe to run.
         return True, [
@@ -191,6 +192,12 @@ class LimitsBefore(BootRecord):
         self._read = read
         self._zen = zen
 
+    def load(self) -> dict | None:
+        rec = super().load()
+        if rec is not None and not isinstance(rec.get("session"), dict):
+            rec.pop("session", None)  # damaged: the session's values are unknown
+        return rec
+
     def _now(self) -> dict:
         from corecycler.tuner.retest import read_limits
 
@@ -199,18 +206,27 @@ class LimitsBefore(BootRecord):
 
     def remember(self, keys: Iterable[str], known: dict | None = None) -> None:
         """Call before the session writes these limits. What an earlier run of this
-        boot recorded stays, unless the limits were changed since that run set
-        them: then the new ones are the user's own. A sleep resets them, which is
-        not the user's change. ``known``: given after a sleep, the values from before
-        it for limits without a record. OSError when it cannot be saved."""
+        boot recorded stays while that run's values are still in force. Changed
+        since: the new ones are the user's own. A sleep resets them, so then the
+        lower ones count. Not readable: unknown, and nothing goes back later.
+        ``known``: given after a sleep, the values from before it for limits
+        without a record. OSError when it cannot be saved."""
         rec = self.load() or {"boot_id": self._boot_id(), "before": {}}
-        before, session, now = rec["before"], rec.get("session"), self._now()
-        slept = known is not None or self._slept(rec)
-        known = known or {}
+        before, session, now = rec["before"], rec.get("session") or {}, self._now()
+        slept, known, keys = self._slept(rec), known or {}, set(keys)
         for group in GROUPS:
-            wanted_keys = [k for k in group if k in keys]
-            changed = session is not None and not slept and not all(_same(k, session.get(k), now[k]) for k in group)
-            before.update({k: known.get(k, now[k]) for k in wanted_keys if k not in before or changed})
+            old = [k for k in group if k in before]
+            if old and not _alike(group, session, now) and not _alike(old, before, now):
+                sure = all(_same(k, session.get(k), now[k]) is not None for k in group)
+                for k in old:
+                    was, new = _number(before[k]), _number(now[k])
+                    if not sure:
+                        before[k] = None
+                    elif not slept:
+                        before[k] = new
+                    elif was is not None and new is not None:
+                        before[k] = min(was, new)
+            before.update({k: known.get(k, now[k]) for k in group if k in keys and k not in before})
         rec["owner"] = self.owner
         rec.pop("session", None)
         self._save(rec)
@@ -229,6 +245,20 @@ class LimitsBefore(BootRecord):
         if rec is not None:
             rec["igpu_at_zero"] = at_zero
             self._try_save(rec)
+
+    def left(self) -> tuple[str, bool]:
+        """(the earlier values of what a session left set, whether some of it cannot be checked). Reads only."""
+        rec = self.load()
+        if rec is None:
+            return "", False
+        before, session, now = rec["before"], rec.get("session") or {}, self._now()
+        can, unsure = {}, False
+        for group in GROUPS:
+            what = _standing(group, before, session, now)
+            unsure = unsure or what == UNSURE
+            if what == OURS:
+                can.update({k: before[k] for k in group})
+        return _limits_text(can), unsure
 
     def text(self) -> str:
         """The recorded values in words, '' without a record."""
@@ -250,16 +280,24 @@ class LimitsBefore(BootRecord):
             power = group is POWER
             what = "power limits" if power else "Fmax"
             want = {k: _number(before.get(k)) for k in group}
-            if all(want[k] is not None and _number(now[k]) is not None and _same(k, want[k], now[k]) for k in group):
+            standing = _standing(group, before, session, now)
+            if standing == BACK:
                 continue
-            if not all(_same(k, session.get(k), now[k]) for k in group):
+            if standing == CHANGED:
                 lines.append(
                     f"{'The power limits were' if power else 'Fmax was'} changed since the session, by hand or "
                     "by sleep, so "
                     f"{'they stay as they are' if power else 'it stays as it is'}."
                 )
                 continue
-            if any(v is None for v in want.values()):
+            if standing == UNSURE:
+                ok = False
+                lines.append(
+                    f"The session's {what} may still be set: {'they' if power else 'it'} could not be read, so "
+                    f"nothing was changed. Sleep or a restart resets {'them' if power else 'it'}."
+                )
+                continue
+            if standing == NO_VALUE:
                 lines.append(
                     f"The session's {what} may still be set: the earlier value could not be read. "
                     f"Sleep or a restart resets {'them' if power else 'it'}."
@@ -310,10 +348,54 @@ def reapply_recorded(
         before.in_force()
 
 
-def _same(key: str, a: object, b: object) -> bool:
-    """Whether two readings are one setting; a missing one is taken as unchanged."""
+def chosen_limits(cfg) -> list[str]:
+    """The limits a session sets itself."""
+    return (["fmax_mhz"] if cfg.session_fmax_mhz else []) + (list(POWER) if cfg.session_power_w else [])
+
+
+def lowered(limits: dict, chosen: Iterable[str], now: dict) -> tuple[list[str], list[str]]:
+    """(recorded limits that are lower now, in words; names of those that cannot be read).
+    Without the ones the session itself chose: the others are the user's own."""
+    lower, unknown = [], []
+    for key, label in (("fmax_mhz", "Fmax"), ("stapm_w", "STAPM"), ("slow_w", "Slow"), ("fast_w", "Fast")):
+        want, have = _number(limits.get(key)), _number(now.get(key))
+        if want is None or key in chosen:
+            continue
+        if have is None:
+            unknown.append(label)
+        elif have < want and not _same(key, want, have):
+            unit = "MHz" if key == "fmax_mhz" else "W"
+            lower.append(f"{label} {have:.0f} {unit} instead of {want:.0f}")
+    return lower, unknown
+
+
+def _same(key: str, a: object, b: object) -> bool | None:
+    """Whether two readings are one setting; None when one is missing."""
     x, y = _number(a), _number(b)
-    return x is None or y is None or abs(x - y) <= (15 if key == "fmax_mhz" else 1)
+    return None if x is None or y is None else abs(x - y) <= (15 if key == "fmax_mhz" else 1)
+
+
+def _alike(keys: Iterable[str], a: dict, b: dict) -> bool:
+    """Every one of these limits is known in both, and the same."""
+    return all(_same(k, a.get(k), b.get(k)) for k in keys)
+
+
+BACK, CHANGED, NO_VALUE, UNSURE, OURS, UNTOUCHED = "back", "changed", "no value", "unsure", "ours", "untouched"
+
+
+def _standing(group: tuple[str, ...], before: dict, session: dict, now: dict) -> str:
+    """What became of a session's limits. Only OURS may be written back: the
+    session's own values, known to be in force still."""
+    if not any(k in before for k in group):
+        return UNTOUCHED
+    if _alike(group, before, now):
+        return BACK
+    same = [_same(k, session.get(k), now[k]) for k in group]
+    if False in same:
+        return CHANGED
+    if any(_number(before.get(k)) is None for k in group):
+        return NO_VALUE
+    return UNSURE if None in same else OURS
 
 
 def _limits_text(limits: dict) -> str:

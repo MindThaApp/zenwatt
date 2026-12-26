@@ -493,6 +493,7 @@ def cmd_run(
     app_lock: bool = True,
     tuner_lock=None,
     pause_requested: Callable[[], bool] | None = None,
+    limits_approved: bool = False,
 ) -> int:
     """Run one session to its end. The background service passes its already
     held ``tuner_lock``, skips the app lock (the window may stay open as a
@@ -510,7 +511,7 @@ def cmd_run(
             print("corecycler: another instance is already running.", file=sys.stderr)
             return EXIT_LOCKED
     if tuner_lock is None:
-        tuner_lock = svc.acquire_tuner_lock()
+        tuner_lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if tuner_lock is None:
             print(
                 "corecycler: a tuner is already running (the background service or another instance).",
@@ -662,6 +663,7 @@ def cmd_run(
             # A resumed session keeps its saved config, but the stop temperature
             # is an app setting: use the current one.
             engine.stop_temperature_c = load_settings().tuner_stop_temp_c
+            engine.limits_approved = limits_approved
         if resume_id is not None:
             engine.resume(resume_id)
         elif auto_resume:
@@ -777,7 +779,7 @@ def cmd_igpu_tune(args: list[str], *, runner=None) -> int:
     if errors:
         print("corecycler igpu-tune: " + "; ".join(errors), file=sys.stderr)
         return EXIT_REFUSED
-    lock = svc.acquire_tuner_lock()
+    lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
     if lock is None:
         print("corecycler: a tuner is already running (CPU or iGPU) -- not starting another", file=sys.stderr)
         return EXIT_LOCKED
@@ -1085,6 +1087,8 @@ def cmd_service(
                 return EXIT_PAUSED
 
         print(f"corecycler service: resuming session #{sid}", flush=True)
+        if request is not None and request.get("limits_approved") is True:
+            common["limits_approved"] = True
         return run(None, sid, False, **common)
     finally:
         if own_db and db is not None:

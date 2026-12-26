@@ -46,6 +46,7 @@ from corecycler.gui.widgets import limit_hint
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.power.limits_ranges import IGPU_MAX_MHZ, IGPU_MIN_MHZ, WATTS_MAX, WATTS_MIN
 from corecycler.tuner import igpu_tuner as igt
+from corecycler.tuner.cores_before import CoresBefore
 from corecycler.tuner.session_limits import LimitsBefore
 
 if TYPE_CHECKING:
@@ -387,7 +388,6 @@ class IgpuTab(QWidget):
             self.session_profile_combo.setCurrentIndex(0)
 
     def config(self) -> igt.IgpuTuneConfig:
-        watts = [sp.value() for sp in self.session_power_spins]
         return igt.IgpuTuneConfig(
             start=self.start_spin.value(),
             step=self.step_spin.value(),
@@ -400,7 +400,7 @@ class IgpuTab(QWidget):
             allow_below_hard_floor=self.allow_below_check.isChecked(),
             session_igpu_mhz=self.session_clock_spin.value(),
             clock_steps=tt.parse_clock_steps(self.clock_steps_edit.text()),
-            session_power_w=watts if all(watts) else [],
+            session_power_w=tt.chosen_watts(self.session_power_spins),
         )
 
     def _on_allow_below_toggled(self, on: bool) -> None:
@@ -484,9 +484,13 @@ class IgpuTab(QWidget):
     def start(self) -> None:
         if self.is_running:
             return
+        if any(sp.filled_in for sp in self.session_power_spins) and tt.some_chosen(self.session_power_spins):
+            self._refresh_session_current()  # the others may have been filled in a while ago
         cfg = self.config()
         service = self._use_service()
         problems = self._problems(cfg, service)
+        if tt.some_chosen(self.session_power_spins) and not cfg.session_power_w:
+            problems = [*problems, tt.LIMIT_MISSING]
         if problems:
             QMessageBox.warning(self, "iGPU tuning", "iGPU tuning cannot start:\n\n" + "\n".join(problems))
             return
@@ -551,7 +555,7 @@ class IgpuTab(QWidget):
         """Panic and window close: stop and wait until the iGPU is back at 0."""
         if self._worker is not None and self._worker.isRunning():
             if self._worker.tuner is not None:
-                self._worker.tuner.request_stop()
+                self._worker.tuner.request_stop(ask=False)
             self._worker.wait(STOP_WAIT_MS)
 
     def set_resume_from(self) -> None:
@@ -599,7 +603,7 @@ class IgpuTab(QWidget):
             f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING} It resets when the PC sleeps or restarts.",
         ):
             return False
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:
             QMessageBox.warning(self, "iGPU Curve Optimizer", "Another tuner is running; stop it first.")
             return False
@@ -647,7 +651,7 @@ class IgpuTab(QWidget):
         to_zero = testing or (power and rec.get("igpu_at_zero") is False)
         if not (testing or clocked or power):
             return
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:  # someone is tuning right now: theirs to handle
             return
         try:
@@ -655,7 +659,9 @@ class IgpuTab(QWidget):
             if to_zero and ok:
                 limits.igpu_left(True)
             # No password prompt while the window opens.
-            for line in limits.put_back(ask=False)[1] if power and ok else ():
+            # Not while a CPU run's tested values may be set: the bar over the pages comes first.
+            free = ok and not CoresBefore().in_force()
+            for line in limits.put_back(ask=False)[1] if power and free else ():
                 self._append(line)
             clock = igt.put_clock_back(st, boot) if clocked else ""
             if clock:
@@ -744,7 +750,7 @@ class IgpuTab(QWidget):
     def _take_lock(self) -> bool:
         if self._lock is not None:
             return True
-        self._lock = svc.acquire_tuner_lock()
+        self._lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if self._lock is None:
             QMessageBox.warning(
                 self,

@@ -1,3 +1,5 @@
+<!-- markdownlint-disable MD013 -->
+
 # ZenWatt for Windows: spec
 
 Status: approved by the owner on 2026-12-20 (answers in section 6). Slices 1 (read-only) and 2

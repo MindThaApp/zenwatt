@@ -374,7 +374,7 @@ def own_card() -> gl.Card | None:
     """The processor's own graphics as the load and the kernel log name it."""
     from corecycler.power import igpu_clock
 
-    dev = igpu_clock.IgpuClock().find()
+    dev = igpu_clock.IgpuClock().device()
     if dev is None:
         return None
     try:
@@ -382,7 +382,7 @@ def own_card() -> gl.Card | None:
     except OSError as e:
         log.warning("graphics card ids not read: %s", e)
         return None
-    return gl.Card(dev.resolve().name, vendor, device, _graphics_count() > 1)
+    return gl.Card(dev.resolve().name, vendor, device)
 
 
 def _graphics_count() -> int:
@@ -392,9 +392,11 @@ def _graphics_count() -> int:
 
 
 def card_problem() -> str:
-    """Why the load could land on the wrong card, or ""."""
-    if own_card() is not None or _graphics_count() < 2:
+    """Why it could not be proven that the load ran on the right card, or ""."""
+    if own_card() is not None:
         return ""
+    if _graphics_count() < 2:
+        return "the processor's own graphics were not found"
     return "this PC has several graphics cards, and it cannot be told which graphics are the processor's own"
 
 
@@ -440,7 +442,7 @@ def default_factories(config: IgpuTuneConfig):
     if wrong := card_problem():
         raise RuntimeError(wrong)
     card = own_card()
-    device = IgpuClock().find()
+    device = IgpuClock().device()
 
     def load_factory(mixed: bool):
         return gl.GpuLoad(tool.argv, mixed=mixed, card=card)
@@ -523,6 +525,7 @@ class IgpuTuner:
         self._results_base = results_base
         self._on_log = on_log
         self._pause_poll = pause_requested or (lambda: False)
+        self._ask = True
         self._stop_req = threading.Event()
         self._pause_req = threading.Event()
         self._zero_error = ""
@@ -531,7 +534,9 @@ class IgpuTuner:
 
     # --- control (any thread) ---
 
-    def request_stop(self) -> None:
+    def request_stop(self, *, ask: bool = True) -> None:
+        """``ask`` False: no password prompt at the end (the window is closing, or Panic)."""
+        self._ask = self._ask and ask
         self._stop_req.set()
 
     def request_pause(self) -> None:
@@ -780,7 +785,8 @@ class IgpuTuner:
             )
         if load is not None:
             res = load.result()
-            if load.done.is_set() and not res.ok:
+            elsewhere = res.not_tested and not res.worked  # then a lost card was another one
+            if load.done.is_set() and not res.ok and not (res.device_lost and elsewhere):
                 if res.device_lost:
                     return SlotOutcome(FAIL, f"load lost the GPU (exit {res.exit_code}): {res.detail[-160:]}", took)
                 return SlotOutcome(
@@ -916,7 +922,7 @@ class IgpuTuner:
             return
         self._limits_before.igpu_left(at_zero)
         if at_zero:
-            ok, lines = self._limits_before.put_back()
+            ok, lines = self._limits_before.put_back(ask=self._ask)
         else:
             ok, lines = False, ["The session's power limits stay set until the iGPU is back at 0."]
         for line in lines:

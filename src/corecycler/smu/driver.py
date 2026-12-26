@@ -43,7 +43,7 @@ BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 # How long offsets last, for the texts that say so.
 CO_RESETS = (
     "reset when the PC restarts. Sleep resets them too, unless a profile used at boot that has "
-    "per-core Curve Optimizer values sets them again"
+    "per-core Curve Optimizer values, or the timed re-apply, sets them again"
 )
 
 
@@ -631,13 +631,27 @@ class RyzenSMU:
             atomic_write(path, json.dumps(data, indent=2))
         except OSError as exc:
             log.warning("Could not persist CO shadow to %s: %s", path, exc)
+            self._forget_shadow_file(path)
         self._shadow_mtime = _mtime(path)
+
+    @staticmethod
+    def _forget_shadow_file(path: Path) -> None:
+        """The file holds older values than the chip: after sleep they must not be sent."""
+        from corecycler.config.paths import rights_for
+
+        try:
+            with rights_for(path):
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Could not remove the outdated CO shadow %s: %s", path, exc)
 
     def _record_verified(self, values: dict[int, int]) -> None:
         """Outside trust mode: keep what the chip took, only to send it again after sleep."""
         if values:
             with self._smu_lock:
-                self._shadow = {**(self.recorded_co() or {}), **values}
+                self._reload_shadow_if_changed()
+                recorded = self.recorded_co()  # None: a save failed, or nothing was written yet
+                self._shadow = {**(self._shadow if recorded is None else recorded), **values}
                 self._shadow_loaded = True
                 self._save_shadow(values)
 
@@ -674,7 +688,12 @@ class RyzenSMU:
         """Pick up a shadow file another process wrote since this one last
         loaded or wrote it (a panic run clears it from outside)."""
         mtime = _mtime(self._shadow_file())
-        if mtime is not None and mtime != self._shadow_mtime:
+        if mtime is None and self._shadow_mtime is not None:
+            log.info("CO shadow was removed by another process: its values are unknown")
+            with self._smu_lock:
+                self._shadow = {}
+                self._shadow_mtime = None
+        elif mtime is not None and mtime != self._shadow_mtime:
             log.info("CO shadow changed on disk — reloading it")
             with self._smu_lock:
                 self._shadow = {}
@@ -703,8 +722,8 @@ class RyzenSMU:
             self._shadow_loaded = True
             self._save_shadow(written)
 
-    def reapply_shadow(self) -> bool:
-        """Re-send every non-zero shadow value with the per-core command.
+    def reapply_shadow(self, skip: Iterable[int] = ()) -> bool:
+        """Re-send every non-zero shadow value with the per-core command, except on the cores in ``skip``.
 
         Holds the SMU lock for the whole pass so it cannot interleave with a
         tuner write. Returns False if any write is rejected; no-op in dry-run.
@@ -718,7 +737,7 @@ class RyzenSMU:
             self._reload_shadow_if_changed()
             todo: list[tuple[int, int, int]] = []
             for core_id, value in sorted(self._shadow.items()):
-                if value == 0:
+                if value == 0 or core_id in skip:
                     continue
                 addr = self._co_address(core_id)
                 if addr is None:
@@ -736,7 +755,7 @@ class RyzenSMU:
                 else:
                     log.warning("SMU rejected CO re-apply for core %d value %d", core_id, value)
                     ok = False
-            if ok and self.co_from_before_sleep():
+            if ok and not skip and self.co_from_before_sleep():
                 self._save_shadow(self._shadow)
         return ok
 
@@ -779,6 +798,10 @@ class RyzenSMU:
         else:
             log.error("Failed to restore CO offsets for cores: %s", failed)
         return ok, failed
+
+    @property
+    def backup_cores(self) -> list[int]:
+        return sorted(self._backup or {})
 
     def has_backup(self) -> bool:
         """Return True if a backup has been taken this session."""

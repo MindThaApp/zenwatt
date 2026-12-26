@@ -421,11 +421,13 @@ def _stop_tuning(abort_engine, state, proc_root, systemctl, kill, sleep, service
 def _reset_co(zen, smu) -> tuple[bool, str]:
     """zensmu ``co reset`` (cores and iGPU); else per-core 0 through the driver."""
     from corecycler.power import zensmu as zs
+    from corecycler.tuner.cores_before import CoresBefore, users_choice
 
     problems = []
     if zen.available():
         ok, msg = zen.run_write(list(zs.CO_RESET))
         if ok:
+            CoresBefore().drop()  # every core is at 0 on purpose: nothing goes back later
             return True, "every core and the iGPU set to 0 (zensmu co reset)"
         problems.append(f"zensmu co reset failed: {msg}")
     if smu is None:
@@ -440,6 +442,7 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         except Exception:
             log.exception("panic: CO reset failed on core %d", core)
             failed.append(core)
+    users_choice(smu, set(cores) - set(failed))
     if failed:
         problems.append(f"cores {failed} could not be set to 0")
     else:
@@ -613,6 +616,7 @@ def restore_good(
 
 def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
     from corecycler.power import zensmu as zs
+    from corecycler.tuner.cores_before import users_choice
 
     if smu is not None:
         failed = []
@@ -623,8 +627,11 @@ def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
             except Exception:
                 log.exception("restore: CO write failed on core %d", core)
                 failed.append(core)
+        users_choice(smu, offsets.keys() - set(failed))
         if failed:
             return False, f"cores {failed} were refused; the others are applied"
         return True, f"{len(offsets)} cores set through the SMU driver"
     ok, msg = zen.run_write(zs.co_set_args(per_core=offsets))
+    if ok:
+        users_choice(None, offsets)
     return ok, (f"{len(offsets)} cores set with zensmu" if ok else msg)

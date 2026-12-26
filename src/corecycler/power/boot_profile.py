@@ -549,8 +549,12 @@ def _resume_co(boot: BootProfileStatus, smu) -> int:
         log.info("Curve Optimizer not sent after sleep: a tuning run holds the cores")
         return 0
     try:
-        CoresBefore().settle(smu)
-        return _send_co("resume", boot, smu)
+        record = CoresBefore()
+        todo = record.settle(smu)
+        rc = _send_co("resume", boot, smu, todo)
+        if rc == 0 and todo:
+            record.drop()
+        return rc
     finally:
         lock.unlock()
 
@@ -583,13 +587,15 @@ def settle() -> int:
     return 0
 
 
-def _send_co(mode: str, boot: BootProfileStatus, smu) -> int:
+def _send_co(mode: str, boot: BootProfileStatus, smu, also: dict[int, int] | None = None) -> int:
+    """``also``: values that must be written whatever the record says, 0 included."""
     values, source = dict(boot.core_co or {}), f"boot profile {boot.name}"
     if mode == "resume" and (recorded := smu.recorded_co()) is not None:
         values, source = {c: v for c, v in recorded.items() if v}, "before sleep"  # sleep left the others at 0
-        if not values:
-            log.info("No Curve Optimizer was in force before sleep")
-            return 0
+    values.update(also or {})
+    if mode == "resume" and not values:
+        log.info("No Curve Optimizer was in force before sleep")
+        return 0
     try:
         failed = set(smu.set_co_offsets(values))
     except ValueError as e:

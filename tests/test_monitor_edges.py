@@ -280,7 +280,8 @@ class TestRaplPowerReader:
         assert 0.0 < watts < 10.0
 
     def test_a_wrapped_counter_stays_positive(self, tmp_path, monkeypatch):
-        pw = self._rapl(tmp_path, monkeypatch, {"intel-rapl:0": {"energy_uj": "10\n", "max_energy_range_uj": "65532610987\n"}})
+        zone = {"energy_uj": "10\n", "max_energy_range_uj": "65532610987\n"}
+        pw = self._rapl(tmp_path, monkeypatch, {"intel-rapl:0": zone})
         reader = pw.PowerMonitor()
         reader._read_rapl()
         reader._last_energy_uj = 65532610987 - 1000

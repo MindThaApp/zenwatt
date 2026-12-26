@@ -1,8 +1,13 @@
 """Ctrl + scroll zooms the whole app, keeps windows in place and is remembered."""
 
 import contextlib
+import sys as _sys
 
 import pytest
+
+if not hasattr(_sys.modules.get("PySide6", None), "__path__"):
+    pytest.skip("GUI tests require real PySide6", allow_module_level=True)
+
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest

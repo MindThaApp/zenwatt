@@ -55,6 +55,9 @@ def acquire_app_lock():
     return _acquire_lock(paths.user_home() / ".local" / "share" / "corecycler" / "corecycler.lock", 0)
 
 
+START_LOCK_WAIT_MS = 300  # the timed re-apply holds the lock for a moment
+
+
 def acquire_tuner_lock(wait_ms: int = 0):
     """Hold the one-tuner lock, or None when someone else holds it."""
     return _acquire_lock(state_dir() / LOCK_NAME, wait_ms)
@@ -255,6 +258,17 @@ def reapply_limits(
     read = read or rt.read_limits
     fmax_now, power_now = read()
     lines: list[str] = []
+    fmax_set = power_sent = False
+
+    def failed(why: str) -> tuple[bool, list[str]]:
+        """What was set before the failure goes back to what it was."""
+        if fmax_set:
+            lines.append(_undo(zen, {"fmax": fmax_now}))
+        if power_sent:
+            back = read()[1]
+            if any(_differs(power_now.get(k), back.get(k), _WATT_SLACK) for k, _, _ in _POWER_KEYS if power_now.get(k)):
+                lines.append(_undo(zen, {arg: power_now.get(key) for key, arg, _ in _POWER_KEYS}))
+        return False, [*lines, why]
 
     fmax = limits.get("fmax_mhz")
     if fmax is not None:
@@ -267,6 +281,7 @@ def reapply_limits(
         ok, msg = zen.run_write(zensmu.pbo_set_args({"fmax": round(fmax)}))
         if not ok:
             return False, [f"Fmax {round(fmax)} MHz could not be re-applied: {msg}"]
+        fmax_set = True
         lines.append(f"Re-applied Fmax {round(fmax)} MHz (was {_txt(fmax_now, 'MHz')})")
 
     want = {arg: round(limits[key]) for key, arg, _ in _POWER_KEYS if limits.get(key) is not None}
@@ -276,13 +291,14 @@ def reapply_limits(
     if stale:
         for _key, arg, label in _POWER_KEYS:
             if arg in want and not zensmu.MIN_WATTS <= want[arg] <= zensmu.MAX_WATTS:
-                return False, [
+                return failed(
                     f"Recorded {label} limit {want[arg]} W is outside "
                     f"{zensmu.MIN_WATTS}-{zensmu.MAX_WATTS} W; not re-applied"
-                ]
+                )
+        power_sent = True
         ok, msg = write_watts(zen, want)
         if not ok:
-            return False, [f"Power limits could not be re-applied: {msg}"]
+            return failed(f"Power limits could not be re-applied: {msg}")
         lines.append(
             "Re-applied power limits: "
             + ", ".join(f"{label} {want[arg]} W" for _key, arg, label in _POWER_KEYS if arg in want)
@@ -293,12 +309,31 @@ def reapply_limits(
 
     fmax_back, power_back = read()
     if fmax is not None and fmax_back is not None and _differs(fmax, fmax_back, _FMAX_SLACK_MHZ):
-        return False, [*lines, f"Fmax reads back {_txt(fmax_back, 'MHz')}, not {round(fmax)} MHz"]
+        return failed(f"Fmax reads back {_txt(fmax_back, 'MHz')}, not {round(fmax)} MHz")
     for key, arg, label in _POWER_KEYS:
         back = power_back.get(key)
         if arg in want and back is not None and _differs(want[arg], back, _WATT_SLACK):
-            return False, [*lines, f"{label} limit reads back {_txt(back, 'W')}, not {want[arg]} W"]
+            return failed(f"{label} limit reads back {_txt(back, 'W')}, not {want[arg]} W")
     return True, lines
+
+
+def _undo(zen, was: dict[str, float | None]) -> str:
+    """Set Fmax or the power limits back to ``was``; a line that says how that went. Never asks for a password."""
+    from corecycler.power import zensmu
+
+    power = "fmax" not in was
+    what = "The power limits" if power else "Fmax"
+    values = {k: round(v) for k, v in was.items() if v is not None}
+    if len(values) < len(was):
+        why = "the earlier value could not be read"
+    elif power and needs_password(values.values()):
+        why = "limits over 100 W need the administrator password"
+    else:
+        ok, why = zen.run_write((zensmu.apu_set_args if power else zensmu.pbo_set_args)(values))
+        if ok:
+            shown = "/".join(str(v) for v in values.values()) + (" W" if power else " MHz")
+            return f"Back to {'power limits' if power else 'Fmax'} {shown}"
+    return f"{what} may stay at the session's value: {why}"
 
 
 def _txt(v: float | None, unit: str) -> str:

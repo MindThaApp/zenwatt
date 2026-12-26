@@ -119,9 +119,9 @@ install_app() {
   install -m 644 "$APP_DIR/assets/icon.svg" "$ICON"
   while IFS= read -r line; do
     case "$line" in
-      Exec=*) printf 'Exec="%s"\n' "$LAUNCHER" ;;
-      Icon=*) printf 'Icon=%s\n' "$ICON" ;;
-      *) printf '%s\n' "$line" ;;
+    Exec=*) printf 'Exec="%s"\n' "$LAUNCHER" ;;
+    Icon=*) printf 'Icon=%s\n' "$ICON" ;;
+    *) printf '%s\n' "$line" ;;
     esac
   done <"$APP_DIR/assets/corecycler.desktop" >"$DESKTOP.new"
   mv "$DESKTOP.new" "$DESKTOP"
@@ -227,19 +227,19 @@ uninstall_app() {
 [ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed"
 
 case "${1:-all}" in
-  all)
-    install_deps
-    install_smu
-    install_app
-    install_cores
-    # On its own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
-    bash "$APP_DIR/install.sh" fans || warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
-    ;;
-  deps) install_deps ;;
-  smu) install_smu ;;
-  app) install_app ;;
-  cores) install_cores ;;
-  fans) install_fans ;;
-  uninstall) uninstall_app ;;
-  *) die "unknown step '$1' (use: deps, smu, app, cores, fans, uninstall, or nothing for everything)" ;;
+all)
+  install_deps
+  install_smu
+  install_app
+  install_cores
+  # On its own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
+  bash "$APP_DIR/install.sh" fans || warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
+  ;;
+deps) install_deps ;;
+smu) install_smu ;;
+app) install_app ;;
+cores) install_cores ;;
+fans) install_fans ;;
+uninstall) uninstall_app ;;
+*) die "unknown step '$1' (use: deps, smu, app, cores, fans, uninstall, or nothing for everything)" ;;
 esac

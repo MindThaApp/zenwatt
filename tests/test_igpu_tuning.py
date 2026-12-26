@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import json
 import subprocess
-import time
 import threading
+import time
 
 import pytest
 
@@ -839,7 +839,7 @@ def test_power_limits_go_through_session_limits(tmp_path):
     hw = Hw(tmp_path, session_power_w=[40, 45, 50])
     tuner = igt.IgpuTuner(hw.new(), zen=PowerZen(), load_factory=None, monitor_factory=None, path=hw.path)
     ok, lines = tuner._apply_power([40, 45, 50])
-    assert ok and tuner._zen.limits == [([40, 45, 50], True)] and "40/45/50" in lines[0]
+    assert ok and tuner._zen.limits == [([40, 45, 50], False)] and "40/45/50" in lines[0]
 
 
 def test_new_options_survive_the_service_request(tmp_path):
@@ -1129,3 +1129,30 @@ def test_power_limits_from_before_go_back_when_a_run_ends(tmp_path, monkeypatch,
     assert hw.run() == igt.COMPLETED
     assert wrote == [[54.0, 60.0, 65.0]]
     assert any("before the session" in line for line in igt.load_state(hw.path).log)
+
+
+def test_closing_the_window_or_panic_asks_for_no_password(tmp_path):
+    from types import SimpleNamespace
+
+    from corecycler.gui.igpu_tab import IgpuTab
+
+    hw, asked = Hw(tmp_path, session_power_w=[40, 45, 50]), []
+
+    class Before:
+        def put_back(self, *, ask=True):
+            asked.append(ask)
+            return False, ["limits over 100 W need the administrator password"]
+
+        load = igpu_left = remember = lambda self, *_a: {}
+        in_force = lambda self: None
+
+    def close(watts):
+        worker = SimpleNamespace(isRunning=lambda: True, tuner=hw.tuner, wait=lambda _ms: True)
+        IgpuTab.force_stop(SimpleNamespace(_worker=worker))
+        return True, ["set"]
+
+    hw.apply_power = close
+    tuner = hw.tuner_for(hw.new())
+    tuner._limits_before = Before()
+    tuner.run()
+    assert asked == [False] and "password" in igt.load_state(hw.path).note
