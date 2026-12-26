@@ -630,7 +630,7 @@ class ProfilesPanel(QGroupBox):
         self._cpu.setToolTip("The tuned CPU core offsets this profile applies (and keeps at boot).")
         self._gpu.setToolTip("The tuned iGPU offset this profile applies (and keeps at boot).")
         self._sections["co"].form.addRow("CPU result", self._cpu)
-        self._sections["co"].form.addRow("GPU result", self._gpu)
+        self._sections["co"].form.addRow("iGPU result", self._gpu)
         self._build_core_rows()
 
     def _sysfs(self) -> Path:

@@ -12,7 +12,8 @@ Steps, each independent (a failure is reported and the next step still runs):
 4. CPU clock caps restored and the iGPU clock back to automatic;
 5. the trust-mode shadow cleared, so the re-applier puts nothing back.
 
-Fmax and power limits are not dangerous and are only recorded.
+Fmax and power limits are not dangerous and are only recorded. Stopping a
+session that set its own may put the earlier ones back; the report says so.
 
 ``restore-good`` later applies only proven values (from that record or the
 newest session/snapshot) plus the recorded iGPU clock cap, and re-applies
@@ -311,6 +312,7 @@ def panic(
     capper = capper or FreqCapper()
 
     # 1. record
+    rec: dict = {}
     try:
         rec = capture_record(
             smu=smu,
@@ -380,7 +382,7 @@ def panic(
     except Exception as e:
         report.add("CO re-apply", False, str(e))
 
-    report.add("Fmax and power limits", True, "left as they are (recorded only)")
+    report.add("Fmax and power limits", True, _limits_after(rec, read_limits))
 
     if db is not None:
         with contextlib.suppress(Exception):
@@ -390,6 +392,25 @@ def panic(
             if session is not None:
                 tp.log_event(db, session.id, "PANIC: all offsets and clock caps set to stock", severity="error")
     return report
+
+
+def _limits_after(rec: dict, read_limits) -> str:
+    """What became of the limits: stopping a session may have put the earlier ones back."""
+    from corecycler.tuner import retest as rt
+    from corecycler.tuner.session_limits import POWER, limits_text
+
+    before = {"fmax_mhz": rec.get("fmax_mhz"), **(rec.get("power") or {})}
+    try:
+        fmax, power = (read_limits or rt.read_limits)()
+    except Exception as e:
+        log.warning("panic: limits not read: %s", e)
+        fmax, power = None, {}
+    now = {"fmax_mhz": fmax, **{k: power.get(k) for k in POWER}}
+    if any(before.get(k) is None or v is None for k, v in now.items()):
+        return "not changed by Panic itself; whether stopping the tuning changed them could not be read"
+    if all(abs(before[k] - v) <= (15 if k == "fmax_mhz" else 1) for k, v in now.items()):
+        return "left as they are (recorded only)"
+    return f"changed when the tuning stopped; now {limits_text(now)}"
 
 
 def _stop_tuning(abort_engine, state, proc_root, systemctl, kill, sleep, service_name) -> tuple[bool, str]:
@@ -421,13 +442,13 @@ def _stop_tuning(abort_engine, state, proc_root, systemctl, kill, sleep, service
 def _reset_co(zen, smu) -> tuple[bool, str]:
     """zensmu ``co reset`` (cores and iGPU); else per-core 0 through the driver."""
     from corecycler.power import zensmu as zs
-    from corecycler.tuner.cores_before import CoresBefore, users_choice
+    from corecycler.tuner.cores_before import CoresBefore, is_dry
 
     problems = []
     if zen.available():
         ok, msg = zen.run_write(list(zs.CO_RESET))
         if ok:
-            CoresBefore().drop()  # every core is at 0 on purpose: nothing goes back later
+            CoresBefore().zeroed()
             return True, "every core and the iGPU set to 0 (zensmu co reset)"
         problems.append(f"zensmu co reset failed: {msg}")
     if smu is None:
@@ -442,7 +463,8 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         except Exception:
             log.exception("panic: CO reset failed on core %d", core)
             failed.append(core)
-    users_choice(smu, set(cores) - set(failed))
+    if not is_dry(smu):
+        CoresBefore().zeroed(set(cores) - set(failed))
     if failed:
         problems.append(f"cores {failed} could not be set to 0")
     else:
@@ -616,8 +638,9 @@ def restore_good(
 
 def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
     from corecycler.power import zensmu as zs
-    from corecycler.tuner.cores_before import users_choice
+    from corecycler.tuner.cores_before import CoresBefore, users_choice
 
+    bound = CoresBefore().still_finished(offsets)  # proven only under a session's limits: until the PC sleeps
     if smu is not None:
         failed = []
         for core, value in sorted(offsets.items()):
@@ -627,11 +650,11 @@ def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
             except Exception:
                 log.exception("restore: CO write failed on core %d", core)
                 failed.append(core)
-        users_choice(smu, offsets.keys() - set(failed))
+        users_choice(smu, offsets.keys() - set(failed) - bound)
         if failed:
             return False, f"cores {failed} were refused; the others are applied"
         return True, f"{len(offsets)} cores set through the SMU driver"
     ok, msg = zen.run_write(zs.co_set_args(per_core=offsets))
     if ok:
-        users_choice(None, offsets)
+        users_choice(None, offsets.keys() - bound)
     return ok, (f"{len(offsets)} cores set with zensmu" if ok else msg)

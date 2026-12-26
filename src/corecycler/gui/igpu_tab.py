@@ -450,7 +450,7 @@ class IgpuTab(QWidget):
             temp = prog.get("temp_c")
             self.live_label.setText(
                 f"Testing {prog['value']} ({prog['kind']}), {prog['left_s'] / 60:.1f} min left"
-                + (f", GPU {temp:.0f} °C" if temp is not None else "")
+                + (f", iGPU {temp:.0f} °C" if temp is not None else "")
             )
         else:
             self.live_label.setText("")
@@ -660,7 +660,7 @@ class IgpuTab(QWidget):
                 limits.igpu_left(True)
             # No password prompt while the window opens.
             # Not while a CPU run's tested values may be set: the bar over the pages comes first.
-            free = ok and not CoresBefore().in_force()
+            free = ok and not CoresBefore().pending()
             for line in limits.put_back(ask=False)[1] if power and free else ():
                 self._append(line)
             clock = igt.put_clock_back(st, boot) if clocked else ""

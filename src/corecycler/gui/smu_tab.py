@@ -41,6 +41,9 @@ if TYPE_CHECKING:
 DRIVER_CHECK_MS = 2000
 
 
+DRY_RUN_TIP = "When checked, CO writes are logged but NOT applied to hardware"
+
+
 class SMUTab(QWidget):
     """Curve Optimizer read/write interface."""
 
@@ -143,7 +146,7 @@ class SMUTab(QWidget):
         safety_layout.addWidget(self._restore_btn)
 
         self._dry_run_cb = QCheckBox("Dry Run")
-        self._dry_run_cb.setToolTip("When checked, CO writes are logged but NOT applied to hardware")
+        self._dry_run_cb.setToolTip(DRY_RUN_TIP)
         self._dry_run_cb.toggled.connect(self._on_dry_run_toggled)
         safety_layout.addWidget(self._dry_run_cb)
 
@@ -662,6 +665,8 @@ class SMUTab(QWidget):
         with the tuner's CO isolation and validation offsets.
         """
         self._tuner_active = running
+        self._dry_run_cb.setEnabled(not running)
+        self._dry_run_cb.setToolTip("Stop or pause the tuning first." if running else DRY_RUN_TIP)
 
         # When re-enabling, check that SMU is still available
         smu_ok = self._smu is not None and self._smu.is_available() if hasattr(self, "_smu") else False

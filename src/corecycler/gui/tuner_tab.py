@@ -73,6 +73,7 @@ from corecycler.smu.driver import CO_RESETS
 from corecycler.tuner import persistence as tp
 from corecycler.tuner import retest as rt
 from corecycler.tuner.config import DEFAULT_FREQUENCY_STEPS, TunerConfig
+from corecycler.tuner.cores_before import CoresBefore
 from corecycler.tuner.engine import TunerEngine, _rebooted_since
 from corecycler.tuner.estimate import confirm_seconds, estimate_seconds, format_duration, format_estimate
 from corecycler.tuner.session_limits import LimitsBefore
@@ -1573,9 +1574,11 @@ class TunerTab(QWidget):
         if not limits:
             return None
         fmax, power = rt.read_limits()
+        now = {"fmax_mhz": fmax, **power}
         chosen = session_limits.chosen_limits(TunerConfig.from_json(session.config_json))
-        lower, _ = session_limits.lowered(limits, chosen, {"fmax_mhz": fmax, **power})
-        if not lower:
+        chosen = session_limits.LimitsBefore("cpu").unchanged(chosen, now, after_sleep=True)
+        lower, unknown = session_limits.lowered(limits, chosen, now)
+        if unknown or not lower:  # unknown: the session waits and says so
             return None
         reply = QMessageBox.question(
             self,
@@ -1588,7 +1591,8 @@ class TunerTab(QWidget):
         return reply == QMessageBox.StandardButton.Yes
 
     def _resume_now(self, session_id: int) -> None:
-        agreed = self._limits_agreed(session_id)
+        finishing = self._engine is not None and self._engine.test_in_flight is True
+        agreed = None if finishing else self._limits_agreed(session_id)  # that only cancels the pause
         if agreed is False:
             return
         if self._auto_resume_check.isChecked():
@@ -1599,6 +1603,7 @@ class TunerTab(QWidget):
                     )
                     return
                 # Hand the paused session over to the service.
+                CoresBefore().over()
                 self._engine = None
                 self._release_tuner_lock()
             self._start_via_service(

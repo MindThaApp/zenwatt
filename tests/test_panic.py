@@ -183,6 +183,19 @@ class TestPanicSteps:
         assert json.loads(shadow_path.read_text())["offsets"] == {}
         assert any("PANIC" in e["message"] for e in tp.get_events(db, sid))
 
+    @pytest.mark.parametrize(
+        ("after", "said"),
+        [
+            (limits(), "left as they are"),
+            ((5400.0, dict.fromkeys(("stapm_w", "slow_w", "fast_w"), 90.0)), "Fmax 5400 MHz, STAPM/Slow/Fast 90/90/90 W"),
+            ((None, {}), "could not be read"),
+        ],
+    )
+    def test_the_report_says_when_stopping_changed_the_limits(self, state, capper, after, said):
+        reads = iter([limits(), after])
+        report = run_panic(state, capper[0], read_limits=lambda: next(reads))
+        assert said in next(s.detail for s in report.steps if s.name == "Fmax and power limits")
+
     def test_records_are_never_overwritten(self, state, capper):
         cap, _ = capper
         a = run_panic(state, cap).record_path
