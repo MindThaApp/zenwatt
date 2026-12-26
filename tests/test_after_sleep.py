@@ -190,6 +190,12 @@ def test_the_driver_records_verified_writes_without_trust_mode(tmp_path, monkeyp
         assert first.set_co_offset(0, -9) and first.recorded_co() == {0: -9, 2: -4}
         second._trust_writes = True
         assert second.reapply_shadow() and not first.co_from_before_sleep()
+    with monkeypatch.context() as asleep:  # another sleep
+        asleep.setattr("corecycler.engine.execution._suspended_seconds", lambda: 2e9)
+        first.remember_co({0: -9, 2: -4})
+        assert first.co_from_before_sleep()  # nothing was sent
+        first.remember_co({0: -9, 2: -4}, [0, 2])  # another program just set them
+        assert not second.co_from_before_sleep()
     path.write_text(json.dumps({"boot_id": "earlier", "offsets": {"0": -9}}))
     assert first.recorded_co() is None
 

@@ -615,8 +615,8 @@ class RyzenSMU:
         """Persist the shadow atomically. ``written``: the cores just set. A
         failed save is logged, never raised: the hardware write it records has
         already succeeded."""
-        from corecycler.engine.execution import _suspended_seconds
         from corecycler.config.paths import atomic_write, mkdir_for_user
+        from corecycler.engine.execution import _suspended_seconds
 
         path = self._shadow_file()
         others = {c for c, v in (self.recorded_co() or {}).items() if v and self._shadow.get(c)} - set(written)
