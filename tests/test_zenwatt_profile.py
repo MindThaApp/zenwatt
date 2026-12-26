@@ -269,6 +269,30 @@ def test_an_undo_the_old_helper_refuses_says_what_to_do_first(tmp_path):
     assert "open Hardware access to solve this, then use a profile at boot again" in text
 
 
+def test_an_undo_that_works_for_one_part_only_says_which_is_left(tmp_path):
+    bp = BootProfile(tmp_path / "root", Runner())
+    igpu_boot, new = _undo_refused(tmp_path)
+    old = _profile(tmp_path / "profiles", "old", Extras(5200, None))
+    bp.enable("old", old, 5200, 2900, **vars(SPEC))
+    res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+    assert bp.status().name == "old" and not igpu_boot.status().enabled
+    assert res.applied == ["iGPU startup cap off"] and "4400" not in res.message()
+    assert "iGPU startup cap: Not set" in res.message() and "CPU clock limit" not in res.message()
+
+
+def test_an_undo_that_fails_for_another_reason_does_not_blame_the_access(tmp_path):
+    from corecycler.power.boot_profile import HELPER_TOO_OLD
+
+    igpu_boot, new = _undo_refused(tmp_path)
+    for why, access in (("disk full", False), (HELPER_TOO_OLD, True)):
+        igpu_boot.status.return_value = BootStatus(True, 2900, 5)
+        igpu_boot.enable.side_effect = lambda *_a, _why=why: (False, _why)
+        bp = BootProfile(tmp_path / "root", Runner())
+        res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+        assert res.needs_access is access and ("Hardware access" in res.message()) is access
+        assert "Nothing was changed" not in res.message()
+
+
 def test_tab_an_undo_the_old_helper_refuses_offers_the_update(tab, tmp_path):
     from PySide6.QtWidgets import QMessageBox
 

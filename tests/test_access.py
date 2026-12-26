@@ -1283,6 +1283,17 @@ class TestDialog:
             ad.offer_update(page, "Title", "Why", "do this")
         assert len(shown) == 2 and shown[1] == "note"
 
+    @pytest.mark.parametrize("restart", [True, False])
+    def test_the_offer_says_when_a_new_login_has_to_come_first(self, app, monkeypatch, restart):
+        asked = []
+        state = _state(**{**READY, "helper_current": False, "installed_version": 6, "process_in_group": not restart})
+        assert state.needs_restart is restart
+        monkeypatch.setattr(access, "detect", lambda: state)
+        no = qt.QMessageBox.StandardButton.No
+        monkeypatch.setattr(ad.QMessageBox, "question", lambda _p, _t, text: asked.append(text) or no)
+        ad.offer_update(qt.QWidget(), "Title", "Why.", "do this")
+        assert ("Restart ZenWatt or log in again first" in asked[0]) is restart
+
     def test_restart_variant(self, app, monkeypatch):
         monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: True)
         restarted = []

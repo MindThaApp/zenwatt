@@ -51,7 +51,11 @@ UNKNOWN = "CoolerControl sent an answer ZenWatt does not understand"
 class FansError(Exception):
     """CoolerControl refused or failed a request."""
 
-    curve_in_use = False  # the fan already ran on the curve that was saved before this
+    unsure = False  # the service may have done what was asked, or part of it, all the same
+
+
+class FansNotKept(FansError):
+    """The setting was sent, and the fan runs on something else."""
 
 
 class FansReadOnly(FansError):
@@ -238,7 +242,9 @@ class CoolerControl:
         except ConnectionRefusedError:
             raise FansUnavailable(NOT_RUNNING if self._installed() else NOT_INSTALLED) from None
         except (OSError, http.client.HTTPException) as e:
-            raise FansUnavailable(FAILED, f"CoolerControl did not answer: {str(e) or type(e).__name__}") from e
+            error = FansUnavailable(FAILED, f"CoolerControl did not answer: {str(e) or type(e).__name__}")
+            error.unsure = method != "GET"
+            raise error from e
         finally:
             conn.close()
         if status == 401:
@@ -253,7 +259,9 @@ class CoolerControl:
         try:
             return json.loads(raw) if raw.strip() else None
         except ValueError:
-            raise FansError(UNKNOWN) from None
+            error = FansError(UNKNOWN)
+            error.unsure = method != "GET"
+            raise error from None
 
     @staticmethod
     def _installed() -> bool:
@@ -306,21 +314,31 @@ class CoolerControl:
                 self.request("PUT", f"{base}/manual", {"speed_fixed": plan.speed})
                 want = ("speed_fixed", plan.speed)
             else:  # a curve: problem() lets nothing else through
-                running = any(
-                    s["channel_name"] == fan.channel and s.get("profile_uid") == fan.profile_uid
-                    for s in self._settings(fan.device)
-                )
-                self._save_profile(fan, plan)
-                try:
-                    self.request("PUT", f"{base}/profile", {"profile_uid": fan.profile_uid})
-                except FansError as e:
-                    e.curve_in_use = running  # saving it changed the fan already
-                    raise
+                self._use_curve(fan, plan, base)
                 want = ("profile_uid", fan.profile_uid)
-            held = next((s for s in self._settings(fan.device) if s["channel_name"] == fan.channel), {})
-            kept = held.get(want[0]) == want[1] if want else _is_auto(held)
+        try:
+            with _understood():
+                held = self._held(fan)
+                kept = held.get(want[0]) == want[1] if want else _is_auto(held)
+        except FansError as e:
+            e.unsure = True  # it was sent; only the check failed
+            raise
         if not kept:
-            raise FansError(f"CoolerControl did not keep the setting for {fan.name}")
+            raise FansNotKept(f"CoolerControl did not keep the setting for {fan.name}")
+
+    def _held(self, fan: Fan) -> dict:
+        return next((s for s in self._settings(fan.device) if s["channel_name"] == fan.channel), {})
+
+    def _use_curve(self, fan: Fan, plan: Plan, base: str) -> None:
+        running = self._held(fan).get("profile_uid") == fan.profile_uid  # then saving it changes the fan
+        saved = False
+        try:
+            self._save_profile(fan, plan)
+            saved = True
+            self.request("PUT", f"{base}/profile", {"profile_uid": fan.profile_uid})
+        except FansError as e:
+            e.unsure = running and (saved or e.unsure) or saved and e.unsure
+            raise
 
     def _save_profile(self, fan: Fan, plan: Plan) -> None:
         device, temp = plan.source

@@ -57,6 +57,7 @@ class FanBox(QGroupBox):
         self.fan = fan
         self.edited = False
         self._shown = fan.plan  # what the settings below started from
+        self.sent = False  # an Apply that failed may have changed the fan: the next reading shows ZenWatt's own work
         self._temps: list[cc.Temp] = []
         grid = QGridLayout(self)
         grid.setColumnStretch(3, 1)
@@ -134,6 +135,8 @@ class FanBox(QGroupBox):
             self._temps = temps
             self._show_temps(temps)
         self._show_other(fan.plan)
+        if self.sent and temps is not None:
+            self._shown, self.sent = fan.plan, False
         self.edited = self.edited and self.plan() != fan.plan
         if not self.edited and not self._typing():
             self._show_plan(fan.plan)
@@ -387,14 +390,19 @@ class FansTab(ServicePage):
                 self._say(unsaved or "Connected.", bad=bool(unsaved))
         elif what == "apply":
             self._applying = False
-            done, failed, read_only = result or ([], [f"{error}."], False)
+            done, unsure, failed, rest, read_only = result or ([], [], [f"{error}."], [], False)
             for fan, plan in done:
                 if box := self._boxes.get(fan.key):  # it may be gone by now
                     box.applied(plan)
-            text = "Not applied: " + " ".join(failed) if failed else KEPT
-            if failed and done:
-                text = f"Applied: {', '.join(fan.name for fan, _ in done)}. {text}"
-            self._say(text, bad=bool(failed))
+            for fan, _text in unsure:
+                if box := self._boxes.get(fan.key):
+                    box.sent = True
+            parts = [("Applied: ", ", ".join(fan.name for fan, _ in done) + "." if done else "")]
+            parts.append(("Not confirmed: ", " ".join(text for _, text in unsure if text)))
+            parts.append(("Not applied: ", " ".join(failed)))
+            parts.append(("Not tried: ", ", ".join(rest) + "." if rest else ""))
+            wrong = bool(unsure or failed)
+            self._say(" ".join(head + text for head, text in parts if text) if wrong else KEPT, bad=wrong)
             if read_only:
                 self._ask_token(True)
             self._read_after()
@@ -508,19 +516,21 @@ class FansTab(ServicePage):
             return
 
         def job():
-            done, failed = [], []
+            done, unsure, failed = [], [], []
             for i, (fan, plan) in enumerate(work):
                 try:
                     self._client.apply(fan, plan)
                     done.append((fan, plan))
                 except cc.FansError as e:
-                    saved = "its new curve was saved and may be in use already, but: " if e.curve_in_use else ""
-                    failed.append(f"{fan.name}: {saved}{e}.".replace("..", "."))
+                    if e.unsure:
+                        unsure.append((fan, f"{fan.name} may already use its new setting, but {e}.".replace("..", ".")))
+                    else:
+                        failed.append(f"{fan.name}: {e}.".replace("..", "."))
+                        if isinstance(e, cc.FansNotKept):
+                            unsure.append((fan, ""))
                     if isinstance(e, cc.FansUnavailable | cc.FansReadOnly):  # the next ones would fail the same way
-                        if rest := [f.name for f, _ in work[i + 1 :]]:
-                            failed.append(f"Not tried: {', '.join(rest)}.")
-                        return done, failed, isinstance(e, cc.FansReadOnly)
-            return done, failed, False
+                        return done, unsure, failed, [f.name for f, _ in work[i + 1 :]], isinstance(e, cc.FansReadOnly)
+            return done, unsure, failed, [], False
 
         self._applying = True
         self._say("Applying...")

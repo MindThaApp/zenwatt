@@ -482,7 +482,11 @@ def test_helpers_that_know_the_right_card_are_used(monkeypatch, version, current
     assert IgpuBoot(Path("/"), Runner()).card_refusal() == ""
 
 
-def test_as_root_the_apps_own_script_is_used(tmp_path):
+def test_as_root_the_apps_own_script_is_used(tmp_path, monkeypatch):
+    _installed(monkeypatch, 5)
+    assert igpu_boot.WRONG_CARD == IgpuBoot(Path("/"), Runner()).card_refusal()
+    monkeypatch.setattr(igpu_boot.os, "geteuid", lambda: 0)
+    assert IgpuBoot(Path("/"), Runner()).card_refusal() == ""
     assert IgpuBoot(tmp_path, Runner()).card_refusal() == ""
 
 

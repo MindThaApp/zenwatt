@@ -380,6 +380,8 @@ def open_dialog(parent: QWidget | None, reason: str = "", state: access.AccessSt
 
 def offer_update(parent: QWidget, title: str, text: str, reason: str) -> None:
     """Say what the other helper version prevents, and offer the dialog that can solve it."""
+    if access.detect().needs_restart:
+        text += "\n\nRestart ZenWatt or log in again first: until then that window cannot solve this."
     ask = QMessageBox.question(parent, title, f"{text}\n\nOpen Hardware access now?")
     if ask == QMessageBox.StandardButton.Yes:
         open_dialog(parent, reason)

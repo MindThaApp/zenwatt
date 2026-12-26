@@ -491,6 +491,8 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
             res.needs_access = any(text in error for text in (HELPER_TOO_OLD, *CARD_REFUSALS))
             first = "open Hardware access to solve this, then " if res.needs_access else ""
             error = error.replace(" Nothing was changed.", "")  # true for its own step only
+            back = (igpu, igpu_boot.status() == old_igpu), (clock, boot_profile.status() == old_boot)
+            res.applied = [n for n in res.applied if (n, True) not in back]
             why += f". The earlier boot settings could not be put back ({error}): {first}use a profile at boot again"
         else:
             why += ". The earlier boot settings were put back"

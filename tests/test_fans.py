@@ -811,8 +811,8 @@ def test_a_refused_token_stops_the_rest_of_the_work(tab, client, service):
 
 def test_a_fan_that_goes_away_while_applying_is_no_error(tab):
     gone = replace(opened(tab)["fan1"].fan, channel="fan9")
-    tab._on_finished("apply", ([(gone, cc.Plan())], [], False), None)
-    assert tab.status.text() == fans_tab.KEPT
+    tab._on_finished("apply", ([(gone, cc.Plan())], [(gone, "It may.")], [], [], False), None)
+    assert tab.status.text() == "Applied: Fan 1. Not confirmed: It may."
 
 
 def test_another_fan_appearing_keeps_unsaved_changes(tab, monkeypatch):
@@ -915,17 +915,128 @@ def test_when_nothing_was_applied_no_fan_is_named_as_applied(tab, service):
     assert tab.status.text() == "Not applied: Fan 1: refused."
 
 
-def test_a_curve_already_saved_is_told_when_the_rest_fails(tab, client, service):
-    """The fan runs on that curve already, so saving it changes the fan."""
-    curve = cc.Plan(cc.CURVE, curve=dict(cc.DEFAULT_CURVE), source=(CPU, "Tctl"))
-    client.apply(by_name(client)["fan1"], curve)
+CURVE = cc.Plan(cc.CURVE, curve=dict(cc.DEFAULT_CURVE), source=(CPU, "Tctl"))
+UNSURE = "Not confirmed: Fan 1 may already use its new setting, but "
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_curve_already_saved_is_told_when_the_rest_fails(tab, client, service, running):
+    """Saving the curve the fan runs on already changes the fan; saving another one does not."""
+    if running:
+        client.apply(by_name(client)["fan1"], CURVE)
     fan1 = opened(tab)["fan1"]
     settled(tab)
+    pick(fan1, cc.CURVE)
     fan1.points[40].setValue(fan1.points[40].value() + 5)
     service.fail["PUT /devices"] = (401, b"")
     tab.apply_btn.click()
     settled(tab)
-    assert "Fan 1: its new curve was saved and may be in use already" in tab.status.text()
+    assert tab.status.text().startswith(UNSURE if running else "Not applied: Fan 1: ")
+
+
+def break_the_check(service, monkeypatch, reply):
+    """The write goes through; the reading that checks it does not."""
+    answer = service.answer
+
+    def later(method, path, body, auth):
+        result = answer(method, path, body, auth)
+        if method == "PUT" and path.startswith("/devices"):
+            service.fail["1/settings"] = reply
+        return result
+
+    monkeypatch.setattr(service, "answer", later)
+
+
+@pytest.mark.parametrize("reply", [(500, b""), (401, b""), (200, b"[]")])
+@pytest.mark.parametrize("what", ["fixed", "curve", "automatic"])
+def test_a_setting_that_could_not_be_checked_is_not_called_not_applied(tab, service, monkeypatch, what, reply):
+    if what == "automatic":
+        service.settings = {"fan1": {"speed_fixed": 60}}
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    pick(fan1, {"fixed": cc.FIXED, "curve": cc.CURVE, "automatic": cc.AUTO}[what])
+    break_the_check(service, monkeypatch, reply)
+    tab.apply_btn.click()
+    settled(tab)
+    assert tab.status.text().startswith(UNSURE) and "Not applied" not in tab.status.text()
+    assert ("fan1" in service.settings) is (what != "automatic")
+
+
+@pytest.mark.parametrize("path", ["/devices", "/profiles"])
+def test_a_write_whose_answer_is_lost_is_not_called_not_applied(tab, client, service, monkeypatch, path):
+    client.apply(by_name(client)["fan1"], CURVE)
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    fan1.points[40].setValue(fan1.points[40].value() + 5)
+    real = cc.http.client.HTTPConnection.getresponse
+
+    def lost(conn, *a, **k):
+        reply = real(conn, *a, **k)
+        if conn.sent == ("PUT", path):
+            raise TimeoutError("timed out")
+        return reply
+
+    def request(conn, method, url, *a, _real=cc.http.client.HTTPConnection.request, **k):
+        conn.sent = (method, "/" + url.split("/")[1])
+        return _real(conn, method, url, *a, **k)
+
+    monkeypatch.setattr(cc.http.client.HTTPConnection, "request", request)
+    monkeypatch.setattr(cc.http.client.HTTPConnection, "getresponse", lost)
+    tab.apply_btn.click()
+    settled(tab)
+    assert tab.status.text().startswith(UNSURE) and "timed out" in tab.status.text()
+
+
+def test_the_fans_not_tried_are_named_apart(tab, service, monkeypatch):
+    box = opened(tab)
+    settled(tab)
+    for b in (box["fan1"], box["fan2"]):
+        pick(b, cc.FIXED)
+    break_the_check(service, monkeypatch, (401, b""))
+    tab.apply_btn.click()
+    settled(tab)
+    text = tab.status.text()
+    assert text.startswith(UNSURE) and text.endswith(". Not tried: Rear.") and "Not applied" not in text
+
+
+def test_what_zenwatt_did_itself_is_not_called_a_change_from_outside(tab, service, monkeypatch):
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    pick(fan1, cc.FIXED)
+    fan1.speed.setValue(60)
+    answer = service.answer
+
+    def other_speed(method, path, body, auth):
+        return answer(method, path, {"speed_fixed": 55} if path.endswith("/manual") else body, auth)
+
+    monkeypatch.setattr(service, "answer", other_speed)
+    tab.apply_btn.click()
+    settled(tab)
+    assert "did not keep" in tab.status.text() and fan1.fan.plan.speed == 55
+    assert fan1.edited and "meanwhile" not in fan1.notice.text()
+    service.settings["fan1"] = {"speed_fixed": 80}  # and this one is
+    read_again(tab)
+    assert "a fixed speed of 80%" in fan1.notice.text()
+
+
+def test_a_refused_change_does_not_hide_one_from_outside(tab, service):
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    pick(fan1, cc.FIXED)
+    service.fail["fan1/manual"] = (500, b'{"error": "refused"}')
+    service.settings["fan1"] = {"speed_fixed": 80}
+    tab.apply_btn.click()
+    settled(tab)
+    assert "Not applied" in tab.status.text() and "a fixed speed of 80%" in fan1.notice.text()
+
+
+def test_a_new_edit_right_after_apply_is_no_change_from_outside(tab):
+    fan1 = opened(tab)["fan1"]
+    settled(tab)
+    pick(fan1, cc.FIXED)
+    fan1.applied(fan1.plan())
+    fan1.speed.setValue(65)  # before the next reading
+    assert fan1.edited and "meanwhile" not in fan1.notice.text()
 
 
 @pytest.mark.parametrize(
