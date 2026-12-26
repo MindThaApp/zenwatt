@@ -62,6 +62,7 @@ class FakeLact:
         self.sent: list[str] = []
         self.refuse = False
         self.gone: set[str] = set()  # cards a graphics reset took away
+        self.unreadable: set[str] = set()
         self.written_to: list[str] = []
         self._server = socket.socket(socket.AF_UNIX)
         self._server.bind(self.path)
@@ -91,6 +92,8 @@ class FakeLact:
             data = [d for d in data if d["id"] not in self.gone]
         elif args.get("id") in self.gone:
             return {"status": "error", "data": {"description": "no such device", "source": None}}
+        elif command == "device_stats" and args["id"] in self.unreadable:
+            return {"status": "error", "data": {"description": "no answer from the card", "source": None}}
         elif command == "device_stats":
             data = STATS if args["id"] == CARD else {"fan": {"control_enabled": False}, "power": {"current": 0.1}}
         elif command == "device_clocks_info":
@@ -326,7 +329,7 @@ def test_an_unconfirmed_change_is_not_kept_when_its_card_disappears(tab, daemon)
     daemon.gone = {CARD}
     _read_again(tab)
     assert not tab._countdown.isActive() and tab.keep_btn.isHidden()
-    assert "before the last change was confirmed" in tab.status.text()
+    assert "last change was not confirmed" in tab.status.text()
     assert "confirm_pending_config" not in daemon.sent
 
 
@@ -369,3 +372,33 @@ def test_a_failed_keep_says_so_and_frees_the_page(tab, daemon, monkeypatch):
     tab.keep_btn.click()
     _wait(lambda: tab.keep_btn.isHidden())
     assert "no pending config" in tab.status.text() and tab.settings_box.isEnabled()
+
+
+def test_a_card_that_cannot_be_read_leaves_the_others_to_choose(tab, daemon):
+    tab._rows["voltage_offset"][1].setValue(-60)
+    daemon.unreadable = {CARD}
+    _read_again(tab)
+    assert "R9700 cannot be read: no answer from the card" in tab.message.text() and not tab.message.isHidden()
+    assert "dropped" in tab.status.text() and tab._changes == {} and tab.settings_box.isHidden()
+    assert not tab.content.isHidden() and tab.gpu_combo.isEnabled() and tab._gpu == CARD
+    tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
+    _wait(lambda: tab.message.isHidden())
+    assert tab._gpu == IGPU and daemon.written_to == []
+
+
+def test_a_change_on_its_way_is_not_called_dropped_when_lact_stops_answering(tab):
+    _wait(lambda: not tab._reading)
+    tab._rows["voltage_offset"][1].setValue(-60)
+    tab._applying = True
+    tab._on_finished("read", None, lact.LactUnavailable("stopped"))
+    assert "not confirmed" in tab.message.text() and "dropped" not in tab.message.text()
+    tab._on_finished("apply", 5, None)
+    assert "not confirmed" in tab.status.text() and not tab._countdown.isActive()
+
+
+def test_the_status_does_not_promise_a_dropped_change(tab):
+    _wait(lambda: not tab._reading)
+    tab._rows["voltage_offset"][2].click()
+    assert "on Apply" in tab.status.text()
+    tab._on_finished("read", None, lact.LactUnavailable("stopped"))
+    assert "on Apply" not in tab.status.text() and "dropped" in tab.status.text()
