@@ -45,6 +45,7 @@ ROWS = (
     ("max_memory_clock", "Maximum memory clock", " MHz", "Too high causes errors or a crash."),
 )
 KEPT = "Settings kept. LACT sets them again after sleep and a restart, also without ZenWatt."
+UNCONFIRMED = "The card disappeared before the last change was confirmed, so check its settings when it is back."
 BUSY_TEXT = "Settings are locked while a test or tuning runs."
 
 
@@ -58,7 +59,9 @@ class LactTab(QWidget):
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lact")
         self._reading = False
         self._applying = False
-        self._gpu = ""
+        self._gpu = ""  # the card the user chose; it stays chosen when it disappears
+        self._gpu_name = ""
+        self._shown = ""  # the card whose settings are in the boxes
         self._changes: dict = {}
         self._seconds_left = 0
         self._build()
@@ -97,6 +100,7 @@ class LactTab(QWidget):
 
         head = QHBoxLayout()
         self.gpu_combo = QComboBox()
+        self.gpu_combo.setPlaceholderText("Choose a card")
         self.gpu_combo.currentIndexChanged.connect(self._on_gpu_changed)
         head.addWidget(self.gpu_combo)
         head.addStretch(1)
@@ -106,11 +110,11 @@ class LactTab(QWidget):
         head.addWidget(self.open_btn)
         box.addLayout(head)
 
-        live = QGroupBox("Now")
-        self._live_grid = QGridLayout(live)
+        self.live_box = QGroupBox("Now")
+        self._live_grid = QGridLayout(self.live_box)
         self._live_grid.setHorizontalSpacing(24)
         self._live: dict[str, QLabel] = {}
-        box.addWidget(live)
+        box.addWidget(self.live_box)
 
         self.settings_box = QGroupBox("Limits and clocks")
         grid = QGridLayout(self.settings_box)
@@ -199,9 +203,12 @@ class LactTab(QWidget):
                 self._say(f"Not applied: {error}", bad=True)
             else:
                 self._changes.clear()
-                self._seconds_left = result
-                self._countdown.start()
-                self._say_countdown()
+                if self._shown == self._gpu:
+                    self._seconds_left = result
+                    self._countdown.start()
+                    self._say_countdown()
+                else:
+                    self._say(UNCONFIRMED, bad=True)  # the card disappeared meanwhile
         elif what in ("keep", "revert"):
             if isinstance(error, lact.LactUnavailable):
                 self._say(f"LACT did not confirm this, so check the settings: {error}", bad=True)
@@ -222,13 +229,15 @@ class LactTab(QWidget):
         def read():
             devices = self._client.devices()
             ids = [d["id"] for d in devices]
-            gpu = wanted if wanted in ids else (ids[0] if ids else "")
-            return devices, gpu, self._client.read(gpu) if gpu else None
+            gpu = wanted or (ids[0] if ids else "")
+            return devices, gpu, self._client.read(gpu) if gpu in ids else None
 
         self._run("read", read)
 
     def _show_unavailable(self, error) -> None:
         text = str(error)
+        if self._changes:
+            text += "\nThe changes you had not applied were dropped."
         if self._countdown.isActive():
             self._countdown.stop()
             text += "\nThe last change was not confirmed. Check the settings when LACT is back."
@@ -237,19 +246,20 @@ class LactTab(QWidget):
         self.message.show()
         self.content.hide()
         self._changes.clear()
+        self._shown = ""
         if self._poll.isActive():
             self._poll.setInterval(RETRY_MS)
 
     def _show(self, devices: list[dict], gpu: str, data: dict | None) -> None:
-        if data is None:
+        if not devices:
             self._show_unavailable("LACT is running but found no GPU.")
             return
-        if self._gpu and gpu != self._gpu and any(d["id"] == self._gpu for d in devices):
+        if self._gpu and gpu != self._gpu:
             self.refresh()  # another GPU was picked while this answer was on its way
             return
         if self._poll.isActive():
             self._poll.setInterval(POLL_MS)
-        self.message.hide()
+        self.message.setVisible(data is None)
         self.content.show()
         self._gpu = gpu
         with QSignalBlocker(self.gpu_combo):
@@ -258,9 +268,34 @@ class LactTab(QWidget):
                 self.gpu_combo.addItem(d.get("name") or d["id"], d["id"])
             self.gpu_combo.setCurrentIndex(self.gpu_combo.findData(gpu))
         self.open_btn.setVisible(shutil.which("lact") is not None)
+        self.live_box.setVisible(data is not None)
+        if data is None:
+            self._show_gone()
+            return
+        self._gpu_name = self.gpu_combo.currentText()
         self._show_live(lact.readings(data["stats"]))
-        if not self._changes and not self._applying:
+        if not self._applying and (not self._changes or self._shown != gpu):
+            self._changes.clear()
             self._show_settings(data)
+            self._shown = gpu
+        self._sync_buttons()
+
+    def _show_gone(self) -> None:
+        """The chosen card is not there. Its settings never move to another card, and only the user chooses one."""
+        name = self._gpu_name or "The chosen card"
+        self.message.setText(
+            f"{name} has disappeared from LACT, for example because of a graphics reset. "
+            "It is shown again when it is back. You can also choose another card."
+        )
+        if self._countdown.isActive():
+            self._countdown.stop()
+            self._say(UNCONFIRMED, bad=True)
+        elif self._changes and not self._applying:
+            self._say(f"{name} disappeared, so the changes you had not applied were dropped.", bad=True)
+        self._changes.clear()
+        self._shown = ""
+        self.settings_box.hide()
+        self.fan_box.hide()
         self._sync_buttons()
 
     def _show_live(self, values: list[tuple[str, str]]) -> None:
@@ -345,7 +380,7 @@ class LactTab(QWidget):
         self._drop_changes()
 
     def apply(self) -> None:
-        if not self._changes or self._is_busy():
+        if not self._changes or self._is_busy() or self._shown != self._gpu:
             self._sync_buttons()
             return
         fan = self._changes.get("fan")
@@ -388,11 +423,13 @@ class LactTab(QWidget):
         self.revert_btn.setVisible(waiting)
         self.apply_btn.setVisible(not waiting)
         self.undo_btn.setVisible(not waiting)
-        self.apply_btn.setEnabled(bool(self._changes) and not self._applying and not busy)
+        shown = self._shown == self._gpu  # else the boxes hold another card's values, or none
+        self.apply_btn.setEnabled(bool(self._changes) and shown and not self._applying and not busy)
         self.undo_btn.setEnabled(bool(self._changes) and not self._applying)
         self.apply_btn.setToolTip(BUSY_TEXT if busy else "")
-        for box in (self.settings_box, self.fan_box, self.gpu_combo):
-            box.setEnabled(not waiting and not self._applying)
+        self.gpu_combo.setEnabled(not waiting and not self._applying)
+        for box in (self.settings_box, self.fan_box):
+            box.setEnabled(shown and not waiting and not self._applying)
 
     def _countdown_active(self) -> bool:
         return hasattr(self, "_countdown") and self._countdown.isActive()

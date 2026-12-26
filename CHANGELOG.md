@@ -39,6 +39,9 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   missing (a full disk), the first re-apply after a sleep could leave or send a
   crashed run's untested core value and forget the earlier one. It now puts the
   earlier value back, and keeps the record until that has worked.
+- When the card chosen on the LACT page disappears, such as during a graphics
+  reset, changes you had not applied are dropped and the page says so. Before, the
+  page moved to another card and Apply sent them there.
 - Switching the theme could crash ZenWatt when a closed window was cleaned up at
   that moment.
 - The power split and iGPU tuning say which graphics they mean, and the desktop
