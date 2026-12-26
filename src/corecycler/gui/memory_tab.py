@@ -49,6 +49,7 @@ class _StressWorker(QThread):
         self._tool = tool
         self._duration = duration_minutes
         self._process: subprocess.Popen | None = None
+        self.no_verdict = False  # it never ran, so it says nothing about the memory
 
     def run(self) -> None:
         import contextlib
@@ -60,6 +61,7 @@ class _StressWorker(QThread):
             if self._tool == "stressapptest":
                 budget = memory_budget(1, StressapptestBackend.minimum_memory_mb(os.cpu_count() or 1))
                 if not budget.fits:
+                    self.no_verdict = True
                     self.done.emit(False, f"Not enough free memory for stressapptest: {budget.describe()}")
                     return
                 cmd = [
@@ -82,6 +84,7 @@ class _StressWorker(QThread):
                     f"{seconds}s",
                 ]
             else:
+                self.no_verdict = True
                 self.done.emit(False, f"Unknown tool: {self._tool}")
                 return
 
@@ -106,6 +109,7 @@ class _StressWorker(QThread):
             output = (stdout + stderr)[-500:]
             self.done.emit(passed, output)
         except Exception as e:
+            self.no_verdict = True
             self.done.emit(False, str(e))
 
     def stop(self) -> None:
@@ -430,6 +434,10 @@ class MemoryTab(QWidget):
                 self._show_uncalibrated(pm_data)
             else:
                 self._set_clocks_unavailable()
+            self._mc_missing_label.setVisible(False)
+        else:
+            self._set_clocks_unavailable()
+            self._mc_missing_label.setVisible(True)
 
         # DIMM temperatures (SPD5118 hwmon)
         if self._spd_reader.is_available():
@@ -537,7 +545,10 @@ class MemoryTab(QWidget):
         self._stop_btn.setEnabled(False)
         self._stress_duration.setEnabled(True)
         self._stress_tool.setEnabled(True)
-        status = "PASS" if passed else "FAIL"
+        if self._stress_worker is not None and self._stress_worker.no_verdict:
+            status = "could not run"
+        else:
+            status = "PASS" if passed else "FAIL"
         self._stress_status.setText(f"Result: {status}")
         self.memory_stress_done.emit(passed)
         # Strip ANSI escape sequences before displaying

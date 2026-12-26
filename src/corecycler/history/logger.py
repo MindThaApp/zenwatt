@@ -13,6 +13,7 @@ import time
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from corecycler.engine.scheduler import result_word, split_results
 from corecycler.history.context import capture_system_context, find_or_create_context
 from corecycler.history.db import (
     CoreResultRecord,
@@ -130,7 +131,7 @@ class TestRunLogger:
         )
 
         event_type = "core_finish" if result.passed else "error"
-        state = "PASS" if result.passed else "FAIL"
+        state = result_word(result)
         msg = f"Core {core_id} {state}"
         if result.error_message:
             msg += f": {result.error_message}"
@@ -171,22 +172,15 @@ class TestRunLogger:
             return
         if not isinstance(results, dict):
             return
-        tested = {k: v for k, v in results.items() if v}  # only cores with results
-        total = len(tested)
-        passed = sum(
-            1
-            for r_list in tested.values()
-            if isinstance(r_list, list) and r_list and all(isinstance(r, dict) and r.get("passed") for r in r_list)
-        )
-        failed = total - passed
+        passed, failed, _fault = split_results(results)  # only cores with a verdict
         elapsed = time.monotonic() - self._start_time
 
         self._db.finish_run(
             self._run_id,
             status="completed",
-            total_cores=total,
-            cores_passed=passed,
-            cores_failed=failed,
+            total_cores=len(passed) + len(failed),
+            cores_passed=len(passed),
+            cores_failed=len(failed),
             total_seconds=elapsed,
         )
 

@@ -54,11 +54,11 @@ class PowerMonitor:
 
         # Fallback: hwmon power1_input from zenpower/k10temp (world-readable)
         if HWMON_BASE.exists():
-            for hwmon_dir in sorted(HWMON_BASE.iterdir()):
-                name_file = hwmon_dir / "name"
-                if not name_file.exists():
+            for hwmon_dir in sorted(HWMON_BASE.glob("hwmon*")):
+                try:
+                    name = (hwmon_dir / "name").read_text().strip()
+                except OSError:  # unreadable, or its driver was just unloaded
                     continue
-                name = name_file.read_text().strip()
                 if name not in _POWER_HWMON_DRIVERS:
                     continue
                 # Find a power input labeled as package/RAPL

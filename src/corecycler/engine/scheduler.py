@@ -68,6 +68,33 @@ class SchedulerConfig:
     idle_stability_test: float = 0.0
 
 
+def result_word(result: StressResult | None) -> str:
+    if result and result.passed:
+        return "PASS"
+    return "NOT TESTED" if result and result.error_type == "startup" else "FAIL"
+
+
+def split_results(results: dict) -> tuple[list, list, str | None]:
+    """(passed cores, failed cores, first reason a test could not run).
+
+    A test that never got going says nothing about the core, so a core with
+    only such results is in neither list."""
+    passed, failed, fault = [], [], None
+    for core, entries in results.items():
+        if not isinstance(entries, list) or not entries:
+            continue
+        verdicts = []
+        for entry in entries:
+            if isinstance(entry, dict) and not entry.get("passed") and entry.get("error_type") == "startup":
+                fault = fault or entry.get("error_message") or "The stress test could not start"
+            else:
+                verdicts.append(entry)
+        if verdicts:
+            ok = all(isinstance(e, dict) and e.get("passed") for e in verdicts)
+            (passed if ok else failed).append(core)
+    return passed, failed, fault
+
+
 class CoreScheduler:
     """Cycles through cores, one supervised contained lane per test."""
 
@@ -259,8 +286,6 @@ class CoreScheduler:
         error_type = None
         if self.segments:
             verdict = self._run_segments(lane)
-            if verdict is not None:
-                error_type = verdict.error_type
         else:
             self._set_phase(core_id, "stress")
             supervisor = self._supervisor(f"stress (CPU {lane.cpu_list})")
@@ -277,6 +302,7 @@ class CoreScheduler:
             return
         if not verdict.passed:
             passed = False
+            error_type = verdict.error_type
             error_msg = verdict.error_message
             status.errors += 1
             status.last_error = error_msg
@@ -312,6 +338,10 @@ class CoreScheduler:
             iterations_completed=status.iterations,
         )
         self.results[core_id].append(result)
+        if result.error_type == "startup":
+            status.state = "skipped"
+            if not any(r.error_type != "startup" for rs in self.results.values() for r in rs):
+                self._stop_event.set()  # nothing has run yet: the tool or its setup is at fault, not the cores
         for cb in self.on_core_finish:
             cb(core_id, result)
         self.backend.cleanup(lane.work_dir, preserve_on_error=not passed)

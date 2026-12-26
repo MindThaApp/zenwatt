@@ -182,6 +182,9 @@ class _MockLabel:
     def setStyleSheet(self, ss: str) -> None:
         self._stylesheet = ss
 
+    def setVisible(self, _visible: bool) -> None:
+        pass
+
 
 class _MockGroupBox:
     """Lightweight mock of QGroupBox for headless testing."""
@@ -235,6 +238,7 @@ def _make_headless_tab():
     tab._vdd_label = _MockLabel("VDD: --")
     tab._vddq_label = _MockLabel("VDDQ: --")
     tab._cal_label = _MockLabel("")
+    tab._mc_missing_label = _MockLabel("")
     tab._pm_reader = MagicMock()
     tab._pm_reader.is_available.return_value = True
     tab._spd_reader = MagicMock()

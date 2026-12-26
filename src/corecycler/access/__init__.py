@@ -202,6 +202,14 @@ def detect(
     )
 
 
+def in_group() -> bool:
+    """This process may run the hardware helper without a password prompt."""
+    try:
+        return grp.getgrnam(GROUP).gr_gid in (*os.getgroups(), os.getegid())
+    except KeyError:
+        return False
+
+
 def use_helper(root: Path = Path("/")) -> Path | None:
     """The hardware helper to route root-only commands through, or None (root,
     or no setup)."""

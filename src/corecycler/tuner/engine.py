@@ -1003,7 +1003,7 @@ class TunerEngine(QObject):
                         failed_cores.append(cs.core_id)
                         self.log_message.emit(
                             f"Baseline restore failed for core {cs.core_id} at offset "
-                            f"{cs.baseline_offset} — read-back mismatch or SMU rejection"
+                            f"{cs.baseline_offset} — {self._co_error()}"
                         )
                 except Exception as e:
                     failed_cores.append(cs.core_id)
@@ -4682,6 +4682,11 @@ class TunerEngine(QObject):
         total = len(self._core_states)
         self.progress_updated.emit(done, total)
 
+    def _co_error(self) -> str:
+        """Why the last CO write failed, for the log."""
+        error = getattr(self._smu, "last_error", "")
+        return error if isinstance(error, str) and error else "the SMU did not apply the value"
+
     def _apply_co(self, core_id: int, value: int) -> bool:
         """Apply a CO offset through the write-ahead journal.
 
@@ -4781,7 +4786,7 @@ class TunerEngine(QObject):
             if not success:
                 self.log_message.emit(
                     f"CO isolation failed: core {core_id} baseline revert to "
-                    f"{cs.baseline_offset} — read-back mismatch. "
+                    f"{cs.baseline_offset} — {self._co_error()}. "
                     f"Pausing tuner (SMU issue, not a core stability failure)."
                 )
                 self.pause()
@@ -4797,8 +4802,7 @@ class TunerEngine(QObject):
             return False
         if not success:
             self.log_message.emit(
-                f"CO write failed or read-back mismatch for core {test_core_id} "
-                f"at offset {test_offset} — SMU did not apply the value. "
+                f"CO write failed for core {test_core_id} at offset {test_offset} — {self._co_error()}. "
                 f"Pausing tuner."
             )
             self.pause()
@@ -4830,7 +4834,7 @@ class TunerEngine(QObject):
             self._co_applied[core_id] = cs.baseline_offset
             return True
         self.log_message.emit(
-            f"Post-test baseline revert failed for core {core_id} (offset {cs.baseline_offset}) — read-back mismatch"
+            f"Post-test baseline revert failed for core {core_id} (offset {cs.baseline_offset}) — {self._co_error()}"
         )
         return False
 

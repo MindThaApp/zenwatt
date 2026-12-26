@@ -249,6 +249,7 @@ class MonitorTab(QWidget):
         self._per_core_bars: dict[int, CoreFreqBar] = {}
         self._per_core_visible = False
         self._hwmon_fail_count: int = 0
+        self._vcore_fail_count: int = 0
         self._power_fail_count: int = 0
 
         self._setup_ui()
@@ -461,11 +462,13 @@ class MonitorTab(QWidget):
                         break
             self._ccd_temp_labels[ccd_idx].setText(f"CCD{ccd_idx}{vcache_tag}: {temp:.1f}°C")
         if hwmon_data.vcore_v is not None:
+            self._vcore_fail_count = 0
             self._vcore_label.setStyleSheet(self._NORMAL_STYLE)
             self._vcore_label.setText(f"Vcore: {hwmon_data.vcore_v:.4f}V")
             self._voltage_chart.add_value(hwmon_data.vcore_v)
         else:
-            if self._hwmon_fail_count >= self._STALE_THRESHOLD:
+            self._vcore_fail_count += 1
+            if self._vcore_fail_count >= self._STALE_THRESHOLD:
                 self._vcore_label.setStyleSheet(self._stale_style())
 
         # power — sysfs RAPL (user-accessible) or MSR RAPL (root-only)

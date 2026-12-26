@@ -240,7 +240,7 @@ class TestStalenessIndicator:
         tab._topology = None
         tab._per_core_bars = {}
         tab._per_core_visible = False
-        tab._hwmon_fail_count = 0
+        tab._hwmon_fail_count = tab._vcore_fail_count = 0
         tab._power_fail_count = 0
 
         # Mock labels
@@ -296,7 +296,7 @@ class TestStalenessRecovery:
         tab._topology = None
         tab._per_core_bars = {}
         tab._per_core_visible = False
-        tab._hwmon_fail_count = 0
+        tab._hwmon_fail_count = tab._vcore_fail_count = 0
         tab._power_fail_count = 0
 
         tab._tctl_label = _MockStyleLabel("Tctl: 65.0\u00b0C")

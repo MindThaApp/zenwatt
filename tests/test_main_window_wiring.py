@@ -479,6 +479,16 @@ class TestStatusSlots:
         window._on_test_completed(json.dumps({"abc": [{"passed": False}], "2": [{"passed": False}]}))
         assert window._config_tab.set_failed_cores.call_args.args == ([2],)
 
+    def test_a_test_that_never_started_fails_no_core(self, window):
+        fault = {"passed": False, "error_type": "startup", "error_message": "mprime is gone"}
+        window._config_tab.set_failed_cores = MagicMock()
+        window._on_test_completed(json.dumps({"0": [fault], "1": [{"passed": True}]}))
+        assert window._config_tab.set_failed_cores.call_args.args == ([],)
+        window._worker = _mock_worker()
+        window._stop_btn.setEnabled(True)
+        window._on_worker_finished()
+        assert "could be tested: mprime is gone" in window._status_msg.text()
+
     def test_worker_completion_restores_the_ui(self, window):
         window._worker = _mock_worker()
         window._logger = MagicMock()

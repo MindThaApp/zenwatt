@@ -205,6 +205,7 @@ class RyzenSMU:
     ) -> None:
         self.commands = commands
         self.sysfs = sysfs_path
+        self.last_error = ""  # why the last single-core CO write failed
         self.dry_run = dry_run
         # Re-entrant: trust-mode writes and reapply_shadow hold it across a
         # send plus the shadow update, and _send_command takes it again inside.
@@ -351,7 +352,8 @@ class RyzenSMU:
             return False  # an older grant still in place: write directly
         from corecycler import access
 
-        return access.use_helper() is not None
+        # outside the group every read would ask for the admin password
+        return access.use_helper() is not None and access.in_group()
 
     def _helper_smu(self, mailbox: str, cmd: int, args: tuple[int, ...]) -> SMUResponse:
         """One SMU command through ``zenwatt-hw smu``; fails closed like a direct send."""
@@ -541,6 +543,8 @@ class RyzenSMU:
         Returns (ok, message).  Call this early to give the user a clear
         error instead of a cryptic ``PermissionError`` mid-write.
         """
+        if not self.is_available(self.sysfs):
+            return False, f"the ryzen_smu driver is not loaded (sysfs file not found: {self.sysfs / 'smu_args'})"
         for name in ("smu_args", self._get_cmd_filename()):
             p = self.sysfs / name
             if not p.exists():
@@ -701,9 +705,13 @@ class RyzenSMU:
         """
         offsets = self.get_all_co_offsets(num_cores)
         # Only store successfully-read values
-        self._backup = {k: v for k, v in offsets.items() if v is not None}
-        log.info("Backed up CO offsets for %d cores: %s", len(self._backup), self._backup)
-        return dict(self._backup)
+        backup = {k: v for k, v in offsets.items() if v is not None}
+        if not backup:
+            log.error("No CO offset could be read, so an earlier backup is kept")
+            return {}
+        self._backup = backup
+        log.info("Backed up CO offsets for %d cores: %s", len(backup), backup)
+        return dict(backup)
 
     def restore_co_offsets(self) -> tuple[bool, list[int]]:
         """Restore previously backed-up CO offsets.
@@ -831,6 +839,8 @@ class RyzenSMU:
             )
             return None
         if self._trust_writes:
+            if not self.is_available(self.sysfs):
+                return None
             # Read-back is unsupported: report what this app last wrote.
             with self._smu_lock:
                 return self._shadow.get(core_id, 0)
@@ -942,7 +952,9 @@ class RyzenSMU:
             and recorded in the shadow store instead)
           - Pre-checks file permissions before writing
         """
+        self.last_error = ""
         if not self.commands.has_co:
+            self.last_error = "this CPU has no Curve Optimizer support"
             log.error(
                 "Generation %s does not support Curve Optimizer",
                 self.commands.generation.name,
@@ -957,10 +969,11 @@ class RyzenSMU:
         # unaddressable write) ---
         addr = self._co_address(core_id)
         if addr is None:
+            self.last_error = self._core_map_error or "core is not in the discovered core map"
             log.error(
                 "CO write refused for core %d: %s",
                 core_id,
-                self._core_map_error or "core is not in the discovered core map",
+                self.last_error,
             )
             return False
 
@@ -972,6 +985,7 @@ class RyzenSMU:
         # --- permission pre-check ---
         ok, msg = self.check_writable()
         if not ok:
+            self.last_error = msg
             log.error("Permission check failed before CO write: %s", msg)
             return False
 
@@ -981,6 +995,7 @@ class RyzenSMU:
             with self._smu_lock:
                 resp = self._send_command(self.commands.set_co_cmd, (arg,))
                 if not resp.success:
+                    self.last_error = "the SMU refused the write"
                     log.error("SMU rejected CO write for core %d value %d", core_id, value)
                     return False
                 self._shadow[core_id] = value
@@ -990,12 +1005,14 @@ class RyzenSMU:
 
         resp = self._send_command(self.commands.set_co_cmd, (arg,))
         if not resp.success:
+            self.last_error = "the SMU refused the write"
             log.error("SMU rejected CO write for core %d value %d", core_id, value)
             return False
 
         # --- read-back verification ---
         readback = self.get_co_offset(core_id)
         if readback != value:
+            self.last_error = f"read-back mismatch: wrote {value}, read back {readback}"
             log.error(
                 "CO read-back mismatch for core %d: wrote %d, read back %s",
                 core_id,

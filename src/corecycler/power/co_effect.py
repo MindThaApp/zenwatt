@@ -104,12 +104,12 @@ def _read_int(path: Path) -> int | None:
 
 
 def _k10temp_path() -> Path | None:
-    try:
-        for h in sorted(HWMON.glob("hwmon*")):
+    for h in sorted(HWMON.glob("hwmon*")):
+        try:
             if (h / "name").read_text().strip() == "k10temp":
                 return h / "temp1_input"
-    except OSError as e:
-        log.debug("k10temp lookup failed: %s", e)
+        except OSError:  # another chip's fault must not hide this one
+            continue
     return None
 
 

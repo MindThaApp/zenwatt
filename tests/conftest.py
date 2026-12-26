@@ -891,6 +891,7 @@ def _hardware_access_assumed(monkeypatch):
     import corecycler.access as acc
 
     monkeypatch.setattr(acc, "use_helper", lambda root=None: None)
+    monkeypatch.setattr(acc, "in_group", lambda: True, raising=False)
     try:
         import corecycler.gui.access_dialog as ad
     except Exception:  # Qt not available: no GUI gate to stub

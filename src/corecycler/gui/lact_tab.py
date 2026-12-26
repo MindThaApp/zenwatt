@@ -202,7 +202,9 @@ class LactTab(QWidget):
                 self._countdown.start()
                 self._say_countdown()
         elif what in ("keep", "revert"):
-            if error is not None:
+            if isinstance(error, lact.LactUnavailable):
+                self._say(f"LACT did not confirm this, so check the settings: {error}", bad=True)
+            elif error is not None:
                 self._say(f"LACT went back to the previous settings: {error}", bad=True)
             else:
                 self._say("Settings kept." if what == "keep" else "Previous settings are back.")
@@ -225,7 +227,12 @@ class LactTab(QWidget):
         self._run("read", read)
 
     def _show_unavailable(self, error) -> None:
-        self.message.setText(str(error))
+        text = str(error)
+        if self._countdown.isActive():
+            self._countdown.stop()
+            text += "\nThe last change was not confirmed. Check the settings when LACT is back."
+            self._say("The last change was not confirmed, so check the settings.", bad=True)
+        self.message.setText(text)
         self.message.show()
         self.content.hide()
         self._changes.clear()

@@ -37,6 +37,23 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - `install.sh` repairs an app install that was cut short, and says when
   `RYZEN_SMU_REF` was not used.
 
+### Fixed (2026-12-26 a driver, service or tool that goes away)
+
+- A stress tool that is missing or not allowed to run no longer marks every core
+  as failed. The test stops, says why, and those cores count as not tested. The
+  memory test says "could not run" instead of FAIL.
+- Curve Optimizer notices when the ryzen_smu driver is unloaded or comes back,
+  names cores that could not be reset, and never calls an empty backup complete.
+  A failed backup no longer replaces an earlier good one.
+- Without membership of group zenwatt, reading Curve Optimizer values no longer
+  asks for the administrator password again and again.
+- Memory clocks and the CPU voltage no longer stay on an old value when their
+  driver goes away. A reloaded sensor chip is found again, and one unreadable
+  chip no longer stops ZenWatt from starting.
+- When LACT stops before a change is confirmed, its tab says so and no longer
+  claims that the old settings are back.
+- The tuner log gives the real reason when a Curve Optimizer write fails.
+
 ### Added (2026-12-25 one-command install on Ubuntu and Debian)
 
 - `install.sh` installs the system packages, the ryzen_smu driver and ZenWatt,

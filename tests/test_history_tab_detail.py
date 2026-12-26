@@ -7,6 +7,7 @@ detail panes, the two context menus and every no-database refusal.
 
 from __future__ import annotations
 
+import gc
 import json
 import sys as _sys
 from unittest.mock import MagicMock, patch
@@ -674,6 +675,7 @@ def copy_filter():
     """The app-wide copy filter, as installed by main()."""
     from corecycler.gui.widgets import copyable
 
+    gc.collect()  # pages of earlier tests, before the filter hears of them
     app = _qapp()
     flt = copyable.install(app)
     yield flt

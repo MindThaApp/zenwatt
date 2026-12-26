@@ -74,6 +74,8 @@ class LactClient:
             raise LactUnavailable(NOT_ALLOWED) from None
         except OSError as e:
             raise LactUnavailable(f"The LACT service did not answer: {e}") from e
+        if not raw:
+            raise LactUnavailable("The LACT service stopped before it answered.")
         try:
             reply = json.loads(raw)
             status, data = reply["status"], reply.get("data")

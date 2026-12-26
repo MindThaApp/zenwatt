@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -36,6 +36,8 @@ from corecycler.smu.driver import RyzenSMU, core_map_blocked
 if TYPE_CHECKING:
     from corecycler.engine.topology import CPUTopology
 
+DRIVER_CHECK_MS = 2000
+
 
 class SMUTab(QWidget):
     """Curve Optimizer read/write interface."""
@@ -49,6 +51,10 @@ class SMUTab(QWidget):
         self._smu: RyzenSMU | None = None
         self._commands: SMUCommandSet | None = None
         self._tuner_active = False
+        self._driver_lost = False
+        self._status_before = ("", "")
+        self._driver_timer = QTimer(self)
+        self._driver_timer.timeout.connect(self._check_driver)
         self._setup_ui()
 
         if topology:
@@ -386,8 +392,68 @@ class SMUTab(QWidget):
     # Read / Write actions
     # ------------------------------------------------------------------
 
+    def _driver_loaded(self) -> bool:
+        """Whether the driver is still there; the page follows when it goes or comes back."""
+        if self._smu is None:
+            return False
+        loaded = bool(self._smu.is_available(self._smu.sysfs))
+        if loaded == self._driver_lost:
+            self._driver_lost = not loaded
+            if loaded:
+                self._status_label.setText(self._status_before[0])
+                self._status_label.setStyleSheet(self._status_before[1])
+            else:
+                self._status_before = (self._status_label.text(), self._status_label.styleSheet())
+                self._status_label.setText("ryzen_smu: Driver not loaded")
+                self._status_label.setStyleSheet(f"color: {theme.COLOR_FAIL};")
+                for row in range(self._table.rowCount()):
+                    self._table.setItem(row, 2, _item("--"))
+            self._sync_write_buttons()
+        return loaded
+
+    def _check_driver(self) -> None:
+        was_lost = self._driver_lost
+        if self._driver_loaded() and was_lost:
+            self._read_all_co()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._check_driver()
+        self._driver_timer.start(DRIVER_CHECK_MS)
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._driver_timer.stop()
+
+    def _co_usable(self) -> bool:
+        return (
+            self._smu is not None
+            and not self._driver_lost
+            and self._commands is not None
+            and self._commands.has_co
+            and core_map_blocked(self._smu) is None
+        )
+
+    def _sync_write_buttons(self) -> None:
+        usable = self._co_usable()
+        write = usable and not self._tuner_active
+        self._apply_all_btn.setEnabled(write)
+        self._reset_btn.setEnabled(write)
+        self._backup_btn.setEnabled(usable)
+        self._restore_btn.setEnabled(write and self._smu.has_backup())
+        for row in range(self._table.rowCount()):
+            button = self._table.cellWidget(row, 4)
+            if button is not None:
+                button.setEnabled(write)
+
+    def _driver_or_warn(self) -> bool:
+        if self._driver_loaded():
+            return True
+        QMessageBox.warning(self, "Error", "The ryzen_smu driver is not loaded, so nothing was changed.")
+        return False
+
     def _read_all_co(self) -> None:
-        if not self._smu or not self._topology:
+        if not self._smu or not self._topology or not self._driver_loaded():
             return
         if core_map_blocked(self._smu) is not None:
             return
@@ -395,10 +461,11 @@ class SMUTab(QWidget):
         max_retries = 2
         rows = self._core_row_map()
         first = self._smu.get_co_offsets(rows)  # one batch through the helper
+        any_read = any(v is not None for v in first.values())
         for core_id, row in rows.items():
             val = first.get(core_id)
-            # retry individually on failure
-            if val is None:
+            # retry individually on failure, unless none could be read at all
+            if val is None and any_read:
                 for _ in range(max_retries):
                     val = self._smu.get_co_offset(core_id)
                     if val is not None:
@@ -413,6 +480,8 @@ class SMUTab(QWidget):
             return
         if not self._smu:
             QMessageBox.warning(self, "Error", "ryzen_smu driver not available")
+            return
+        if not self._driver_or_warn():
             return
         if self._tuner_active:
             QMessageBox.warning(
@@ -445,6 +514,8 @@ class SMUTab(QWidget):
         if not self._smu:
             QMessageBox.warning(self, "Error", "ryzen_smu driver not available")
             return
+        if not self._driver_or_warn():
+            return
         if self._tuner_active:
             QMessageBox.warning(
                 self,
@@ -468,11 +539,12 @@ class SMUTab(QWidget):
                 self._read_all_co()
                 self._profile_banner.setVisible(False)
         finally:
-            self._apply_all_btn.setEnabled(True)
-            self._reset_btn.setEnabled(True)
+            self._sync_write_buttons()
 
     def _reset_all_co(self) -> None:
         if not self._smu:
+            return
+        if not access_dialog.ensure_access(self, "write Curve Optimizer values") or not self._driver_or_warn():
             return
         if self._tuner_active:
             QMessageBox.warning(
@@ -492,12 +564,12 @@ class SMUTab(QWidget):
                 self._read_all_co()
             else:
                 # manual reset: set each core to 0
-                for core_id in self._spinboxes:
-                    self._smu.set_co_offset(core_id, 0)
+                failed = self._smu.set_co_offsets(dict.fromkeys(self._spinboxes, 0))
                 self._read_all_co()
+                if failed:
+                    QMessageBox.warning(self, "Error", f"Failed to reset CO for cores: {failed}")
         finally:
-            self._apply_all_btn.setEnabled(True)
-            self._reset_btn.setEnabled(True)
+            self._sync_write_buttons()
 
     # ------------------------------------------------------------------
     # Backup / Restore
@@ -507,8 +579,14 @@ class SMUTab(QWidget):
         if not self._smu or not self._topology:
             return
 
+        if not access_dialog.ensure_access(self, "read Curve Optimizer values") or not self._driver_or_warn():
+            return
+
         num_cores = len(self._topology.cores)
         backup = self._smu.backup_co_offsets(num_cores)
+        if not backup:
+            QMessageBox.warning(self, "Backup Failed", "No CO offset could be read, so nothing was saved.")
+            return
         self._restore_btn.setEnabled(True)
         QMessageBox.information(
             self,
@@ -521,6 +599,8 @@ class SMUTab(QWidget):
     def _restore_co(self) -> None:
         if not self._smu or not self._smu.has_backup():
             QMessageBox.warning(self, "Error", "No backup available to restore.")
+            return
+        if not access_dialog.ensure_access(self, "write Curve Optimizer values") or not self._driver_or_warn():
             return
 
         if not self._confirm_co_write("Restore CO offsets from backup."):
