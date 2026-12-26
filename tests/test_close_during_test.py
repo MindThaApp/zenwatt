@@ -125,6 +125,21 @@ class TestCloseDuringTest:
         assert tuner_stop.called
         assert memory_stop.called
 
+    def test_close_stops_gpu_tuning_that_runs_in_this_window(self, window, no_modal, monkeypatch):
+        window._igpu_tab._worker = _running_worker()
+        stop = MagicMock()
+        monkeypatch.setattr(window._igpu_tab, "force_stop", stop)
+        _answer(no_modal, "No")
+        assert _close(window).ignore.called and not stop.called
+        _answer(no_modal, "Yes")
+        assert _close(window).accept.called and stop.called
+
+    def test_gpu_tuning_in_the_background_service_is_not_asked_about(self, window, no_modal, monkeypatch):
+        monkeypatch.setattr(type(window._igpu_tab), "_service_tuning", staticmethod(lambda: True))
+        assert window._igpu_tab.is_running
+        event = _close(window)  # it carries on, so "Stop and exit?" would not be true
+        assert event.accept.called and not no_modal.question.called
+
 
 class TestWorkerFinishAlive:
     def test_a_finish_while_alive_refreshes_history(self, window, monkeypatch):

@@ -12,6 +12,10 @@ log = logging.getLogger(__name__)
 RAPL_BASE = Path("/sys/class/powercap/intel-rapl")
 HWMON_BASE = Path("/sys/class/hwmon")
 
+# A higher reading right after the counter went backwards is not a wrap: the
+# counter was put back to 0 (sleep does that).
+_MAX_WRAP_WATTS = 2000.0
+
 # Hwmon drivers that expose package power via power1_input (microwatts)
 _POWER_HWMON_DRIVERS = ("zenpower", "zenpower3", "zenpower5", "k10temp")
 
@@ -54,11 +58,11 @@ class PowerMonitor:
 
         # Fallback: hwmon power1_input from zenpower/k10temp (world-readable)
         if HWMON_BASE.exists():
-            for hwmon_dir in sorted(HWMON_BASE.iterdir()):
-                name_file = hwmon_dir / "name"
-                if not name_file.exists():
+            for hwmon_dir in sorted(HWMON_BASE.glob("hwmon*")):
+                try:
+                    name = (hwmon_dir / "name").read_text().strip()
+                except OSError:  # unreadable, or its driver was just unloaded
                     continue
-                name = name_file.read_text().strip()
                 if name not in _POWER_HWMON_DRIVERS:
                     continue
                 # Find a power input labeled as package/RAPL
@@ -115,16 +119,29 @@ class PowerMonitor:
             dt = now - self._last_time
             if dt > 0:
                 delta = energy_uj - self._last_energy_uj
-                if delta < 0:
-                    delta += 2**32  # 32-bit counter wraparound
-                watts = (delta / 1_000_000) / dt
                 self._last_energy_uj = energy_uj
                 self._last_time = now
+                wrapped = delta < 0
+                if wrapped:
+                    counter_range = self._energy_range_uj()
+                    if counter_range is None or delta + counter_range < 0:
+                        return None
+                    delta += counter_range
+                watts = (delta / 1_000_000) / dt
+                if wrapped and watts > _MAX_WRAP_WATTS:
+                    return None
                 return watts
 
         self._last_energy_uj = energy_uj
         self._last_time = now
         return None
+
+    def _energy_range_uj(self) -> int | None:
+        """The value at which the counter starts again from 0."""
+        try:
+            return int((self._package_path.parent / "max_energy_range_uj").read_text().strip())  # type: ignore[union-attr]
+        except (ValueError, OSError):
+            return None
 
     def _read_hwmon_power(self) -> float | None:
         """Read instantaneous power from hwmon power*_input (microwatts)."""

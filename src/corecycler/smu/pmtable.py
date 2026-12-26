@@ -204,7 +204,7 @@ class PMTableData:
     edc_limit_a: float = 0.0
     ppt_value_w: float = 0.0
     tdc_value_a: float = 0.0
-    edc_value_a: float = 0.0
+    edc_value_a: float | None = None  # not located in any known table
     tctl_c: float = 0.0
     tdie_c: float = 0.0
 
@@ -251,6 +251,19 @@ def read_power_limits(
         _gate(data.tdc_limit_a, _AMP_MIN_A, _AMP_MAX_A),
         _gate(data.edc_limit_a, _AMP_MIN_A, _AMP_MAX_A),
     )
+
+
+def read_package_power(sysfs_path: Path = SYSFS_BASE) -> tuple[float, float | None] | None:
+    """(package W, PPT limit W or None) from the PM table, or None if it cannot be trusted.
+
+    World-readable, unlike the RAPL energy counter. Only the generations whose
+    power header is known decode to a value above zero.
+    """
+    data = PMTableReader(sysfs_path=sysfs_path).read()
+    if data is None or not math.isfinite(data.package_power_w) or not 0.0 < data.package_power_w <= _PPT_MAX_W:
+        return None
+    limit = data.ppt_limit_w
+    return data.package_power_w, limit if math.isfinite(limit) and _PPT_MIN_W <= limit <= _PPT_MAX_W else None
 
 
 # ===========================================================================
@@ -433,7 +446,6 @@ class PMTableReader:
             data.tdc_limit_a = floats[8]
             data.tdc_value_a = floats[9]
             data.edc_limit_a = floats[63]
-            data.edc_value_a = 0.0  # value slot not located — absent, not a guess
             data.tctl_c = floats[11]
             data.tdie_c = 0.0  # not located — absent, not a guess
             # PPT value IS the package power the limit governs.

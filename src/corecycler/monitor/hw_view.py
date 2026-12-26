@@ -56,17 +56,18 @@ def limit_rows(snap: Snapshot) -> list[limits.LimitRow]:
     return rows
 
 
-def core_rows(snap: Snapshot, topology) -> list[CoreRow]:
+def core_rows(snap: Snapshot, topology, places: dict[int, int] | None = None) -> list[CoreRow]:
     """One row per physical core: clock and load of its threads, and its slot in the APU power table.
 
-    Power slot ``i`` is taken to be the i-th physical core in ascending core id order (the SMU numbers
-    cores that way); when the topology is unknown the rows are built from the clocks alone."""
+    Power slot ``i`` is taken to be the i-th physical core, counted with the ones that are off (the SMU
+    numbers cores that way). ``places`` gives it for each CPU (``core_limits.core_places``); without it
+    every core is taken to be on. When the topology is unknown there are no rows."""
     if topology is None or not getattr(topology, "cores", None):
         return []
-    core_ids = sorted(topology.cores)
     rows = []
-    for slot, cid in enumerate(core_ids):
+    for order, cid in enumerate(sorted(topology.cores)):
         threads = topology.cores[cid].logical_cpus
+        slot = next((places[t] for t in threads if t in places), -1) if places else order
         clocks = [r.value for t in threads if (r := snap.reading(f"cpu/clock/{t}")) and r.value is not None]
         loads = [r.value for t in threads if (r := snap.reading(f"cpu/load/{t}")) and r.value is not None]
         power = snap.reading(hw_source.core_power_id(slot))

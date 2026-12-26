@@ -172,7 +172,7 @@ class TestSchedulerProcessSafety:
             signals_sent.append(sig)
 
         with patch("os.killpg", side_effect=fake_killpg), patch("os.getpgid", return_value=99999):
-            execution.kill_process_group(mock_proc)
+            execution.stop_process_groups([mock_proc])
 
         assert signal.SIGTERM in signals_sent
         assert signal.SIGKILL in signals_sent
@@ -188,7 +188,7 @@ class TestSchedulerProcessSafety:
             patch("os.killpg", side_effect=ProcessLookupError),
             patch("os.getpgid", return_value=99999),
         ):
-            execution.kill_process_group(mock_proc)
+            execution.stop_process_groups([mock_proc])
 
     def test_kill_handles_os_error(self):
         """Must handle OSError gracefully."""
@@ -200,7 +200,7 @@ class TestSchedulerProcessSafety:
             patch("os.killpg", side_effect=OSError("Operation not permitted")),
             patch("os.getpgid", return_value=99999),
         ):
-            execution.kill_process_group(mock_proc)
+            execution.stop_process_groups([mock_proc])
 
 
 # ===========================================================================

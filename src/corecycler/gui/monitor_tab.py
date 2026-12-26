@@ -249,6 +249,7 @@ class MonitorTab(QWidget):
         self._per_core_bars: dict[int, CoreFreqBar] = {}
         self._per_core_visible = False
         self._hwmon_fail_count: int = 0
+        self._vcore_fail_count: int = 0
         self._power_fail_count: int = 0
 
         self._setup_ui()
@@ -290,6 +291,7 @@ class MonitorTab(QWidget):
         self._ppt_label = QLabel("PPT: --/--W")
         self._tdc_label = QLabel("TDC: --/--A")
         self._edc_label = QLabel("EDC: --/--A")
+        self._edc_label.setToolTip("Peak current limit. The current itself is not known: ZenWatt cannot read it yet.")
 
         row0_labels = [
             self._tctl_label,
@@ -461,11 +463,13 @@ class MonitorTab(QWidget):
                         break
             self._ccd_temp_labels[ccd_idx].setText(f"CCD{ccd_idx}{vcache_tag}: {temp:.1f}°C")
         if hwmon_data.vcore_v is not None:
+            self._vcore_fail_count = 0
             self._vcore_label.setStyleSheet(self._NORMAL_STYLE)
             self._vcore_label.setText(f"Vcore: {hwmon_data.vcore_v:.4f}V")
             self._voltage_chart.add_value(hwmon_data.vcore_v)
         else:
-            if self._hwmon_fail_count >= self._STALE_THRESHOLD:
+            self._vcore_fail_count += 1
+            if self._vcore_fail_count >= self._STALE_THRESHOLD:
                 self._vcore_label.setStyleSheet(self._stale_style())
 
         # power — sysfs RAPL (user-accessible) or MSR RAPL (root-only)
@@ -562,7 +566,9 @@ class MonitorTab(QWidget):
             return
 
         def fmt(label, name, value, limit, unit):
-            if limit > 0:
+            if limit > 0 and value is None:
+                label.setText(f"{name}: --/{limit:.0f}{unit}")
+            elif limit > 0:
                 pct = (value / limit) * 100 if value >= 0 else 0
                 label.setText(f"{name}: {value:.0f}/{limit:.0f}{unit} ({pct:.0f}%)")
             else:

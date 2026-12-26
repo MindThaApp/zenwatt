@@ -46,6 +46,8 @@ from corecycler.gui.widgets import limit_hint
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.power.limits_ranges import IGPU_MAX_MHZ, IGPU_MIN_MHZ, WATTS_MAX, WATTS_MIN
 from corecycler.tuner import igpu_tuner as igt
+from corecycler.tuner.cores_before import CoresBefore
+from corecycler.tuner.session_limits import LimitsBefore
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -283,8 +285,8 @@ class IgpuTab(QWidget):
         changed shows the value in force now, and that value is kept."""
         box = QGroupBox("Session clock and limits (applied when the session starts)")
         box.setToolTip(
-            "Set when the session starts and kept for all of it; the iGPU clock from before\n"
-            "goes back when a run ends, pauses or stops, and after a crash on the next run."
+            "Set when the session starts and kept for all of it; the iGPU clock and power limits from\n"
+            "before go back when a run ends, pauses or stops, and after a crash when ZenWatt starts."
         )
         form = QFormLayout(box)
         self._filling_session = False
@@ -386,7 +388,6 @@ class IgpuTab(QWidget):
             self.session_profile_combo.setCurrentIndex(0)
 
     def config(self) -> igt.IgpuTuneConfig:
-        watts = [sp.value() for sp in self.session_power_spins]
         return igt.IgpuTuneConfig(
             start=self.start_spin.value(),
             step=self.step_spin.value(),
@@ -399,7 +400,7 @@ class IgpuTab(QWidget):
             allow_below_hard_floor=self.allow_below_check.isChecked(),
             session_igpu_mhz=self.session_clock_spin.value(),
             clock_steps=tt.parse_clock_steps(self.clock_steps_edit.text()),
-            session_power_w=watts if all(watts) else [],
+            session_power_w=tt.chosen_watts(self.session_power_spins),
         )
 
     def _on_allow_below_toggled(self, on: bool) -> None:
@@ -449,7 +450,7 @@ class IgpuTab(QWidget):
             temp = prog.get("temp_c")
             self.live_label.setText(
                 f"Testing {prog['value']} ({prog['kind']}), {prog['left_s'] / 60:.1f} min left"
-                + (f", GPU {temp:.0f} °C" if temp is not None else "")
+                + (f", iGPU {temp:.0f} °C" if temp is not None else "")
             )
         else:
             self.live_label.setText("")
@@ -483,9 +484,13 @@ class IgpuTab(QWidget):
     def start(self) -> None:
         if self.is_running:
             return
+        if any(sp.filled_in for sp in self.session_power_spins) and tt.some_chosen(self.session_power_spins):
+            self._refresh_session_current()  # the others may have been filled in a while ago
         cfg = self.config()
         service = self._use_service()
         problems = self._problems(cfg, service)
+        if tt.some_chosen(self.session_power_spins) and not cfg.session_power_w:
+            problems = [*problems, tt.LIMIT_MISSING]
         if problems:
             QMessageBox.warning(self, "iGPU tuning", "iGPU tuning cannot start:\n\n" + "\n".join(problems))
             return
@@ -550,7 +555,7 @@ class IgpuTab(QWidget):
         """Panic and window close: stop and wait until the iGPU is back at 0."""
         if self._worker is not None and self._worker.isRunning():
             if self._worker.tuner is not None:
-                self._worker.tuner.request_stop()
+                self._worker.tuner.request_stop(ask=False)
             self._worker.wait(STOP_WAIT_MS)
 
     def set_resume_from(self) -> None:
@@ -594,10 +599,11 @@ class IgpuTab(QWidget):
             QMessageBox.warning(self, "iGPU Curve Optimizer", "A tuner is running; stop it first.")
             return False
         if value != 0 and not self._ask(
-            "Apply iGPU Curve Optimizer", f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING}"
+            "Apply iGPU Curve Optimizer",
+            f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING} It resets when the PC sleeps or restarts.",
         ):
             return False
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:
             QMessageBox.warning(self, "iGPU Curve Optimizer", "Another tuner is running; stop it first.")
             return False
@@ -621,7 +627,7 @@ class IgpuTab(QWidget):
         if not self._ask(
             "Apply result",
             f"Set the iGPU Curve Optimizer to the confirmed value {st.result_value} now?\n\n"
-            "It stays until the next reboot; it is not applied at boot.",
+            "It stays until the PC sleeps or restarts; it is not applied at boot.",
         ):
             return
         ok, msg = igt.apply_result(st, self._zen_obj())
@@ -636,15 +642,45 @@ class IgpuTab(QWidget):
         crashed, nothing rebooted): its value may still be applied. Set 0 now;
         Resume testing counts the value as failed later."""
         st = igt.load_state()
-        if st is None or not st.inflight or st.inflight.get("boot_id") != igt.boot_id():
+        boot = igt.boot_id()
+        testing = st is not None and bool(st.inflight) and st.inflight.get("boot_id") == boot
+        clocked = st is not None and bool(st.clock_before) and st.clock_before.get("boot_id") == boot
+        limits = LimitsBefore("igpu")
+        rec = limits.load()
+        power = rec is not None
+        to_zero = testing or (power and rec.get("igpu_at_zero") is False)
+        if not (testing or clocked or power):
             return
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:  # someone is tuning right now: theirs to handle
             return
         try:
-            ok, msg = self._zen_obj().run_write(igt.co_args(0))
+            ok, msg = self._zen_obj().run_write(igt.co_args(0)) if to_zero else (True, "")
+            if to_zero and ok:
+                limits.igpu_left(True)
+            # No password prompt while the window opens.
+            # Not while a CPU run's tested values may be set: the bar over the pages comes first.
+            free = ok and not CoresBefore().pending()
+            for line in limits.put_back(ask=False)[1] if power and free else ():
+                self._append(line)
+            clock = igt.put_clock_back(st, boot) if clocked else ""
+            if clock:
+                self._append(clock)
+                if st.clock_before is None:
+                    try:
+                        igt.save_state(st)
+                    except OSError as e:
+                        self._append(f"Could not save the iGPU tuning state: {e}")
         finally:
             lock.unlock()
+        if not testing:
+            if to_zero:
+                self._append(
+                    "The last run could not set the iGPU back to 0: it is at 0 now"
+                    if ok
+                    else f"The iGPU could not be set to 0 ({msg}), so the last run's power limits stay set."
+                )
+            return
         self._append(
             f"An iGPU test at {st.inflight.get('value')} ended without cleaning up: "
             + ("the iGPU is set back to 0" if ok else f"setting it to 0 failed ({msg}); use Panic")
@@ -714,7 +750,7 @@ class IgpuTab(QWidget):
     def _take_lock(self) -> bool:
         if self._lock is not None:
             return True
-        self._lock = svc.acquire_tuner_lock()
+        self._lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if self._lock is None:
             QMessageBox.warning(
                 self,

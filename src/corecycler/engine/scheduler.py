@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import resolve_work_dir
+from corecycler.config.paths import mkdir_for_user, resolve_work_dir
 from corecycler.engine import execution
 from corecycler.engine.backends.base import StressConfig, StressResult
 from corecycler.engine.clock_motion import ClockMotion, ClockMover
@@ -68,6 +68,33 @@ class SchedulerConfig:
     idle_stability_test: float = 0.0
 
 
+def result_word(result: StressResult | None) -> str:
+    if result and result.passed:
+        return "PASS"
+    return "NOT TESTED" if result and result.error_type == "startup" else "FAIL"
+
+
+def split_results(results: dict) -> tuple[list, list, str | None]:
+    """(passed cores, failed cores, first reason a test could not run).
+
+    A test that never got going says nothing about the core, so a core with
+    only such results is in neither list."""
+    passed, failed, fault = [], [], None
+    for core, entries in results.items():
+        if not isinstance(entries, list) or not entries:
+            continue
+        verdicts = []
+        for entry in entries:
+            if isinstance(entry, dict) and not entry.get("passed") and entry.get("error_type") == "startup":
+                fault = fault or entry.get("error_message") or "The stress test could not start"
+            else:
+                verdicts.append(entry)
+        if verdicts:
+            ok = all(isinstance(e, dict) and e.get("passed") for e in verdicts)
+            (passed if ok else failed).append(core)
+    return passed, failed, fault
+
+
 class CoreScheduler:
     """Cycles through cores, one supervised contained lane per test."""
 
@@ -106,6 +133,7 @@ class CoreScheduler:
         self._stop_event = threading.Event()
         self._movers: list[ClockMover] = []
         self._thermal: ThermalWatch | None = None
+        self._sleep = execution.SleepWatch()
 
         self.on_core_start: list = []
         self.on_core_finish: list = []
@@ -146,8 +174,9 @@ class CoreScheduler:
         self._stop_event.clear()
         self.observed_mce = []
         self.detector.reset()
+        self._sleep.reset()
         self._thermal = self._new_thermal()
-        self.work_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(self.work_dir)
 
         cores = self._get_test_cores()
         try:
@@ -196,6 +225,7 @@ class CoreScheduler:
             stall_timeout=stall_timeout or self.config.stall_timeout,
             stop_on_first_failure=False,
             phase=phase,
+            sleep_watch=self._sleep,
             hooks=SuperviseHooks(
                 on_status=self._hook_status,
                 on_stall=self._hook_stall,
@@ -259,8 +289,6 @@ class CoreScheduler:
         error_type = None
         if self.segments:
             verdict = self._run_segments(lane)
-            if verdict is not None:
-                error_type = verdict.error_type
         else:
             self._set_phase(core_id, "stress")
             supervisor = self._supervisor(f"stress (CPU {lane.cpu_list})")
@@ -277,9 +305,9 @@ class CoreScheduler:
             return
         if not verdict.passed:
             passed = False
+            error_type = verdict.error_type
             error_msg = verdict.error_message
-            status.errors += 1
-            status.last_error = error_msg
+            self._count_error(status, error_msg)
             if self.config.stop_on_error:
                 self._stop_event.set()
 
@@ -288,14 +316,20 @@ class CoreScheduler:
             if not var_passed:
                 passed = False
                 error_msg = var_error
-                status.errors += 1
-                status.last_error = error_msg
+                self._count_error(status, error_msg)
 
         if passed and self.config.idle_stability_test > 0 and not self._stop_event.is_set():
             idle_error = self._idle_phase(core_id, self.config.idle_stability_test, "idle stability")
             if idle_error:
                 passed = False
                 error_msg = idle_error
+
+        if passed and self._stop_event.is_set() and (self.config.variable_load or self.config.idle_stability_test > 0):
+            # Stopped before every phase of this core was over: no verdict.
+            status.state = "pending"
+            status.current_phase = ""
+            self.backend.cleanup(lane.work_dir, preserve_on_error=False)
+            return
 
         elapsed = time.monotonic() - start_time
         status.elapsed_seconds = elapsed
@@ -312,9 +346,19 @@ class CoreScheduler:
             iterations_completed=status.iterations,
         )
         self.results[core_id].append(result)
+        if result.error_type == "startup":
+            status.state = "skipped"
+            if not any(r.error_type != "startup" for rs in self.results.values() for r in rs):
+                self._stop_event.set()  # nothing has run yet: the tool or its setup is at fault, not the cores
         for cb in self.on_core_finish:
             cb(core_id, result)
         self.backend.cleanup(lane.work_dir, preserve_on_error=not passed)
+
+    def _count_error(self, status: CoreTestStatus, message: str | None) -> None:
+        """A fault of the tool or the PC is not an error of the core."""
+        status.last_error = message
+        if self._classify_error(message) != "startup":
+            status.errors += 1
 
     def _run_segments(self, lane: Lane) -> StressResult | None:
         """Run the slot plan on ``lane``; the first failing segment fails the slot.
@@ -404,10 +448,13 @@ class CoreScheduler:
         start = time.monotonic()
         deadline = start + total_duration
         interval = self.config.variable_load_interval
-        load_on = True
+        load_on, ran = True, False
         while time.monotonic() < deadline and not self._stop_event.is_set():
             segment = min(interval, deadline - time.monotonic())
+            if load_on and segment < execution.STARTUP_WINDOW_SECONDS and segment < interval and ran:
+                break  # too short to start the tool again: it would only be stopped while starting
             if load_on:
+                ran = True
                 verdict = supervisor.run([lane], lambda _lane: self.stress_config, segment)[lane.core_id]
                 if verdict is not None and not verdict.passed:
                     if self.config.stop_on_error:
@@ -422,6 +469,7 @@ class CoreScheduler:
                     stop_event=self._stop_event,
                     observed=self.observed_mce,
                     phase="idle transition",
+                    sleep_watch=self._sleep,
                 )
                 if idle_error:
                     if self.config.stop_on_error:
@@ -445,12 +493,12 @@ class CoreScheduler:
             stop_event=self._stop_event,
             observed=self.observed_mce,
             phase=phase_name,
+            sleep_watch=self._sleep,
         )
         if error:
             status = self.core_status.get(core_id)
             if status:
-                status.errors += 1
-                status.last_error = error
+                self._count_error(status, error)
             if self.config.stop_on_error:
                 self._stop_event.set()
         return error
@@ -462,16 +510,20 @@ class CoreScheduler:
         load_seconds: float = 10.0,
         idle_seconds: float = 5.0,
     ) -> tuple[bool, str | None]:
-        """Rapid load/idle cycling across cores — catches idle-to-boost instability."""
+        """Rapid load/idle cycling across cores — catches idle-to-boost instability.
+
+        Passes only when the whole time was run: a stopped run has no verdict."""
+        stopped = "Rapid transition test stopped before it was over: verdict unavailable"
         self.state = TestState.RUNNING
         if self._stop_event.is_set():
             self.state = TestState.FINISHED
-            return True, None
+            return False, stopped
         self.observed_mce = []
         self.detector.reset()
+        self._sleep.reset()
         self._thermal = self._new_thermal()
         core_work_dir = self.work_dir / "rapid_transition"
-        core_work_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(core_work_dir)
 
         logical_ids = []
         for c in cores:
@@ -504,7 +556,7 @@ class CoreScheduler:
                 if verdict is not None and not verdict.passed:
                     return False, (f"Failure during rapid transition cycle {cycle}: {verdict.error_message}")
                 if self._stop_event.is_set():
-                    break
+                    return False, stopped
                 if elapsed < total_duration:
                     segment_start = time.monotonic()
                     idle_error = execution.watch_idle(
@@ -515,6 +567,7 @@ class CoreScheduler:
                         stop_event=self._stop_event,
                         observed=self.observed_mce,
                         phase=f"idle phase of rapid transition cycle {cycle}",
+                        sleep_watch=self._sleep,
                     )
                     elapsed += time.monotonic() - segment_start
                     if idle_error:
@@ -522,6 +575,8 @@ class CoreScheduler:
         finally:
             self.backend.cleanup(core_work_dir)
             self.state = TestState.FINISHED
+        if elapsed < total_duration:
+            return False, stopped
         return True, None
 
     @staticmethod

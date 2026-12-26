@@ -370,7 +370,7 @@ class TestRapidTransitions:
         sched = make_scheduler(tmp_path)
         sched.stop()
         passed, error = sched.run_rapid_transitions([0], total_duration=5.0)
-        assert (passed, error) == (True, None)
+        assert not passed and "verdict unavailable" in error
         assert ScriptedSupervisor.created == []
 
     def test_unknown_cores_are_a_harness_error(self, tmp_path):

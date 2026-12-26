@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 
 import pytest
 
@@ -172,7 +173,8 @@ class Hw:
             wall=lambda: 1_000_000.0,
             sleep=lambda _s: None,
             boot_id=lambda: self.boot,
-            scan=lambda _since: self.scan_hit,
+            scan=lambda _since, after=None: self.scan_hit,
+            mark=lambda: 1.0,
             read_cap=lambda: self.cap,
             set_cap=self.set_cap,
             reset_cap=self.reset_cap,
@@ -295,7 +297,8 @@ def test_read_gpu_temp_takes_edge_and_junction(tmp_path):
     assert gm.read_gpu_temp(None) is None
 
 
-def test_scan_since_finds_a_survived_reset():
+def test_scan_since_finds_a_survived_reset(monkeypatch):
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: None)
     out = subprocess.CompletedProcess(
         [], 0, stdout="[ 5.0] fine\n[ 6.0] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!\n"
     )
@@ -309,6 +312,15 @@ def test_scan_since_finds_a_survived_reset():
     assert hit.label == "GPU reset"
     assert "@1234" in calls[0] and "-b" in calls[0]
     assert gm.scan_since(1, which=lambda _n: None) is False
+
+
+def test_scan_since_reads_the_kernel_log_when_the_journal_cannot_be_read(monkeypatch):
+    booted = time.time() - time.monotonic()
+    log = ["[    50.0] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!", "[   200.5] fine"]
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: list(log))
+    assert gm.scan_since(booted + 100, which=lambda _n: None) is None  # that reset was before
+    log.append("210.250000 amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!")  # dmesg --time-format=raw
+    assert gm.scan_since(booted + 100, which=lambda _n: None).label == "GPU reset"
 
 
 def test_pick_source_prefers_a_readable_journal(tmp_path):
@@ -827,7 +839,7 @@ def test_power_limits_go_through_session_limits(tmp_path):
     hw = Hw(tmp_path, session_power_w=[40, 45, 50])
     tuner = igt.IgpuTuner(hw.new(), zen=PowerZen(), load_factory=None, monitor_factory=None, path=hw.path)
     ok, lines = tuner._apply_power([40, 45, 50])
-    assert ok and tuner._zen.limits == [([40, 45, 50], True)] and "40/45/50" in lines[0]
+    assert ok and tuner._zen.limits == [([40, 45, 50], False)] and "40/45/50" in lines[0]
 
 
 def test_new_options_survive_the_service_request(tmp_path):
@@ -1023,3 +1035,124 @@ def test_new_session_keeps_the_old_state_file(tmp_path):
     hw.new()
     hw.new()
     assert (hw.path.parent / "igpu-tune-1.json").exists() and hw.path.exists()
+
+
+# --- one test's failure is not the next one's -------------------------------------------------
+
+
+def test_scan_since_after_a_mark_skips_an_earlier_reset(monkeypatch):
+    log = ["[   50.0] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!"]
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: list(log))
+    nothing = {"which": lambda _n: None}
+    mark = gm.log_mark(**nothing)
+    assert mark == 50.0
+    since = time.time() - time.monotonic() + 49.5  # a clock reading alone would find it again
+    assert gm.scan_since(since, **nothing) and gm.scan_since(since, after=mark, **nothing) is None
+    log.append("[   50.4] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!")
+    assert gm.scan_since(since, after=mark, **nothing).label == "GPU reset"
+
+
+def test_log_mark_reads_the_newest_journal_line(monkeypatch):
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: None)
+
+    def run(argv, **_kw):
+        assert argv[argv.index("-n") + 1] == "1"
+        return subprocess.CompletedProcess(argv, 0, stdout="[ 812.250000] pc kernel: fine\n")
+
+    assert gm.log_mark(which=lambda _n: "/usr/bin/journalctl", run=run) == 812.25
+    assert gm.log_mark(which=lambda _n: None) is None
+
+
+def _with_log(hw, lines, noisy=0):
+    """The tuner reads a kernel log in which a reset goes on for some seconds."""
+    hw.waits = []
+
+    def sleep(s):
+        hw.waits.append(s)
+        if hw.noise:
+            hw.noise -= 1
+            lines.append(lines[-1] + 1)
+
+    hw.noise = noisy
+    hw.tuner._sleep = sleep
+    hw.tuner._mark = lambda: float(max(lines))
+    hw.tuner._scan = lambda _s, after=None: gm.GpuWarning(gm.KERNEL, "GPU reset", "x") if max(lines) > after else None
+
+
+def test_the_next_value_waits_until_a_reset_is_over(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    _with_log(hw, [1, 2], noisy=2)
+    assert tuner._quiet_log(0.0) == 2.0 and hw.waits == []  # nothing failed before
+    tuner.state.tests.append({"kind": igt.SOAK, "value": -4, "verdict": igt.FAIL})
+    assert tuner._quiet_log(0.0) == 4.0 and len(hw.waits) == 3
+
+
+def test_a_gpu_that_keeps_failing_pauses_instead_of_failing_the_next_value(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    _with_log(hw, [1], noisy=99)
+    tuner.state.tests.append({"kind": igt.SOAK, "value": -4, "verdict": igt.FAIL})
+    assert tuner._quiet_log(0.0) is None
+    outcome = tuner.run_slot(-2, igt.SOAK, 60)
+    assert outcome.verdict == igt.PAUSE and tuner.state.inflight is None
+
+
+@pytest.mark.parametrize("zero_fails", [False, True])
+def test_power_limits_from_before_go_back_when_a_run_ends(tmp_path, monkeypatch, zero_fails):
+    from corecycler.tuner import session_limits
+
+    hw = Hw(tmp_path, session_power_w=[40, 45, 50])
+    now = [54.0, 60.0, 65.0]
+    monkeypatch.setattr(
+        "corecycler.tuner.retest.read_limits",
+        lambda *_a, **_k: (None, dict(zip(session_limits.POWER, now, strict=True))),
+    )
+    wrote = []
+    monkeypatch.setattr(
+        session_limits.LimitsBefore,
+        "_write",
+        lambda _s, want, _ask: (wrote.append(list(want.values())), (True, "Done"))[1],
+    )
+
+    def apply(watts):
+        now[:] = map(float, watts)
+        hw.zen.fail_zero = zero_fails
+        return True, ["set"]
+
+    hw.apply_power = apply
+    if zero_fails:  # never under a tested value
+        hw.run()
+        assert wrote == [] and "stay set until the iGPU is back at 0" in igt.load_state(hw.path).note
+        assert session_limits.LimitsBefore("igpu").load() is not None
+        return
+    assert hw.run() == igt.COMPLETED
+    assert wrote == [[54.0, 60.0, 65.0]]
+    assert any("before the session" in line for line in igt.load_state(hw.path).log)
+
+
+def test_closing_the_window_or_panic_asks_for_no_password(tmp_path):
+    from types import SimpleNamespace
+
+    from corecycler.gui.igpu_tab import IgpuTab
+
+    hw, asked = Hw(tmp_path, session_power_w=[40, 45, 50]), []
+
+    class Before:
+        def put_back(self, *, ask=True):
+            asked.append(ask)
+            return False, ["limits over 100 W need the administrator password"]
+
+        load = igpu_left = remember = lambda self, *_a: {}
+        in_force = lambda self: None
+
+    def close(watts):
+        worker = SimpleNamespace(isRunning=lambda: True, tuner=hw.tuner, wait=lambda _ms: True)
+        IgpuTab.force_stop(SimpleNamespace(_worker=worker))
+        return True, ["set"]
+
+    hw.apply_power = close
+    tuner = hw.tuner_for(hw.new())
+    tuner._limits_before = Before()
+    tuner.run()
+    assert asked == [False] and "password" in igt.load_state(hw.path).note

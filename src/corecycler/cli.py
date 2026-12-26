@@ -141,7 +141,7 @@ _INVALID = object()
 
 def cmd_access(args: list[str]) -> int:
     from corecycler import access
-    from corecycler.access import setup
+    from corecycler.access import leftovers, setup
 
     if not args:
         st = access.detect()
@@ -150,7 +150,16 @@ def cmd_access(args: list[str]) -> int:
             print("  " + line)
         return 0
     if args == ["setup"] or args == ["remove"]:
-        ok, msg = setup.run_setup() if args[0] == "setup" else setup.run_uninstall()
+        if args[0] == "setup":
+            path, sha = setup.source_description()
+            print(f"Installing {path}\nChecksum (SHA-256): {sha}")
+            if not access.source_protected():
+                print(setup.UNPROTECTED_NOTE)
+            ok, msg = setup.run_setup(expected_sha=sha)
+        else:
+            ok, msg = setup.run_uninstall()
+            if ok:
+                msg = "\n".join([msg, *leftovers.lines()])
         print(msg, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else EXIT_REFUSED
     if args[:1] == ["launcher"] and len(args) == 3:
@@ -251,19 +260,13 @@ def cmd_panic(args: list[str], *, hardware=None, installer=None) -> int:
         print(msg)
         if not ok:
             return EXIT_REFUSED
-        from corecycler.config.paths import invoking_uid
-
-        risky = panic_shortcut.writable_by_user(sys.executable, invoking_uid())
-        if risky:
-            print(
-                f"Note: {', '.join(risky)} can be changed by {user}, so code placed there runs as root "
-                "through this rule. Remove it with --remove-sudoers if that is not acceptable."
-            )
         print(panic_shortcut.shortcut_help())
         return EXIT_COMPLETED
     if args:
         print("usage: corecycler panic [--install-sudoers | --remove-sudoers]", file=sys.stderr)
         return EXIT_REFUSED
+    if warning := panic_shortcut.unsafe_rule(installer or panic_shortcut.PanicSudoers()):
+        print(warning, file=sys.stderr)
     smu, db = hardware if hardware is not None else _panic_hardware()
     try:
         report = panic.panic(smu=smu, db=db)
@@ -490,27 +493,25 @@ def cmd_run(
     app_lock: bool = True,
     tuner_lock=None,
     pause_requested: Callable[[], bool] | None = None,
+    limits_approved: bool = False,
 ) -> int:
     """Run one session to its end. The background service passes its already
     held ``tuner_lock``, skips the app lock (the window may stay open as a
     viewer) and polls ``pause_requested`` once a second."""
-    from PySide6.QtCore import QCoreApplication, QLockFile, QTimer
+    from PySide6.QtCore import QCoreApplication, QTimer
 
     from corecycler import service as svc
-    from corecycler.config.paths import user_home
 
     app = QCoreApplication.instance() or QCoreApplication(sys.argv[:1])
 
     instance_lock = None
     if app_lock:
-        lock_dir = user_home() / ".local" / "share" / "corecycler"
-        lock_dir.mkdir(parents=True, exist_ok=True)
-        instance_lock = QLockFile(str(lock_dir / "corecycler.lock"))
-        if not instance_lock.tryLock(0):
+        instance_lock = svc.acquire_app_lock()
+        if instance_lock is None:
             print("corecycler: another instance is already running.", file=sys.stderr)
             return EXIT_LOCKED
     if tuner_lock is None:
-        tuner_lock = svc.acquire_tuner_lock()
+        tuner_lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if tuner_lock is None:
             print(
                 "corecycler: a tuner is already running (the background service or another instance).",
@@ -518,11 +519,14 @@ def cmd_run(
             )
             return EXIT_LOCKED
 
-    from corecycler.engine import freq_cap
+    from corecycler.engine import containment, freq_cap
 
     stale_cap = freq_cap.restore_stale()
     if stale_cap:
         print(f"corecycler: {stale_cap}", file=sys.stderr)
+    leftover = containment.stop_leftover_scopes()
+    if leftover:
+        print(f"corecycler: {leftover}", file=sys.stderr)
 
     from corecycler.engine.backends import get_backend, load_all
     from corecycler.engine.topology import detect_topology
@@ -633,6 +637,16 @@ def cmd_run(
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
 
+    def on_uncaught(exc_type, exc, tb) -> None:
+        # Qt only prints an error raised in a slot and carries on: a full disk
+        # would leave every offset applied with nothing running.
+        previous_hook(exc_type, exc, tb)
+        print(f"corecycler: internal error ({exc}) -- aborting (offsets revert)", file=sys.stderr, flush=True)
+        try:
+            engine.abort()
+        finally:
+            finish(EXIT_ENGINE_ABORTED, force=True)
+
     # A run never tests under per-core clock limits: lift them (recorded) and
     # put them back once the engine has removed its test caps and reset its CO.
     from corecycler.power import core_limits
@@ -643,11 +657,13 @@ def cmd_run(
         return EXIT_REFUSED
     if note:
         print(f"corecycler: {note}", flush=True)
+    previous_hook, sys.excepthook = sys.excepthook, on_uncaught
     try:
         if resume_id is not None or auto_resume:
             # A resumed session keeps its saved config, but the stop temperature
             # is an app setting: use the current one.
             engine.stop_temperature_c = load_settings().tuner_stop_temp_c
+            engine.limits_approved = limits_approved
         if resume_id is not None:
             engine.resume(resume_id)
         elif auto_resume:
@@ -700,6 +716,7 @@ def cmd_run(
         _notify_outcome(code)
         return code
     finally:
+        sys.excepthook = previous_hook
         back_ok, back = core_limits.put_back()
         if back:
             print(f"corecycler: {back}", file=sys.stdout if back_ok else sys.stderr, flush=True)
@@ -762,7 +779,7 @@ def cmd_igpu_tune(args: list[str], *, runner=None) -> int:
     if errors:
         print("corecycler igpu-tune: " + "; ".join(errors), file=sys.stderr)
         return EXIT_REFUSED
-    lock = svc.acquire_tuner_lock()
+    lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
     if lock is None:
         print("corecycler: a tuner is already running (CPU or iGPU) -- not starting another", file=sys.stderr)
         return EXIT_LOCKED
@@ -944,7 +961,8 @@ def cmd_service(
     mid-run session, headless until it finishes, pauses or quarantines. Before
     an automatic resume it counts against the per-session limit and waits for
     the desktop to settle; after a reboot it puts the session's Fmax and power
-    limits back first, and pauses instead of tuning under different ones.
+    limits back first, and pauses instead of tuning under different ones or
+    raising a limit the session only recorded.
     """
     import time
 
@@ -1050,7 +1068,28 @@ def cmd_service(
 
         limits = svc.parse_limits(session.limits_json)
         if rebooted and limits:
-            ok, lines = svc.reapply_limits(limits, zen=zen, read=read_limits)
+            from corecycler.tuner import retest as rt
+            from corecycler.tuner.session_limits import (
+                LimitsBefore,
+                chosen_limits,
+                lowered,
+                not_raised,
+                reapply_recorded,
+            )
+
+            fmax, power = (read_limits or rt.read_limits)()
+            chosen = chosen_limits(TunerConfig.from_json(session.config_json))
+            lower, unknown = lowered(limits, chosen, {"fmax_mhz": fmax, **power})
+            approved = request is not None and request.get("limits_approved") is True
+            why = not_raised([] if approved else lower, unknown)
+            if why:
+                _service_hold(db, sid, why)
+                return EXIT_PAUSED
+            ok, lines = reapply_recorded(
+                limits,
+                LimitsBefore("cpu", read=read_limits, zen=zen),
+                lambda wanted: svc.reapply_limits(wanted, zen=zen, read=read_limits),
+            )
             for line in lines:
                 print(f"corecycler service: {line}", flush=True)
                 tp.log_event(db, sid, f"Background service: {line}", _read_boot_id())
@@ -1064,6 +1103,8 @@ def cmd_service(
                 return EXIT_PAUSED
 
         print(f"corecycler service: resuming session #{sid}", flush=True)
+        if request is not None and request.get("limits_approved") is True:
+            common["limits_approved"] = True
         return run(None, sid, False, **common)
     finally:
         if own_db and db is not None:

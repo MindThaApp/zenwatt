@@ -143,13 +143,14 @@ class Entry:
 
 def entries_from(snap: Snapshot | None, ids: list[str], names: dict[str, str]) -> list[Entry]:
     out = []
+    several = snap is not None and sum(d.kind == DeviceKind.GPU for d in snap.devices) > 1
     for rid in ids:
         dev = next((d for d in snap.devices if d.reading(rid)), None) if snap else None
         r = dev.reading(rid) if dev else None
         if r is None:
             out.append(Entry(rid, names.get(rid, ""), color=theme.MUTED))
             continue
-        name = names[rid] = _short_name(dev.kind, dev.name, r.label, r.kind)
+        name = names[rid] = _short_name(dev.kind, dev.name, r.label, r.kind, dev.id.split("/")[-1] if several else "")
         color = theme.level_color(r.kind, r.value, r.id)
         pct = max(0.0, min(100.0, r.value or 0.0)) if r.kind in (Kind.LOAD, Kind.FAN_PCT) else None
         out.append(Entry(rid, name, format_value(r.kind, r.value, r.text), color, pct, r.kind,
@@ -596,9 +597,12 @@ _KIND_SUFFIX = {Kind.TEMP: " temp", Kind.CLOCK: " clock", Kind.POWER: " power", 
 _ARROWS = {"Download": "↓", "Upload": "↑", "Read": "read", "Write": "write"}
 
 
-def _short_name(device_kind: str, device_name: str, label: str, kind: str = "") -> str:
-    """'CPU', 'CPU temp', 'GPU', 'RAM', 'Ethernet ↓' ... short enough for the widget."""
+def _short_name(device_kind: str, device_name: str, label: str, kind: str = "", card: str = "") -> str:
+    """'CPU', 'CPU temp', 'GPU', 'RAM', 'Ethernet ↓' ... short enough for the widget.
+    ``card``: names the graphics card, as on its own page, where there are several."""
     prefix = {"cpu": "CPU", "gpu": "GPU", "memory": "RAM"}.get(device_kind) or device_name.split(" · ")[0]
+    if card and device_kind == "gpu":
+        prefix = f"GPU {card}"
     if label in _ARROWS:
         return f"{prefix} {_ARROWS[label]}"
     if label in {"Total", "GPU", "Load", "Used", "Average", "Highest"}:

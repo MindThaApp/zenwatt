@@ -1,0 +1,373 @@
+"""LACT page and client against a stand-in service; the real one is never touched."""
+
+from __future__ import annotations
+
+import copy
+import json
+import socket
+import sys as _sys
+import threading
+
+import pytest
+
+if not hasattr(_sys.modules.get("PySide6", None), "__path__"):
+    pytest.skip("GUI tests require real PySide6", allow_module_level=True)
+
+from PySide6.QtCore import QDeadlineTimer
+from PySide6.QtWidgets import QApplication
+
+from corecycler.gui.lact_tab import LactTab
+from corecycler.power import lact
+
+IGPU, CARD = "igpu", "card"
+CONFIG = {
+    "fan_control_enabled": True,
+    "fan_control_settings": {"mode": "curve", "curve": {"60": 0.2, "80": 0.31, "100": 1.0}, "interval_ms": 500},
+    "gpu_clock_offsets": {"0": -174},
+    "voltage_offset": -29,
+    "pmfw_options": {"zero_rpm": False},
+}
+STATS = {
+    "fan": {"pwm_max": 255, "pwm_min": 51, "speed_current": 1833},
+    "power": {"average": 20.0, "cap_current": 300.0, "cap_min": 210.0, "cap_max": 330.0},
+    "temps": {"edge": {"current": 36.0}},
+    "vram": {"total": 34208743424, "used": 1073741824},
+    "busy_percent": 0,
+}
+CLOCKS = {
+    "table": {
+        "type": "amd",
+        "value": {
+            "kind": "rdna",
+            "data": {
+                "sclk_offset": -174,
+                "voltage_offset": -29,
+                "current_mclk_range": {"min": 97, "max": 1259},
+                "od_range": {
+                    "sclk_offset": {"min": -500, "max": 1000},
+                    "mclk": {"min": 97, "max": 1500},
+                    "voltage_offset": {"min": -200, "max": 0},
+                },
+            },
+        },
+    }
+}
+
+
+class FakeLact:
+    def __init__(self, path):
+        self.path = str(path)
+        self.config = copy.deepcopy(CONFIG)
+        self.pending = None
+        self.sent: list[str] = []
+        self.refuse = False
+        self.gone: set[str] = set()  # cards a graphics reset took away
+        self.unreadable: set[str] = set()
+        self.written_to: list[str] = []
+        self._server = socket.socket(socket.AF_UNIX)
+        self._server.bind(self.path)
+        self._server.listen()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self._server.accept()
+            except OSError:
+                return
+            with conn:
+                raw = conn.makefile("rb").readline()
+                if raw:
+                    conn.sendall(json.dumps(self._answer(json.loads(raw))).encode() + b"\n")
+
+    def _answer(self, message):
+        command, args = message["command"], message.get("args", {})
+        self.sent.append(command)
+        data = None
+        if command == "list_devices":
+            data = [
+                {"id": IGPU, "name": "Integrated", "device_type": "Integrated"},
+                {"id": CARD, "name": "R9700", "device_type": "Dedicated"},
+            ]
+            data = [d for d in data if d["id"] not in self.gone]
+        elif args.get("id") in self.gone:
+            return {"status": "error", "data": {"description": "no such device", "source": None}}
+        elif command == "device_stats" and args["id"] in self.unreadable:
+            return {"status": "error", "data": {"description": "no answer from the card", "source": None}}
+        elif command == "device_stats":
+            data = STATS if args["id"] == CARD else {"fan": {"control_enabled": False}, "power": {"current": 0.1}}
+        elif command == "device_clocks_info":
+            if args["id"] == IGPU:
+                return {"status": "error", "data": {"description": "no clocks", "source": None}}
+            data = CLOCKS
+        elif command == "get_gpu_config":
+            data = self.config if args["id"] == CARD else None
+        elif command == "set_gpu_config":
+            if self.refuse:
+                source = {"description": "out of range", "source": None}
+                return {"status": "error", "data": {"description": "Could not apply settings", "source": source}}
+            self.written_to.append(args["id"])
+            self.pending, self.config = self.config, args["config"]
+            data = 5
+        elif command == "confirm_pending_config":
+            if args["command"] == "revert":
+                self.config = self.pending
+            self.pending = None
+        return {"status": "ok", "data": data}
+
+    def close(self):
+        self._server.close()
+
+
+@pytest.fixture
+def daemon(tmp_path):
+    d = FakeLact(tmp_path / "lactd.sock")
+    yield d
+    d.close()
+
+
+def _wait(done, ms=5000):
+    deadline = QDeadlineTimer(ms)
+    while not done():
+        assert not deadline.hasExpired(), "timed out"
+        QApplication.processEvents()
+
+
+@pytest.fixture
+def tab(daemon):
+    QApplication.instance() or QApplication([])
+    t = LactTab(lact.LactClient(daemon.path))
+    t.show()
+    _wait(lambda: t.message.isHidden())
+    yield t
+    t.shutdown()
+    t.hide()
+
+
+def _value(tab, key):
+    return tab._rows[key][1].value()
+
+
+def test_shows_the_dedicated_card_with_its_limits(tab):
+    assert tab.gpu_combo.currentText() == "R9700"
+    assert [_value(tab, k) for k in ("power_cap", "voltage_offset", "core_offset", "max_memory_clock")] == [
+        300,
+        -29,
+        -174,
+        1259,
+    ]
+    assert tab._rows["power_cap"][1].minimum() == 210 and tab._rows["power_cap"][1].maximum() == 330
+    assert tab.fan_mode.currentText() == "Curve"
+    assert {t: s.value() for t, s in tab._curve.items()} == {60: 20, 80: 31, 100: 100}
+    assert tab._live["VRAM"].text() == "1.0 of 31.9 GB"
+
+
+def test_looking_never_writes(tab, daemon):
+    tab.refresh()
+    _wait(lambda: not tab._reading)
+    assert not tab.apply_btn.isEnabled()
+    assert not {"set_gpu_config", "confirm_pending_config"} & set(daemon.sent)
+
+
+def test_apply_and_keep_changes_only_what_was_touched(tab, daemon):
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive())
+    assert daemon.pending == CONFIG
+    tab.keep_btn.click()
+    _wait(lambda: daemon.pending is None)
+    assert daemon.config == {**CONFIG, "power_cap": 250}
+
+
+def test_revert_puts_the_old_settings_back(tab, daemon):
+    tab._rows["voltage_offset"][1].setValue(-50)
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive())
+    tab.revert_btn.click()
+    _wait(lambda: daemon.pending is None and not tab._reading and _value(tab, "voltage_offset") == -29)
+    assert daemon.config == CONFIG
+
+
+def test_no_answer_is_never_confirmed(tab, daemon):
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive())
+    tab._seconds_left = 1
+    tab._tick()
+    assert not tab._countdown.isActive()
+    assert "previous settings" in tab.status.text()
+    assert "confirm_pending_config" not in daemon.sent
+
+
+def test_default_removes_the_value(tab, daemon):
+    tab._rows["voltage_offset"][2].click()
+    tab._rows["core_offset"][2].click()
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive())
+    assert "voltage_offset" not in daemon.config
+    assert daemon.config["gpu_clock_offsets"] == {}
+
+
+def test_a_refused_change_says_why(tab, daemon):
+    daemon.refuse = True
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    _wait(lambda: not tab._applying)
+    assert tab.status.text() == "Not applied: Could not apply settings: out of range"
+    assert not tab._countdown.isActive()
+
+
+def test_a_falling_fan_curve_is_not_sent(tab, daemon):
+    tab._curve[60].setValue(90)
+    tab.apply()
+    assert "slow down" in tab.status.text()
+    assert "set_gpu_config" not in daemon.sent
+
+
+def test_a_poll_does_not_overwrite_an_edit(tab):
+    tab._rows["power_cap"][1].setValue(222)
+    tab.refresh()
+    _wait(lambda: not tab._reading)
+    assert _value(tab, "power_cap") == 222
+
+
+def test_locked_while_a_test_runs(tab, daemon):
+    tab._is_busy = lambda: True
+    tab._rows["power_cap"][1].setValue(250)
+    assert not tab.apply_btn.isEnabled()
+    tab.apply()
+    assert "set_gpu_config" not in daemon.sent
+
+
+def test_a_gpu_without_controls_shows_only_live_values(tab):
+    tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
+    _wait(lambda: tab._gpu == IGPU and tab.settings_box.isHidden())
+    assert tab.fan_box.isHidden()
+    assert tab._live["Power"].text() == "0 W"
+
+
+def test_the_page_survives_lact_going_away_and_coming_back(tab, daemon, tmp_path, monkeypatch):
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
+    tab._client.path = str(tmp_path / "gone")
+    tab.refresh()
+    _wait(lambda: not tab.message.isHidden())
+    assert tab.message.text() == lact.NOT_INSTALLED
+    tab._client.path = daemon.path
+    tab.refresh()
+    _wait(lambda: tab.message.isHidden())
+
+
+def test_installed_but_stopped_says_how_to_start_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: "/usr/bin/lact")
+    with pytest.raises(lact.LactUnavailable, match="systemctl enable --now lactd"):
+        lact.LactClient(str(tmp_path / "none")).devices()
+
+
+def test_switching_the_fan_to_automatic_keeps_the_saved_curve():
+    out = lact.merge(CONFIG, {"fan": {"mode": lact.FAN_AUTO, "speed": 0.5, "curve": {}}})
+    assert out["fan_control_enabled"] is False
+    assert out["fan_control_settings"] == CONFIG["fan_control_settings"]
+
+
+# --- a card that disappears, such as during a graphics reset ---------------------------
+
+
+def _read_again(tab):
+    _wait(lambda: not tab._reading)
+    tab.refresh()
+    _wait(lambda: not tab._reading)
+
+
+def test_changes_for_a_card_that_disappears_never_reach_the_other_one(tab, daemon):
+    tab._rows["voltage_offset"][1].setValue(-60)
+    daemon.gone = {CARD}
+    _read_again(tab)
+    tab.apply()
+    _wait(lambda: not tab._applying)
+    assert daemon.written_to == []
+    assert tab._gpu == CARD and tab._changes == {} and not tab.apply_btn.isEnabled()
+    assert "R9700" in tab.message.text() and not tab.message.isHidden()
+    assert "dropped" in tab.status.text()
+    assert tab.settings_box.isHidden() and tab.fan_box.isHidden()
+
+
+def test_a_card_that_comes_back_shows_its_own_values(tab, daemon):
+    tab._rows["voltage_offset"][1].setValue(-60)
+    daemon.gone = {CARD}
+    _read_again(tab)
+    _read_again(tab)
+    daemon.gone = set()
+    _read_again(tab)
+    assert tab.gpu_combo.currentText() == "R9700" and tab.message.isHidden()
+    assert _value(tab, "voltage_offset") == -29 and not tab.settings_box.isHidden()
+    assert "dropped" in tab.status.text()  # still said: the user may not have been looking
+
+
+def test_another_card_can_be_chosen_while_one_is_gone(tab, daemon):
+    daemon.gone = {CARD}
+    _read_again(tab)
+    assert tab.gpu_combo.currentIndex() == -1 and tab.gpu_combo.isEnabled()
+    tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
+    _wait(lambda: tab.message.isHidden())
+    assert tab._gpu == IGPU
+
+
+def test_the_only_card_disappearing_does_not_lose_the_choice(tab, daemon):
+    tab._rows["voltage_offset"][1].setValue(-60)
+    daemon.gone = {CARD, IGPU}
+    _read_again(tab)
+    assert tab.content.isHidden() and tab._changes == {} and "dropped" in tab.message.text()
+    daemon.gone = {CARD}
+    _read_again(tab)
+    assert tab._gpu == CARD and "R9700" in tab.message.text()
+
+
+def test_an_unconfirmed_change_is_not_kept_when_its_card_disappears(tab, daemon):
+    tab._rows["voltage_offset"][1].setValue(-60)
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive())
+    daemon.gone = {CARD}
+    _read_again(tab)
+    assert not tab._countdown.isActive() and tab.keep_btn.isHidden()
+    assert "last change was not confirmed" in tab.status.text()
+    assert "confirm_pending_config" not in daemon.sent
+
+
+def test_nothing_can_be_changed_until_the_chosen_cards_own_values_are_shown(tab, daemon):
+    _wait(lambda: not tab._reading)
+    tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
+    assert not tab.settings_box.isEnabled() and not tab.fan_box.isEnabled()
+    tab._rows["voltage_offset"][1].setValue(-60)
+    tab.apply()
+    _wait(lambda: not tab._reading and not tab._applying)
+    assert daemon.written_to == [] and tab._changes == {}
+
+
+def test_a_card_that_cannot_be_read_leaves_the_others_to_choose(tab, daemon):
+    tab._rows["voltage_offset"][1].setValue(-60)
+    daemon.unreadable = {CARD}
+    _read_again(tab)
+    assert "R9700 cannot be read: no answer from the card" in tab.message.text() and not tab.message.isHidden()
+    assert "dropped" in tab.status.text() and tab._changes == {} and tab.settings_box.isHidden()
+    assert not tab.content.isHidden() and tab.gpu_combo.isEnabled() and tab._gpu == CARD
+    tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
+    _wait(lambda: tab.message.isHidden())
+    assert tab._gpu == IGPU and daemon.written_to == []
+
+
+def test_a_change_on_its_way_is_not_called_dropped_when_lact_stops_answering(tab):
+    _wait(lambda: not tab._reading)
+    tab._rows["voltage_offset"][1].setValue(-60)
+    tab._applying = True
+    tab._on_finished("read", None, lact.LactUnavailable("stopped"))
+    assert "not confirmed" in tab.message.text() and "dropped" not in tab.message.text()
+    tab._on_finished("apply", 5, None)
+    assert "not confirmed" in tab.status.text() and not tab._countdown.isActive()
+
+
+def test_the_status_does_not_promise_a_dropped_change(tab):
+    _wait(lambda: not tab._reading)
+    tab._rows["voltage_offset"][2].click()
+    assert "on Apply" in tab.status.text()
+    tab._on_finished("read", None, lact.LactUnavailable("stopped"))
+    assert "on Apply" not in tab.status.text() and "dropped" in tab.status.text()

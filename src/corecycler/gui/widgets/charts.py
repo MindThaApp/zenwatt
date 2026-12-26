@@ -40,7 +40,7 @@ class LiveChart(QWidget):
         getattr(theme, series)
         self.series = series
         self._data: deque[float] = deque(maxlen=MAX_POINTS)
-        self._current: float = 0
+        self._current: float | None = None  # no reading yet
 
         self.setMinimumSize(200, 100)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -52,8 +52,11 @@ class LiveChart(QWidget):
 
     def clear(self) -> None:
         self._data.clear()
-        self._current = 0
+        self._current = None
         self.update()
+
+    def value_text(self) -> str:
+        return f"{self.title}: --" if self._current is None else f"{self.title}: {self._current:.1f} {self.unit}"
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -86,8 +89,7 @@ class LiveChart(QWidget):
         # title + current value
         painter.setPen(QColor(theme.COLOR_TEXT_BRIGHT))
         painter.setFont(QFont("monospace", 8))
-        val_text = f"{self.title}: {self._current:.1f} {self.unit}"
-        painter.drawText(margin_left + 2, 14, val_text)
+        painter.drawText(margin_left + 2, 14, self.value_text())
 
         if not self._data or chart_h <= 0 or chart_w <= 0:
             painter.end()

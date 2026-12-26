@@ -45,9 +45,41 @@ class CoReapplier:
             self._thread.join(timeout=5)
             self._thread = None
 
+    def _send(self) -> bool:
+        from corecycler import service
+        from corecycler.tuner.cores_before import CoresBefore, is_dry
+
+        if is_dry(self._smu):  # nothing is sent, so nothing is dealt with either
+            return True
+        record = CoresBefore()
+        lock = service.acquire_tuner_lock()
+        if lock is None:
+            if record.ours() and not record.slept():  # this program's own run: the driver keeps the two apart
+                skip = record.foreign()
+                return self._smu.reapply_shadow(skip) if skip else self._smu.reapply_shadow()
+            log.info("CO re-apply left out: a run holds the cores and sets them itself")
+            return True
+        try:
+            if record.in_force():
+                log.info("CO re-apply left out: an unfinished run may have left untested values")
+                return True
+            todo = record.settle(self._smu)
+            # What the re-apply would not send: a 0, and any value it does not hold (its file can be missing).
+            held = self._smu.shadow_offsets() if todo else {}
+            missing = {c: v for c, v in todo.items() if v == 0 or held.get(c) != v}
+            if missing:  # first in the file, so that a core that refuses its value does not count as 0 next time
+                self._smu.remember_co({**held, **todo})
+            failed = self._smu.set_co_offsets(missing) if missing else []
+            ok = self._smu.reapply_shadow(failed) if failed else self._smu.reapply_shadow()
+            if ok and not failed and todo:
+                record.drop()
+            return ok and not failed
+        finally:
+            lock.unlock()
+
     def run_once(self) -> bool:
         try:
-            ok = self._smu.reapply_shadow()
+            ok = self._send()
         except Exception:
             log.exception("CO re-apply failed")
             return False

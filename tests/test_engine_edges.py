@@ -31,6 +31,9 @@ class Event:
         self.raw_ts = 0.0
 
 
+LOCKED = "Name:\tcat\nCpus_allowed_list:\t0\n"
+
+
 class TestContainmentProbe:
     def test_no_systemd_run_probes_to_nothing(self):
         with patch.object(containment, "_systemd_run_path", return_value=None):
@@ -53,7 +56,9 @@ class TestContainmentProbe:
 
     def test_a_green_probe_names_the_user_mechanism_and_the_lanes_cgroup(self):
         good = SimpleNamespace(
-            returncode=0, stdout="0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-u12.scope\n", stderr=""
+            returncode=0,
+            stdout="0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-u12.scope\n" + LOCKED,
+            stderr="",
         )
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
@@ -63,10 +68,10 @@ class TestContainmentProbe:
             probe = containment._probe_mechanism()
         assert probe.mechanism == containment.MECHANISM_USER
         assert probe.lane_cgroup_parent == "/user.slice/user-1000.slice/user@1000.service/app.slice"
-        assert run.call_args[0][0][-2:] == ["cat", "/proc/self/cgroup"]
+        assert run.call_args[0][0][-3:] == ["cat", "/proc/self/cgroup", "/proc/self/status"]
 
     def test_a_green_probe_as_root_names_the_system_mechanism_and_the_system_slice(self):
-        good = SimpleNamespace(returncode=0, stdout="0::/system.slice/run-u5.scope\n", stderr="")
+        good = SimpleNamespace(returncode=0, stdout="0::/system.slice/run-u5.scope\n" + LOCKED, stderr="")
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
             patch.object(containment.subprocess, "run", return_value=good),
@@ -77,7 +82,7 @@ class TestContainmentProbe:
         assert probe.lane_cgroup_parent == "/system.slice"
 
     def test_a_scope_at_the_root_names_the_root(self):
-        good = SimpleNamespace(returncode=0, stdout="0::/run-u5.scope\n", stderr="")
+        good = SimpleNamespace(returncode=0, stdout="0::/run-u5.scope\n" + LOCKED, stderr="")
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
             patch.object(containment.subprocess, "run", return_value=good),
@@ -86,7 +91,7 @@ class TestContainmentProbe:
             assert containment._probe_mechanism().lane_cgroup_parent == "/"
 
     def test_a_probe_without_a_unified_hierarchy_knows_no_lane_cgroup(self):
-        good = SimpleNamespace(returncode=0, stdout="12:cpuset:/system.slice/run-u5.scope\n", stderr="")
+        good = SimpleNamespace(returncode=0, stdout="12:cpuset:/system.slice/run-u5.scope\n" + LOCKED, stderr="")
         with (
             patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
             patch.object(containment.subprocess, "run", return_value=good),
@@ -96,8 +101,31 @@ class TestContainmentProbe:
         assert probe.mechanism == containment.MECHANISM_SYSTEM
         assert probe.lane_cgroup_parent is None
 
+    @pytest.mark.parametrize("status", ["Name:\tcat\nCpus_allowed_list:\t0-23\n", ""])
+    def test_a_scope_that_ignores_allowed_cpus_is_no_mechanism_and_says_why(self, status):
+        """Ubuntu's default: systemd-run succeeds, but the core lock is silently dropped."""
+        unlocked = SimpleNamespace(returncode=0, stdout="0::/user.slice/run-u5.scope\n" + status, stderr="")
+        with (
+            patch.object(containment, "_systemd_run_path", return_value="/bin/systemd-run"),
+            patch.object(containment.subprocess, "run", return_value=unlocked),
+        ):
+            probe = containment._probe_mechanism()
+        assert probe.mechanism is None
+        assert probe.lane_cgroup_parent == "/user.slice"
+        assert probe.reason == containment.NOT_ENFORCED
+
 
 class TestContainRefusals:
+    def test_an_ignored_core_lock_refuses_with_the_fix(self):
+        containment._probe_cache.clear()
+        probe = containment.Probe(None, "/user.slice", containment.NOT_ENFORCED)
+        with (
+            patch.object(containment, "_probe_mechanism", return_value=probe),
+            pytest.raises(containment.ContainmentUnavailable, match=r"install\.sh cores"),
+        ):
+            containment.contain((0,))
+        containment._probe_cache.clear()
+
     def test_systemd_run_vanishing_after_the_probe_refuses(self):
         with (
             patch.object(containment, "available_mechanism", return_value=containment.MECHANISM_USER),
@@ -208,16 +236,6 @@ class TestTemperatureSourceEdges:
             assert execution.read_cpu_temperature() == 51.0
 
 
-class TestReapEdges:
-    def test_an_unwaited_child_is_reaped(self):
-        proc = subprocess.Popen(["true"])
-        deadline = time.monotonic() + 5
-        while proc.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        execution.reap_zombies()
-        execution.reap_zombies()
-
-
 def _idle_supervisor(backend=None, **overrides):
     from test_execution import FakeBackend, FakeDetector
 
@@ -326,14 +344,14 @@ class TestSupervisorInternalsEdges:
         supervisor = _idle_supervisor()
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=-9)
-        verdict = supervisor._final_verdict(run, elapsed=5.0, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=5.0, cut_short=False)
         assert verdict is not None and verdict.error_type == "killed"
 
     def test_final_verdict_flags_an_instant_nonzero_exit(self, tmp_path):
         supervisor = _idle_supervisor()
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=4)
-        verdict = supervisor._final_verdict(run, elapsed=0.5, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=0.5, cut_short=False)
         assert verdict is not None and verdict.error_type == "startup"
 
     def test_final_verdict_prefers_the_live_error_file(self, tmp_path):
@@ -343,7 +361,7 @@ class TestSupervisorInternalsEdges:
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=0)
         supervisor._we_killed = True
-        verdict = supervisor._final_verdict(run, elapsed=5.0, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=5.0, cut_short=False)
         assert verdict is not None and "SUMOUT" in verdict.error_message
 
     def test_classify_names_a_timeout(self):
@@ -438,7 +456,7 @@ class TestSchedulerHookGlue:
 
         scripted.script = [stop_during]
         passed, error = sched.run_rapid_transitions([0], total_duration=5.0, load_seconds=0.02)
-        assert (passed, error) == (True, None)
+        assert not passed and "verdict unavailable" in error
 
     def test_the_temperature_delegate_reads_through_the_engine(self, monkeypatch):
         monkeypatch.setattr(execution, "read_cpu_temperature", lambda: 33.5)
@@ -477,15 +495,6 @@ class TestRemainingLoopEdges:
         with patch.object(execution, "Path", lambda _p: tmp_path):
             assert execution.read_cpu_temperature() is None
 
-    def test_reap_leaves_a_live_child_alone(self):
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
-        try:
-            execution.reap_zombies()
-            assert proc.poll() is None
-        finally:
-            proc.kill()
-            proc.wait(timeout=5)
-
     def test_the_in_loop_error_poll_fails_the_lane_mid_run(self, tmp_path):
         from test_execution import FakeBackend
 
@@ -513,6 +522,6 @@ class TestRemainingLoopEdges:
         supervisor = _idle_supervisor(backend=FakeBackend(parse=(False, "fake error: BAD")))
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=0)
-        verdict = supervisor._final_verdict(run, elapsed=5.0, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=5.0, cut_short=False)
         assert verdict is not None and not verdict.passed
         assert "BAD" in verdict.error_message

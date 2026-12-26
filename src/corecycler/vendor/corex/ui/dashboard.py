@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -29,9 +29,11 @@ from corecycler.vendor.corex.core.model import Kind, Snapshot
 from corecycler.vendor.corex.ui import pick, theme
 from corecycler.vendor.corex.ui.overviewedit import OverviewDialog
 from corecycler.vendor.corex.ui.sensortree import OVERVIEW, SensorTree
-from corecycler.vendor.corex.ui.tiles import SidebarEntry, Tile
+from corecycler.vendor.corex.ui.tiles import TILE_MIN_WIDTH, SidebarEntry, Tile
 
 _ID = Qt.ItemDataRole.UserRole
+SIDE_ROW_GAP = 4                   # top and bottom margin of a sidebar row (theme.py), outside its text
+SIDE_MIN, SIDE_MAX = 280, 340      # the device sidebar grows with the longest name
 
 
 def _tile_grid(tiles: list[Tile], columns: int) -> QGridLayout:
@@ -72,8 +74,10 @@ class DevicePage(QWidget):
         col.setSpacing(0)
         self.name = QLabel()
         self.name.setObjectName("h1")
+        self.name.setWordWrap(True)
         self.detail = QLabel()
         self.detail.setObjectName("muted")
+        self.detail.setWordWrap(True)
         col.addWidget(self.name)
         col.addWidget(self.detail)
         head.addLayout(col, 1)
@@ -114,7 +118,9 @@ class DevicePage(QWidget):
         r = dev.reading(extra) if extra else None
         if r is not None and r.kind != Kind.INFO and not any(extra in ids for ids in wanted):
             wanted = wanted + [[extra]]
-        columns = len(wanted) if self.table else min(len(wanted), self.width() // 300)
+        # beside the table the charts share one row while they fit; 48 and 12: page margins and grid gap
+        fit = (self.width() - 48 + 12) // (TILE_MIN_WIDTH + 12) if self.table else self.width() // 300
+        columns = min(len(wanted), fit)
         columns = max(1, columns)
         if wanted != self.tile_ids or columns != self._columns:
             self.tile_ids, self._columns = wanted, columns
@@ -155,6 +161,7 @@ class OverviewPage(QScrollArea):
             head = QHBoxLayout()
             hint = QLabel("Click a chart to open its device")
             hint.setObjectName("muted")
+            hint.setWordWrap(True)
             head.addWidget(hint, 1)
             edit = QToolButton()
             edit.setText("Customize…")
@@ -196,7 +203,7 @@ class HybridPage(QSplitter):
         self.setChildrenCollapsible(False)
         self.page = OVERVIEW
         self.tree = SensorTree(all_devices=True, charts=False, pick_device=True)
-        self.tree.setMinimumWidth(420)
+        self.tree.setMinimumWidth(480)
         self.tree.device_selected.connect(self.device_selected)
         self.tree.currentItemChanged.connect(lambda *_: None if self.tree._updating else self.picked.emit())
         self.addWidget(self.tree)
@@ -233,7 +240,8 @@ class HybridPage(QSplitter):
 
     def refresh(self, snap: Snapshot, history: History, widget_ids: set[str], prefs: Settings) -> None:
         if not self._split_set and self.width() > 900:
-            self.setSizes([self.width() // 2, self.width() - self.width() // 2])
+            left = max(self.width() // 2, min(620, self.width() - 360))      # the list needs its columns
+            self.setSizes([left, self.width() - left])
             self._split_set = True
         _tree_refresh(self.tree, snap.devices, widget_ids, prefs)
         self.tree.select_device(self.page)          # a rebuilt tree forgets its current row
@@ -322,7 +330,7 @@ class MonitorView(QWidget):
         h.setSpacing(0)
 
         self.side = QWidget()
-        self.side.setFixedWidth(280)
+        self.side.setFixedWidth(SIDE_MIN)
         self.side.setStyleSheet(f"background: {theme.PANEL};")
         sv = QVBoxLayout(self.side)
         sv.setContentsMargins(0, 16, 0, 8)
@@ -431,6 +439,7 @@ class MonitorView(QWidget):
         for s in INTERVALS_S:
             self.interval.addItem(f"Update every {s:g} s", s)
         self.interval.setCurrentIndex(INTERVALS_S.index(interval_s) if interval_s in INTERVALS_S else 1)
+        self.interval.setToolTip("How often the sensors are read")
         self.interval.currentIndexChanged.connect(lambda i: self.interval_changed.emit(self.interval.itemData(i)))
         lay.addWidget(self.interval)
 
@@ -483,8 +492,32 @@ class MonitorView(QWidget):
         menu.addAction("About the sensor engine", self.about_requested.emit)
         menu_btn.setMenu(menu)
         lay.addWidget(menu_btn)
-
+        self._bar = bar
+        # what gives way first when the window is narrow; a button keeps its icon and tooltip
+        self._bar_steps = [reset, self.widget_btn, self.interval, *self.view_buttons.values()]
+        self._bar_compact = 0
         return bar
+
+    def _set_compact(self, count: int) -> None:
+        for i, w in enumerate(self._bar_steps):
+            small = i < count
+            if w is self.interval:
+                for n, s in enumerate(INTERVALS_S):
+                    w.setItemText(n, f"{s:g} s" if small else f"Update every {s:g} s")
+            else:
+                w.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly if small
+                                     else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._bar_compact = count
+
+    def _fit_toolbar(self) -> None:
+        """Whole words or an icon, never a word cut to its first letter."""
+        room = self.width() - (self.side.width() if self.side.isVisibleTo(self) else 0)
+        lay = self._bar.layout()
+        for count in range(len(self._bar_steps) + 1):
+            self._set_compact(count)
+            lay.invalidate()
+            if lay.sizeHint().width() <= room:
+                break
 
     # -- view ------------------------------------------------------------
     def set_view(self, mode: str) -> None:
@@ -515,6 +548,7 @@ class MonitorView(QWidget):
             self.device_page.show_device(self._page)
             self.stack.setCurrentWidget(self.device_page)
             self.page_title.setText(self._entries[self._page].name.text())
+        self._fit_toolbar()             # the title takes part of the same row
         self._refresh_now()
 
     def select(self, page: str) -> None:
@@ -594,15 +628,35 @@ class MonitorView(QWidget):
             item = QListWidgetItem(self.sidebar)
             item.setData(_ID, dev_id)
             entry = SidebarEntry(icon_name, name, detail)
-            item.setSizeHint(entry.sizeHint())
+            if dev_id == OVERVIEW:
+                entry.summary.hide()
             self.sidebar.setItemWidget(item, entry)
             self._entries[dev_id] = entry
         self._sidebar_ids = [d.id for d in snap.devices]
+        self._fit_sidebar()
         self.sidebar.blockSignals(False)
         if self._page not in self._entries:
             self._page = OVERVIEW
         self.select(self._page)
         self._show_page()
+
+    def _fit_sidebar(self) -> None:
+        """Rows as tall as their text, measured once the entries carry the real fonts and values."""
+        widest = 0
+        for i in range(self.sidebar.count()):
+            item = self.sidebar.item(i)
+            entry = self.sidebar.itemWidget(item)
+            for label in (entry.name, entry.detail, entry.summary):
+                label.ensurePolished()
+            entry.layout().invalidate()
+            hint = entry.sizeHint()
+            widest = max(widest, hint.width())
+            height = hint.height() + SIDE_ROW_GAP
+            if item.sizeHint().height() != height:
+                item.setSizeHint(QSize(0, height))       # the list decides the width
+        width = max(SIDE_MIN, min(SIDE_MAX, widest + 30))       # row margins and the scroll bar
+        if width > self.side.width():
+            self.side.setFixedWidth(width)
 
     def on_snapshot(self, snap: Snapshot) -> None:
         if [d.id for d in snap.devices] != self._sidebar_ids:
@@ -610,7 +664,8 @@ class MonitorView(QWidget):
         for d in snap.devices:
             entry = self._entries.get(d.id)
             if entry:
-                entry.summary.setText(pick.summary(d))
+                entry.summary.setText(pick.summary(d) or "—")
+        self._fit_sidebar()
         if self.isVisible():
             self._refresh_page(snap)
         count = sum(1 for r in snap.readings() if r.kind != Kind.INFO)
@@ -642,5 +697,5 @@ class MonitorView(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        if self.stack.currentWidget() is not self.device_page:
-            self._refresh_now()
+        self._fit_toolbar()
+        self._refresh_now()

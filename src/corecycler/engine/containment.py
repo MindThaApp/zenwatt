@@ -9,14 +9,21 @@ binds to the app.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from corecycler.config import tools
 from corecycler.engine.memory_budget import unified_cgroup_path
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +31,14 @@ MECHANISM_USER = "systemd-user-scope"
 MECHANISM_SYSTEM = "systemd-system-scope"
 
 _PROBE_TIMEOUT = 10.0
+
+# systemd accepts AllowedCPUs and then ignores it when the user's session was
+# never given the cpuset controller, which is the default on Ubuntu and Debian.
+NOT_ENFORCED = (
+    "this system does not let ZenWatt lock a test to one core. On Ubuntu and Debian, run "
+    "install.sh cores from the ZenWatt folder once, then restart the PC; other systems: "
+    "see Core locking in docs/installation.md"
+)
 
 
 class ContainmentUnavailable(RuntimeError):
@@ -40,6 +55,7 @@ class Containment:
 class Probe:
     mechanism: str | None
     lane_cgroup_parent: str | None
+    reason: str | None = None
 
 
 _probe_cache: dict[str, Probe] = {}
@@ -52,6 +68,59 @@ def _next_unit() -> str:
     global _unit_seq
     _unit_seq += 1
     return f"corecycler-{os.getpid()}-{_unit_seq}"
+
+
+_UNIT_RE = re.compile(r"^corecycler-(\d+)-\d+\.scope$")
+
+
+def stop_leftover_scopes(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str:
+    """Stop stress loads whose ZenWatt is gone (it was killed or crashed): a
+    tool's own children live on in their scope. A line saying so, '' for none."""
+    base = _systemctl()
+    if not base:
+        return ""
+    try:
+        listed = run(
+            [*base, "list-units", "--type=scope", "--plain", "--no-legend", "--no-pager", "corecycler-*.scope"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        units = [line.split()[0] for line in listed.stdout.splitlines() if line.split()]
+        left = [u for u in units if (m := _UNIT_RE.match(u)) and not _is_zenwatt(int(m.group(1)))]
+        if not left:
+            return ""
+        done = run([*base, "stop", *left], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("leftover stress loads not checked: %s", exc)
+        return ""
+    if done.returncode != 0:
+        return f"Could not stop {len(left)} stress load(s) left by an earlier run: {done.stderr.strip()[:200]}"
+    return f"Stopped {len(left)} stress load(s) left running by an earlier run"
+
+
+def stop_scope(unit: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> None:
+    """Stop what a tool that ended by itself may have left in its own scope."""
+    base = _systemctl()
+    if base:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            # Without its type systemctl looks for a service of that name.
+            run([*base, "stop", f"{unit.removesuffix('.scope')}.scope"], capture_output=True, text=True, timeout=10)
+
+
+def _systemctl() -> list[str]:
+    path = shutil.which("systemctl")
+    return [path, *([] if os.geteuid() == 0 else ["--user"])] if path else []
+
+
+def _is_zenwatt(pid: int) -> bool:
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().lower()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # someone's process that cannot be read: leave it alone
+    return any(name in cmdline for name in (b"corecycler", b"zenwatt"))
 
 
 def payload_cgroup(pid: int, unit: str, *, proc_base: Path | None = None) -> str | None:
@@ -96,7 +165,7 @@ def _probe_mechanism() -> Probe:
     cmd = [systemd_run, "--scope", "--quiet", "--collect", "-p", "AllowedCPUs=0"]
     if user_mode:
         cmd.insert(1, "--user")
-    cmd += ["--", "cat", "/proc/self/cgroup"]
+    cmd += ["--", "cat", "/proc/self/cgroup", "/proc/self/status"]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=_PROBE_TIMEOUT)
     except (subprocess.TimeoutExpired, OSError) as exc:
@@ -109,7 +178,18 @@ def _probe_mechanism() -> Probe:
             (result.stderr or result.stdout).strip()[:200],
         )
         return Probe(None, None)
-    return Probe(MECHANISM_USER if user_mode else MECHANISM_SYSTEM, _parent_of(unified_cgroup_path(result.stdout)))
+    parent = _parent_of(unified_cgroup_path(result.stdout))
+    if _allowed_cpus(result.stdout) != {0}:
+        log.warning("containment probe: AllowedCPUs was accepted but not enforced")
+        return Probe(None, parent, NOT_ENFORCED)
+    return Probe(MECHANISM_USER if user_mode else MECHANISM_SYSTEM, parent)
+
+
+def _allowed_cpus(status: str) -> set[int]:
+    for line in status.splitlines():
+        if line.startswith("Cpus_allowed_list:"):
+            return _parse_cpu_ranges(line.split(":", 1)[1].strip())
+    return set()
 
 
 def _parent_of(cgroup_path: str | None) -> str | None:
@@ -145,6 +225,9 @@ def contain(cpus: set[int] | tuple[int, ...] | list[int]) -> Containment:
         raise ContainmentUnavailable(f"invalid CPU set {cpus!r}")
     mechanism = available_mechanism()
     if mechanism is None:
+        reason = _probe().reason
+        if reason is not None:
+            raise ContainmentUnavailable(reason)
         raise ContainmentUnavailable(
             "no cgroup cpuset mechanism available (systemd-run scope probe failed); "
             "refusing to launch an uncontained stress process"

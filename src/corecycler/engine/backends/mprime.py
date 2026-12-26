@@ -7,6 +7,7 @@ import re
 import textwrap
 from typing import TYPE_CHECKING
 
+from corecycler.config.paths import atomic_write, rights_for
 from corecycler.engine.backends import register_backend
 
 from .base import (
@@ -103,10 +104,6 @@ FATAL_PATTERNS: list[str] = [
 class MprimeBackend(StressBackend):
     name = "mprime"
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._last_work_dir: Path | None = None
-
     def get_command(self, config: StressConfig, work_dir: Path) -> list[str]:
         return [self.require_binary(), "-t", "-W" + str(work_dir)]
 
@@ -118,7 +115,6 @@ class MprimeBackend(StressBackend):
 
     def prepare(self, work_dir: Path, config: StressConfig) -> None:
         work_dir.mkdir(parents=True, exist_ok=True)
-        self._last_work_dir = work_dir
 
         # A stale results.txt from an earlier run (abort, hard crash, or a
         # preserved failure that was never renamed) would be re-read by
@@ -142,7 +138,8 @@ class MprimeBackend(StressBackend):
         # per detected core; EnableSetAffinity=0 stops it re-pinning its
         # threads to core 0's SMT pair, so the load stays where it was placed.
         local_txt = work_dir / "local.txt"
-        local_txt.write_text(
+        atomic_write(
+            local_txt,
             textwrap.dedent(f"""\
                 ErrorCheck=1
                 SumInputsErrorCheck=1
@@ -160,7 +157,8 @@ class MprimeBackend(StressBackend):
         )
 
         prime_txt = work_dir / "prime.txt"
-        prime_txt.write_text(
+        atomic_write(
+            prime_txt,
             textwrap.dedent(f"""\
                 V30OptionsConverted=1
                 StressTester=1
@@ -211,18 +209,6 @@ class MprimeBackend(StressBackend):
     def parse_output(self, stdout: str, stderr: str, returncode: int) -> tuple[bool, str | None]:
         combined = stdout + "\n" + stderr
 
-        # also check results.txt if available (mprime writes errors there)
-        if self._last_work_dir:
-            results_file = self._last_work_dir / "results.txt"
-            if results_file.exists():
-                try:
-                    combined += "\n" + results_file.read_text()
-                except OSError as e:
-                    # Fail closed: without results.txt a real error could pass
-                    # unseen. This is an apparatus fault, not a verdict — the
-                    # engine pauses on it instead of advancing the search.
-                    return False, f"Failed to read results.txt ({e}) — verdict unavailable"
-
         for pattern in FATAL_PATTERNS:
             match = re.search(pattern, combined, re.IGNORECASE)
             if match:
@@ -264,9 +250,12 @@ class MprimeBackend(StressBackend):
         if not results_file.exists():
             return None
         try:
-            content = results_file.read_text()
-        except OSError:
-            return None
+            content = results_file.read_text(errors="replace")
+        except OSError as e:
+            # Fail closed: without results.txt a real error could pass unseen.
+            # This is an apparatus fault, not a verdict: the engine pauses on it
+            # instead of advancing the search.
+            return f"Failed to read results.txt ({e}) — verdict unavailable"
         for pattern in FATAL_PATTERNS:
             match = re.search(pattern, content, re.IGNORECASE)
             if match:
@@ -277,12 +266,13 @@ class MprimeBackend(StressBackend):
         # On failure, preserve results.txt/prime.log for post-mortem — but RENAMED,
         # so a later run in the same work dir can never re-parse the old error as
         # its own.
-        if preserve_on_error:
-            for f in ("results.txt", "prime.log"):
+        with rights_for(work_dir / "results.txt"):
+            if preserve_on_error:
+                for f in ("results.txt", "prime.log"):
+                    p = work_dir / f
+                    if p.exists():
+                        p.replace(work_dir / f"failed-{f}")
+            for f in ("prime.txt", "local.txt", "prime.log", "results.txt", "prime.spl"):
                 p = work_dir / f
                 if p.exists():
-                    p.replace(work_dir / f"failed-{f}")
-        for f in ("prime.txt", "local.txt", "prime.log", "results.txt", "prime.spl"):
-            p = work_dir / f
-            if p.exists():
-                p.unlink()
+                    p.unlink()

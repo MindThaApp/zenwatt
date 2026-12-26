@@ -180,13 +180,17 @@ class FreqCapper:
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
         global _DEPTH
+        from corecycler.config.paths import as_user, hand_back_tree, mkdir_for_user
+
         with _LOCK:
             fd = None
             if _DEPTH == 0:
                 try:
                     lock = self.state_file.with_suffix(".lock")
-                    lock.parent.mkdir(parents=True, exist_ok=True)
-                    fd = os.open(lock, os.O_RDONLY | os.O_CREAT, 0o644)
+                    mkdir_for_user(lock.parent)
+                    hand_back_tree(lock)
+                    with as_user():
+                        fd = os.open(lock, os.O_RDONLY | os.O_CREAT, 0o644)
                     import fcntl
 
                     fcntl.flock(fd, fcntl.LOCK_EX)
@@ -219,6 +223,10 @@ class FreqCapper:
             held_set=_int_map(raw.get("held_core_set_mhz")),
             boot_id=str(raw.get("boot_id") or ""),
         )
+        if (rec.core_set or rec.held_set) and raw.get("core_numbers") != "own":  # an earlier version's
+            from corecycler.power.core_limits import renumbered
+
+            rec.core_set, rec.held_set = renumbered(rec.core_set, self.base), renumbered(rec.held_set, self.base)
         ceiling = raw.get("ceiling_khz")
         if isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling > 0:
             rec.ceiling = ceiling
@@ -229,11 +237,12 @@ class FreqCapper:
         return rec
 
     def _save(self, rec: _Record) -> None:
-        from corecycler.config.paths import atomic_write
+        from corecycler.config.paths import atomic_write, mkdir_for_user, rights_for
 
         path = self.state_file
         if not rec.originals and not rec.core_set and not rec.held_set:
-            path.unlink(missing_ok=True)
+            with rights_for(path):
+                path.unlink(missing_ok=True)
             return
         data: dict = {"scaling_max_freq": {str(c): v for c, v in sorted(rec.originals.items())}}
         if rec.tests:
@@ -246,11 +255,13 @@ class FreqCapper:
             data["core_set_mhz"] = {str(c): v for c, v in sorted(rec.core_set.items())}
         if rec.held_set:
             data["held_core_set_mhz"] = {str(c): v for c, v in sorted(rec.held_set.items())}
+        if rec.core_set or rec.held_set:
+            data["core_numbers"] = "own"  # the processor's, gaps included
         if rec.driver:
             data["driver_set"] = {str(c): v for c, v in sorted(rec.driver.items())}
         if rec.boot_id:
             data["boot_id"] = rec.boot_id
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(path.parent)
         atomic_write(path, json.dumps(data))
 
     def has_recorded(self) -> bool:

@@ -49,6 +49,7 @@ def _topo() -> CPUTopology:
 def _available_smu() -> MagicMock:
     smu = MagicMock()
     smu.get_co_offset.return_value = 0
+    smu.check_writable.return_value = (True, "OK")
     smu.reset_all_co.return_value = True
     smu.set_co_offset.return_value = True
     smu.backup_co_offsets.return_value = {0: 0}

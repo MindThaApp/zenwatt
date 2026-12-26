@@ -6,6 +6,7 @@ process-crash safety with good performance — data survives kill -9 and OOM.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -14,7 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import fix_sudo_ownership, user_home
+from corecycler.config import user_db
+from corecycler.config.paths import as_user, fix_sudo_ownership, hand_back_tree, mkdir_for_user, user_home
 
 if TYPE_CHECKING:
     from corecycler.tuner.state import CoreState, TunerSession
@@ -167,9 +169,22 @@ class HistoryDB:
     def __init__(self, db_path: str | Path = DEFAULT_DB_PATH) -> None:
         self._db_path = Path(db_path)
         if str(self._db_path) != ":memory:":
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_for_user(self._db_path.parent)
+            # A sudo run opens the shared database with the user's own rights, so the
+            # next non-sudo run can write it. Files an older run left to root go back first.
+            hand_back_tree(self._db_path)
+            fix_sudo_ownership(*self._sidecars())
+        with as_user() if str(self._db_path) != ":memory:" else contextlib.nullcontext():
+            self._open()
 
-        self.__conn = sqlite3.connect(
+    def _sidecars(self) -> tuple[Path, Path]:
+        return (
+            self._db_path.with_name(self._db_path.name + "-wal"),
+            self._db_path.with_name(self._db_path.name + "-shm"),
+        )
+
+    def _open(self) -> None:
+        self.__conn = user_db.connect(
             str(self._db_path),
             isolation_level=None,  # autocommit
         )
@@ -188,16 +203,6 @@ class HistoryDB:
                 f"Move the file aside and restart to rebuild."
             )
         self._create_schema()
-        if str(self._db_path) != ":memory:":
-            # A sudo run must not leave the shared DB (or its WAL sidecars)
-            # root-owned, or the next non-sudo run cannot write it.
-            fix_sudo_ownership(
-                self._db_path.parent.parent,  # .../corecycler (mkdir -p may create it as root)
-                self._db_path.parent,
-                self._db_path,
-                self._db_path.with_name(self._db_path.name + "-wal"),
-                self._db_path.with_name(self._db_path.name + "-shm"),
-            )
 
     # ------------------------------------------------------------------
     # Schema
@@ -2092,8 +2097,4 @@ CREATE TABLE IF NOT EXISTS tuner_stretch_refs (
         self.__conn.close()
         if str(self._db_path) != ":memory:":
             # WAL sidecars may have been recreated (root-owned) during the run.
-            fix_sudo_ownership(
-                self._db_path,
-                self._db_path.with_name(self._db_path.name + "-wal"),
-                self._db_path.with_name(self._db_path.name + "-shm"),
-            )
+            fix_sudo_ownership(self._db_path, *self._sidecars())

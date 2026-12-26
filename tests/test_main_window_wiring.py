@@ -106,7 +106,9 @@ def _shutdown_windows():
     """Join the sensor thread of every window a test built, or Qt aborts at exit."""
     yield
     while _built:
-        _built.pop()._hw_monitor_tab.shutdown()
+        win = _built.pop()
+        win._hw_monitor_tab.shutdown()
+        win._lact_tab.shutdown()
 
 
 @pytest.fixture
@@ -114,6 +116,16 @@ def window(monkeypatch, tmp_path, db):
     win = _build(monkeypatch, tmp_path, db=db)
     yield win
     win._history_db = None
+
+
+def _wait(done, ms: int = 5000) -> None:
+    from PySide6.QtCore import QDeadlineTimer
+    from PySide6.QtWidgets import QApplication
+
+    deadline = QDeadlineTimer(ms)
+    while not done():
+        assert not deadline.hasExpired(), "timed out"
+        QApplication.processEvents()
 
 
 def _mock_worker(running: bool = True):
@@ -157,6 +169,36 @@ class TestWorkerBridge:
 
 
 class TestConstruction:
+    def test_the_settings_menu_offers_zoom_and_shows_the_level(self, monkeypatch, tmp_path, db):
+        from corecycler.gui.widgets import zoom
+
+        class Still:
+            available = False
+
+        qapp = _qapp()
+        monkeypatch.setattr(zoom, "save_settings", lambda _s: None)
+        z = zoom.Zoom(qapp, live=Still())
+        monkeypatch.setattr(z, "highest", lambda: zoom.MAX_PERCENT)  # other tests' windows do not count
+        monkeypatch.setattr(qapp, "_zoom", z, raising=False)
+        win = _build(monkeypatch, tmp_path, db=db)
+        try:
+            assert win._zoom_menu.title() == "Zoom (100%)"
+            larger, smaller, normal = win._zoom_menu.actions()
+            larger.trigger()
+            z._apply()
+            assert win._zoom_menu.title() == "Zoom (110%)" and win._settings.zoom_percent == 110
+            assert "next time ZenWatt starts" in win.statusBar().currentMessage()
+            smaller.trigger()
+            smaller.trigger()
+            z._apply()
+            assert z.percent == 90
+            normal.trigger()
+            z._apply()
+            assert z.percent == 100
+        finally:
+            z.changed.disconnect()
+            z.deleteLater()
+
     def test_one_monitor_tab_with_three_pages(self, window):
         names = [window._tabs.tabText(i) for i in range(window._tabs.count())]
         assert sum("Monitor" in n for n in names) == 1
@@ -171,7 +213,8 @@ class TestConstruction:
         hw = window._hw_monitor_tab
         window._tabs.setCurrentWidget(hw)
         window.show()
-        assert hw.pages.currentWidget() is window._monitor_tab
+        assert hw.pages.tabText(hw.pages.currentIndex()) == "All sensors"  # the page the app opens on
+        hw.pages.setCurrentWidget(window._monitor_tab)
         assert not hw.controller.tab_visible
         hw.pages.setCurrentWidget(hw.panel)
         assert hw.controller.tab_visible
@@ -179,12 +222,32 @@ class TestConstruction:
         assert not hw.controller.tab_visible
 
     def test_the_window_wires_every_tab(self, window):
-        assert window._tabs.count() == 9
+        assert window._tabs.count() == 10
         assert window._tabs.tabText(window._tabs.indexOf(window._igpu_tab)) == "iGPU Tuning"
         assert window._history_db is not None
         assert window._topology.model_name == "Test 8C X3D"
         assert window._start_btn.isEnabled()
         assert not window._stop_btn.isEnabled()
+
+    def test_every_tab_opens_without_lact_the_smu_driver_or_stress_tools(self, monkeypatch, tmp_path, db):
+        from PySide6.QtWidgets import QApplication
+
+        from corecycler.power import lact
+        from corecycler.smu import driver
+
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setattr(driver.RyzenSMU, "is_available", staticmethod(lambda *_a: False))
+        monkeypatch.setattr(lact, "SOCKET_PATH", str(tmp_path / "no-lact"))
+        win = _build(monkeypatch, tmp_path, db=db)
+        win._lact_tab._client.path = lact.SOCKET_PATH
+        win.show()
+        for i in range(win._tabs.count()):
+            win._tabs.setCurrentIndex(i)
+            QApplication.processEvents()
+        _wait(lambda: win._lact_tab.message.text() == lact.NOT_INSTALLED)
+        assert win._lact_tab.content.isHidden()
+        win.hide()
+        win._history_db = None
 
     def test_a_bios_change_reaches_the_history_tab(self, monkeypatch, tmp_path, db):
         db.create_run(RunRecord(started_at="2026-07-20T10:00:00+00:00", status="running"))
@@ -214,7 +277,7 @@ class TestConstruction:
 
         win = _build(monkeypatch, tmp_path, db_factory=_boom)
         assert win._history_db is None
-        assert win._tabs.count() == 9
+        assert win._tabs.count() == 10
 
     def test_history_recording_can_be_switched_off(self, monkeypatch, tmp_path, db):
         win = _build(monkeypatch, tmp_path, db=db, settings=_settings(tmp_path, record_history=False))
@@ -226,7 +289,7 @@ class TestConstruction:
         real_open = os.open
 
         def fake_open(path, *args, **kwargs):
-            if path == "/dev/cpu/0/msr":
+            if str(path) == "/dev/cpu/0/msr":  # access.detect passes a Path
                 return real_open(os.devnull, os.O_RDONLY)
             return real_open(path, *args, **kwargs)
 
@@ -356,19 +419,20 @@ class TestStopTest:
         }
         window._stop_test()
         assert logger.update_core_telemetry_peaks.called
-        assert logger.on_test_stopped.called
         assert worker.scheduler.stop.called
+        assert window._logger is logger  # the core under test may still fail while it stops
+        logger.save_error = ""
+        window._on_worker_finished()
+        assert logger.on_test_stopped.called
         assert window._logger is None
         assert window._core_telemetry == {}
 
-    def test_a_logger_that_fails_to_record_the_stop_is_surfaced(self, window, caplog):
+    def test_a_history_that_could_not_be_saved_is_said(self, window):
         window._worker = _mock_worker()
-        logger = MagicMock()
-        logger.on_test_stopped.side_effect = OSError("db gone")
-        window._logger = logger
-        with caplog.at_level("ERROR", logger="corecycler.gui.main_window"):
-            window._stop_test()
-        assert "Failed to record test stop" in caplog.text
+        window._logger = MagicMock(save_error="database or disk is full")
+        window._stop_test()
+        window._on_worker_finished()
+        assert window._status_msg.text() == "Test stopped. Not saved in the history: database or disk is full"
 
 
 class TestCoreFinished:
@@ -416,9 +480,19 @@ class TestStatusSlots:
         window._on_test_completed(json.dumps({"abc": [{"passed": False}], "2": [{"passed": False}]}))
         assert window._config_tab.set_failed_cores.call_args.args == ([2],)
 
+    def test_a_test_that_never_started_fails_no_core(self, window):
+        fault = {"passed": False, "error_type": "startup", "error_message": "mprime is gone"}
+        window._config_tab.set_failed_cores = MagicMock()
+        window._on_test_completed(json.dumps({"0": [fault], "1": [{"passed": True}]}))
+        assert window._config_tab.set_failed_cores.call_args.args == ([],)
+        window._worker = _mock_worker()
+        window._stop_btn.setEnabled(True)
+        window._on_worker_finished()
+        assert "could be tested: mprime is gone" in window._status_msg.text()
+
     def test_worker_completion_restores_the_ui(self, window):
         window._worker = _mock_worker()
-        window._logger = MagicMock()
+        window._logger = MagicMock(save_error="")
         window._stop_btn.setEnabled(True)
         window._on_worker_finished()
         assert window._status_msg.text() == "Test complete"
@@ -622,6 +696,25 @@ class TestCloseEvent:
         assert window._tuner_tab.force_stop.called
         assert event.accept.called
 
+    def test_a_paused_tuner_whose_last_test_still_runs_is_stopped_too(self, window, no_modal):
+        window._tuner_tab.force_stop = MagicMock()
+        window._tuner_tab._engine = MagicMock(status="paused", test_in_flight=True)
+        no_modal.question.return_value = no_modal.StandardButton.Yes
+        window.closeEvent(MagicMock())
+        assert window._tuner_tab.force_stop.called
+
+    def test_a_test_that_ends_while_the_question_is_open(self, window, no_modal):
+        window._worker = _mock_worker()
+
+        def answer(*_a, **_k):
+            window._worker = None  # finished and cleaned up behind the dialog
+            return no_modal.StandardButton.Yes
+
+        no_modal.question.side_effect = answer
+        event = MagicMock()
+        window.closeEvent(event)
+        assert event.accept.called
+
 
 class TestTrustCoWrites:
     def test_saved_trust_mode_shows_warning_and_reaches_tab(self, monkeypatch, tmp_path, db):
@@ -663,6 +756,7 @@ class TestTabOrderAndSafetyButtons:
         win = _build(monkeypatch, tmp_path, db=db, settings=settings)
         assert win._tabs.widget(0) is win._zensmu_tab
         assert win._tabs.widget(1) is win._history_tab
+        assert win._tabs.currentWidget() is win._hw_monitor_tab
         win._history_db = None
 
     def test_dragging_a_tab_saves_the_order(self, window, monkeypatch):
@@ -813,6 +907,19 @@ class TestCoreListAndChrome:
         window._core_list_action.setChecked(True)
         assert window._core_grid.isVisibleTo(window)
         assert window._settings.always_show_core_list
+
+    def test_core_list_width_is_dragged_and_remembered(self, window):
+        tabs = window._tabs
+        window._on_always_show_core_list(True)
+        assert not tabs._handle.isHidden()
+        tabs.set_side_width(300)
+        tabs.side_resized.emit(tabs.side_width)
+        assert window._settings.core_list_width == 300
+        assert "306px" in tabs.styleSheet()
+        tabs.set_side_width(5000)
+        assert tabs.side_width == 420
+        tabs._handle.mouseDoubleClickEvent(None)
+        assert window._settings.core_list_width == 200
 
     def test_settings_and_cpu_live_in_the_bottom_bar(self, window):
         bar = window._status_bar

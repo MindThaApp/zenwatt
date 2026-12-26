@@ -5,6 +5,7 @@ from __future__ import annotations
 import signal
 import subprocess
 import sys as _sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -98,7 +99,7 @@ class TestStressWorkerRun:
         monkeypatch.setattr("subprocess.Popen", popen)
         worker.run()
         cmd = popen.call_args[0][0]
-        assert cmd[0] == "stressapptest"
+        assert Path(cmd[0]).name == "stressapptest"
         assert cmd[cmd.index("-M") + 1] == "9216"
         assert str(2 * 60) in cmd
         assert asked[0][0] == 1
@@ -144,7 +145,8 @@ class TestStressWorkerRun:
         monkeypatch.setattr("os.killpg", lambda pgid, s: killed.append((pgid, s)))
         results = _run_worker(monkeypatch, "stressapptest", proc=proc)
         assert killed and killed[0][0] == 999
-        assert results[0][0] is True
+        assert results[0][0] is False  # it hung: nothing says the memory is good
+        assert "did not end in time" in results[0][1]
 
     def test_launch_failure_is_reported(self, monkeypatch):
         results = _run_worker(monkeypatch, "stressapptest", popen_error=OSError("no binary"))

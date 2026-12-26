@@ -4,11 +4,13 @@ A limit for core N goes to both SMT threads of that core as a per-CPU
 cpufreq ``scaling_max_freq``, through the one writer of those files
 (:class:`corecycler.engine.freq_cap.FreqCapper`). It only ever lowers a core
 further: the effective limit is the lower of the all-core limit and this one.
-Core numbers follow the topology in sysfs, the core with the lowest CPU number
-first, so C0 is the core holding cpu0. Offline CPUs (SMT off, cores switched
-off) keep their place: their cores are worked out from the online siblings and
-the present CPUs, and the set is recorded by core so a thread that comes back
-online gets its core's limit when the set is applied again.
+Core numbers are the processor's own (``core_id`` in sysfs), the same ones the
+Curve Optimizer, the tests and their results use. They can have gaps: a chip
+with two cores switched off per chiplet counts 0-5 and 8-13. Offline CPUs (SMT
+off, cores switched off) keep their number: their cores are worked out from the
+online siblings and the present CPUs, and the set is recorded by core so a
+thread that comes back online gets its core's limit when the set is applied
+again.
 
 The set travels with Curve Optimizer: a profile that sets a CPU CO, or holds
 per-core limits, makes the set match it exactly (none listed lifts them); a
@@ -139,12 +141,54 @@ def _place(known: set[frozenset[int]], offline: list[int], d: int) -> set[frozen
 
 def core_threads(base: Path = SYS_CPU) -> dict[int, tuple[int, ...]]:
     """{core number: its online logical CPUs}; a core with every thread offline
-    maps to (). Empty when the topology cannot be worked out."""
+    maps to (), or is left out when its number is not known (see
+    :func:`_numbered`). Empty when the topology cannot be worked out."""
+    return {i: cpus for i, cpus in _numbered(Path(base)) if i is not None}
+
+
+def core_places(base: Path = SYS_CPU) -> dict[int, int]:
+    """{CPU: the place of its core}, counted from 0 without gaps and with the
+    cores that are off. Empty when the topology cannot be worked out."""
     got = _groups(Path(base))
+    return {} if got is None else {cpu: i for i, g in enumerate(got[0]) for cpu in g}
+
+
+# {sysfs base: {CPU: its core number}}, as last read: an offline CPU does not tell its own.
+_SEEN: dict[Path, dict[int, int]] = {}
+
+
+def _numbered(base: Path) -> list[tuple[int | None, tuple[int, ...]]]:
+    """(the processor's own number, online CPUs) of every core, in their order.
+    A core that is off has the number it was last seen with, else the one its
+    neighbours leave for it, else None: it is not guessed. A kernel that gives
+    no usable numbers (none, or one for two cores) gets them counted up from 0."""
+    got = _groups(base)
     if got is None:
-        return {}
+        return []
     cores, online = got
-    return {i: tuple(sorted(g & online)) for i, g in enumerate(cores)}
+    threads = [tuple(sorted(g & online)) for g in cores]
+    seen = _SEEN.setdefault(base, {})
+    ids: list[int | None] = []
+    for cpus in threads:
+        for cpu in cpus:
+            raw = cpu_online._read(base / f"cpu{cpu}" / "topology" / "core_id")
+            if raw is not None and raw.strip().isdecimal():
+                seen[cpu] = int(raw)
+        ids.append(next((seen[c] for c in cpus if c in seen), None))
+    known = [i for i in ids if i is not None]
+    unnumbered = any(i is None and cpus for i, cpus in zip(ids, threads, strict=True))
+    if not known or unnumbered or len(set(known)) != len(known):
+        return list(enumerate(threads))
+    for n, g in enumerate(cores):
+        if ids[n] is None:
+            got_id = next((seen[c] for c in sorted(g) if c in seen), None)
+            ids[n] = got_id if got_id not in ids else None
+    places = [(-1, -1), *((n, i) for n, i in enumerate(ids) if i is not None)]
+    for (n0, i0), (n1, i1) in zip(places, places[1:], strict=False):
+        if i1 - i0 == n1 - n0:  # just as many numbers free as cores between them
+            for k in range(n0 + 1, n1):
+                ids[k] = i0 + k - n0
+    return list(zip(ids, threads, strict=True))
 
 
 def _per_core(base: Path, name: str, pick) -> dict[int, int | None]:
@@ -181,22 +225,48 @@ def floor_mhz(base: Path = SYS_CPU) -> dict[int, int]:
     return out
 
 
+def _ranges(cores: Iterable[int]) -> str:
+    """0-5, 8-13"""
+    runs: list[list[int]] = []
+    for c in sorted(cores):
+        if runs and c == runs[-1][1] + 1:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
 def cpu_khz(core_mhz: dict[int, int], base: Path = SYS_CPU) -> dict[int, int]:
     """Per-CPU limits in kHz for the online threads of each core.
-    ValueError for a core this CPU does not have, or an unreadable topology."""
-    threads = core_threads(base)
-    if not threads:
+    ValueError for a core this CPU does not have, or an unreadable topology.
+    While cores are off whose numbers are not known, a number that no other core
+    has may be one of theirs: it gets no CPU, like any core that is off."""
+    cores = _numbered(Path(base))
+    if not cores:
         raise ValueError("the CPU topology cannot be read")
+    threads = {i: cpus for i, cpus in cores if i is not None}
+    nameless = len(threads) < len(cores)
     out: dict[int, int] = {}
     for core, mhz in sorted(core_mhz.items()):
         if core not in threads:
-            raise ValueError(f"core {core} does not exist on this CPU (C0-C{max(threads)})")
+            if nameless:
+                continue
+            raise ValueError(f"core {core} does not exist on this CPU (its cores: {_ranges(threads)})")
         for cpu in threads[core]:
             out[cpu] = mhz * 1000
     return out
 
 
 # --- the set in force --------------------------------------------------------------
+
+
+def renumbered(core_mhz: dict[int, int], base: Path = SYS_CPU) -> dict[int, int]:
+    """A set recorded by a version that counted the cores without their gaps,
+    with the processor's own numbers. A core whose number is not known is left out."""
+    ids = [i for i, _ in _numbered(Path(base))]
+    if not ids:
+        return dict(core_mhz)
+    return {i: m for c, m in core_mhz.items() if c < len(ids) and (i := ids[c]) is not None}
 
 
 def _default(capper: FreqCapper | None) -> FreqCapper:

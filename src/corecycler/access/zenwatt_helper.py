@@ -50,7 +50,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-HELPER_VERSION = 5
+HELPER_VERSION = 7
 MARKER = "Managed by zenwatt-helper"
 GROUP = "zenwatt"
 
@@ -290,6 +290,20 @@ IGPU_UNIT = "corecycler-igpu-clock.service"
 IGPU_RESUME_UNIT = "corecycler-igpu-clock-resume.service"
 IGPU_CHECK_UNIT = "corecycler-igpu-clock-check.service"
 IGPU_TIMER = "corecycler-igpu-clock-check.timer"
+# Every boot service the app can install, timers before the services they start.
+APP_UNITS = (
+    TUNER_UNIT,
+    CO_SETTLE_TIMER,
+    CO_SETTLE_UNIT,
+    CPU_CLOCK_UNIT,
+    CPU_CLOCK_RESUME_UNIT,
+    IGPU_TIMER,
+    IGPU_CHECK_UNIT,
+    IGPU_UNIT,
+    IGPU_RESUME_UNIT,
+)
+APP_FILES = (BOOT_CONF, IGPU_CONF, IGPU_SCRIPT)
+PANIC_SUDOERS = "etc/sudoers.d/corecycler-panic"
 SLEEP_TARGETS = "suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
 TUNER_NO_RESTART = "3 4 5 6 7 130"  # answers, not failures: never restart on them
 CPU_MHZ_MIN, CPU_MHZ_MAX = 400, 10000
@@ -357,13 +371,27 @@ if [ -f "$RUNT" ] && [ ! -L "$RUNT" ] && [ -O "$RUNT" ]; then
     fi
 fi
 find_dev() {
+    UNKNOWN= OWN=
     for d in "$SYS"/card[0-9]*/device; do
-        [ -f "$d/pp_od_clk_voltage" ] || continue
         [ "$(basename "$(readlink -f "$d/driver")")" = amdgpu ] || continue
+        # Never a separate graphics card: only those have board_info, and format 1 of gpu_metrics.
+        [ -e "$d/board_info" ] && continue
+        case "$(od -An -tu1 -j2 -N1 "$d/gpu_metrics" 2>/dev/null | tr -d ' ')" in
+        1) continue ;;
+        "") UNKNOWN="$UNKNOWN $d"; continue ;;
+        esac
+        OWN=1
+        [ -f "$d/pp_od_clk_voltage" ] || continue
         echo "$d"
         return 0
     done
-    return 1
+    [ -z "$OWN" ] || return 1 # the processor's graphics are known, but their clock cannot be set
+    # The kernel does not say which it is: only a device that is alone counts.
+    case "$UNKNOWN" in
+    "" | " "*" "*) return 1 ;;
+    esac
+    [ -f "${UNKNOWN# }/pp_od_clk_voltage" ] || return 1
+    echo "${UNKNOWN# }"
 }
 i=0
 while ! D=$(find_dev); do
@@ -1557,8 +1585,17 @@ def _gid() -> int | None:
         return None
 
 
+SETUP_FILES = (UDEV_RULE, PERMS_UNIT, POLKIT_POLICY, POLKIT_RULES)
+
+
 def install(user: str, root: Path, run=subprocess.run) -> list[str]:
     done: list[str] = []
+    for rel in (GROUP_CREATED, *SETUP_FILES):  # before anything changes: a refusal leaves no half setup
+        path = root / rel
+        if path.is_symlink() or (path.exists() and not _ours(path)):
+            if not any(_ours(root / f) for f in (GROUP_CREATED, *SETUP_FILES)):
+                remove_programs(root)  # a first setup put them here just before
+            raise HelperError(f"{path} exists and was not written by ZenWatt; nothing was set up")
     if _gid() is None:
         _run(run, ["groupadd", "--system", GROUP])
         write_owned(root / GROUP_CREATED, f"# {MARKER}\n{GROUP}\n")
@@ -1583,10 +1620,32 @@ def install(user: str, root: Path, run=subprocess.run) -> list[str]:
     return done
 
 
-def uninstall(user: str, root: Path, run=subprocess.run) -> list[str]:
+def remove_boot_services(root: Path, run=subprocess.run) -> list[str]:
+    """Stop and remove every boot service the app installed (ours only). They
+    need group zenwatt or this helper, so they must not outlive them."""
     done: list[str] = []
+    for unit in APP_UNITS:
+        path = root / UNIT_DIR / unit
+        if _app_file_ours(path):
+            _run(run, ["systemctl", "disable", "--now", unit], check=False)
+            path.unlink()
+            done.append(f"removed {unit}")
+    for rel in (*APP_FILES, PANIC_SUDOERS):
+        path = root / rel
+        if _app_file_ours(path):
+            path.unlink()
+            done.append(f"removed /{rel}")
+    clear_igpu_target(root)
+    for rel in (BOOT_CONF, IGPU_SCRIPT):
+        with contextlib.suppress(OSError):
+            (root / rel).parent.rmdir()  # only when empty
+    return done
+
+
+def uninstall(user: str, root: Path, run=subprocess.run) -> list[str]:
+    done = remove_boot_services(root, run)
     _run(run, ["systemctl", "disable", UNIT_NAME], check=False)
-    for rel in (UDEV_RULE, PERMS_UNIT, POLKIT_POLICY, POLKIT_RULES):
+    for rel in SETUP_FILES:
         if remove_owned(root / rel):
             done.append(f"removed /{rel}")
     _run(run, ["udevadm", "control", "--reload"], check=False)
@@ -1598,21 +1657,28 @@ def uninstall(user: str, root: Path, run=subprocess.run) -> list[str]:
     except KeyError:
         members = []
     if user in members:
-        _run(run, ["gpasswd", "-d", user, GROUP])
-        done.append(f"removed {user} from {GROUP}")
+        try:
+            _run(run, ["gpasswd", "-d", user, GROUP])
+            done.append(f"removed {user} from {GROUP}")
+        except HelperError as e:  # the root programs below must go all the same
+            done.append(f"could not remove {user} from {GROUP}: {e}")
     created = _ours(root / GROUP_CREATED)
     if created and not [m for m in members if m != user]:
         _run(run, ["groupdel", GROUP], check=False)
         done.append(f"deleted group {GROUP}")
     remove_owned(root / GROUP_CREATED)
     remove_owned(root / LEGACY_HELPER)
+    with contextlib.suppress(OSError):
+        (root / SMU_LOCK).unlink()
+    remove_programs(root)
+    return done
+
+
+def remove_programs(root: Path) -> None:
     for name in PROGRAMS:
         remove_owned(root / LIB_DIR / name)
     with contextlib.suppress(OSError):
-        (root / SMU_LOCK).unlink()
-    with contextlib.suppress(OSError):
         (root / LIB_DIR).rmdir()  # only when empty
-    return done
 
 
 def _run(run, argv: list[str], check: bool = True) -> None:

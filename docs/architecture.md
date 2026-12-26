@@ -18,8 +18,14 @@ uncontained.
 ```text
 src/corecycler/
   main.py            Entry point, Qt setup, sudo session handshake
-  cli.py             Headless doctor/status/tune/resume commands (no display needed)
+  cli.py             Every command that needs no display: doctor, access, status, tune, resume, retest,
+                     service, profile, panic, restore-good, igpu-tune, co-check
   notify.py          Desktop notifications via notify-send, best-effort
+  service.py         The background tuner: its state, lock and requests
+  service_install.py, systemd_files.py  ZenWatt's own systemd units
+  panic.py           Everything back to stock, the panic record, restore last known good
+  panic_shortcut.py  The older sudoers rule for a panic key
+  access/            Hardware access without sudo: detection, one-time setup, the root helper
   engine/            Stress execution
     topology.py        CPU topology: cores, CCDs, L3 cache, X3D V-Cache detection
     scheduler.py       Per-core cycling, variable load, idle tests
@@ -27,11 +33,21 @@ src/corecycler/
     execution.py       The one supervised loop: launch, poll, stall/thermal/MCE, verdicts
     containment.py     systemd cgroup scopes (AllowedCPUs) and the kernel cpuset record
     detector.py        MCE and kernel-error detection from dmesg + the systemd journal
+    sequence.py        Mixed workloads and clock steps
+    clock_motion.py    Clock wobble and sweep
+    freq_cap.py        CPU clock limits with a record to put them back after a crash
+    memory_budget.py   How much memory a test may take
+    gpu_monitor.py     Kernel log and temperature watch for iGPU tuning
     backends/          Auto-registered stress backends (mprime, stress_ng, ycruncher, stressapptest)
+                       and the GPU loads
   smu/               AMD SMU access (ryzen_smu)
     commands.py        Per-generation command IDs, encoding-scheme dispatch, harvested-core slots
     driver.py          ryzen_smu sysfs: CO, PBO limits, boost, scalar, core-slot map, system state
     pmtable.py         Version-aware PM table parsing: FCLK/UCLK/MCLK, voltages, ratio
+    reapply.py         Sends trusted Curve Optimizer values again (they are lost in sleep)
+  power/             ZenSMU, boot profile, iGPU clock, per-core limits, cores on/off, OS power mode, LACT,
+                     and the check that an undervolt works
+  profiles/          Profiles, saved tuning results, Stock, auto-switch
   monitor/           Live hardware telemetry
     hwmon.py           k10temp/zenpower/coretemp temps + Vcore/Vsoc; Super I/O fallback (Zen 5)
     cpu_usage.py       Per-CPU usage from /proc/stat
@@ -40,18 +56,24 @@ src/corecycler/
     power.py           Package power (RAPL sysfs, hwmon fallback)
     msr.py             MSR (root): APERF/MPERF clock stretch, per-core RAPL power
   history/           SQLite persistence (WAL): run/context/tuner tables, migration registry, JSON/CSV export
-  tuner/             Automated PBO Curve Optimizer tuner
+  tuner/             Automated CPU and iGPU Curve Optimizer tuners
     config.py          TunerConfig dataclass (search parameters with defaults)
     state.py           TunerPhase StrEnum, CoreState / TunerSession dataclasses
     persistence.py     Session CRUD, core-state upsert, test log, CO write-ahead journal
     engine.py          TunerEngine: state machine, scheduling, crash recovery, staged validation (1-7)
-  gui/               Qt tabs (config, results, monitor, smu, tuner, memory, history), core grid,
-                     and the missing-tool prompt that records a backend's path
+    retest.py          What changed since the last tested setup, and what to test again
+    igpu_tuner.py      The iGPU search
+  gui/               Qt tabs (Stress Test, Results, Monitor, Curve Optimizer, Auto-Tuner, iGPU Tuning, History,
+                     Memory, Power & Clocks, LACT), core grid, dialogs, and the missing-tool prompt that
+                     records a backend's path
     style.py           Display standards: the desktop draws the widgets, this holds only the
                        colors that carry meaning, resolved against its current color scheme
+  vendor/corex/      The sensor engine and dashboard of the Monitor tab (CoreX, MIT)
   config/            Settings and test profiles (~/.config/corecycler/), plus tools.py --
                      the one resolver for every external binary (PATH is not enough)
 nix/                 NixOS module + kernel-module derivations (ryzen-smu, zenpower, it87)
+windows/             The separate Windows app (WinUI 3, C#)
+install.sh           Installer for Ubuntu and Debian
 tests/               Pytest suite (unit, property/Hypothesis fuzz, fault-injection, hermetic GUI)
 ```
 

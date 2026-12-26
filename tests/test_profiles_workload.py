@@ -30,9 +30,7 @@ def test_old_store_is_read_without_writing(tmp_path):
     assert not list(tmp_path.iterdir())
     (tmp_path / "workloads.json").write_text('{"seeded": false}')
     profiles, auto = wl.read_legacy(tmp_path)
-    assert [p.name for p in profiles][:2] == ["Game GPU-heavy", "Game CPU-heavy"] and len(profiles) == 6
-    assert auto["enabled"] is False and auto["default"] == "Quiet"
-    assert auto["rules"][0] == {"pattern": "Cities2.exe", "profile": "Game CPU-heavy"}
+    assert profiles == [] and auto == {"enabled": False, "rules": [], "default": None}
     assert (tmp_path / "workloads.json").read_text() == '{"seeded": false}'
 
 
@@ -401,7 +399,7 @@ class FakeSmu:
     def shadow_offsets(self):
         return dict(self.shadow)
 
-    def remember_co(self, offsets):
+    def remember_co(self, offsets, written=()):
         self.shadow = dict(offsets)
 
 

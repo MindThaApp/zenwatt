@@ -25,11 +25,11 @@ from PySide6.QtWidgets import (
 from corecycler.config import tools
 from corecycler.config.settings import load_settings
 from corecycler.engine import execution
-from corecycler.engine.backends.base import KILLED_BY_US_CODES
+from corecycler.engine.backends.stress_ng import StressNgBackend
 from corecycler.engine.backends.stressapptest import StressapptestBackend
 from corecycler.engine.memory_budget import memory_budget
 from corecycler.gui.style import theme
-from corecycler.gui.widgets.columns import resizable_columns
+from corecycler.gui.widgets.columns import fit_headers, resizable_columns
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.monitor.memory import DIMMInfo, SPD5118Reader, read_dimm_info
 from corecycler.smu.pmtable import PMTableReader, compute_fclk_uclk_ratio
@@ -37,6 +37,10 @@ from corecycler.smu.pmtable import PMTableReader, compute_fclk_uclk_ratio
 log = logging.getLogger(__name__)
 
 PART_NUMBER_COL = 6
+
+
+def _dimm_text(index: int, temp: float | None) -> str:
+    return f"DIMM {index + 1}: --" if temp is None else f"DIMM {index + 1}: {temp:.1f}C"
 
 
 class _StressWorker(QThread):
@@ -49,6 +53,8 @@ class _StressWorker(QThread):
         self._tool = tool
         self._duration = duration_minutes
         self._process: subprocess.Popen | None = None
+        self.no_verdict = ""  # why it says nothing about the memory: "stopped" or "could not run"
+        self._stopped = False
 
     def run(self) -> None:
         import contextlib
@@ -60,6 +66,7 @@ class _StressWorker(QThread):
             if self._tool == "stressapptest":
                 budget = memory_budget(1, StressapptestBackend.minimum_memory_mb(os.cpu_count() or 1))
                 if not budget.fits:
+                    self.no_verdict = "could not run"
                     self.done.emit(False, f"Not enough free memory for stressapptest: {budget.describe()}")
                     return
                 cmd = [
@@ -82,9 +89,12 @@ class _StressWorker(QThread):
                     f"{seconds}s",
                 ]
             else:
+                self.no_verdict = "could not run"
                 self.done.emit(False, f"Unknown tool: {self._tool}")
                 return
 
+            sleep_watch = execution.SleepWatch()
+            hung = False
             self._process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -92,23 +102,41 @@ class _StressWorker(QThread):
                 text=True,
                 preexec_fn=execution.make_preexec(),
             )
+            if self._stopped:  # Stop came before there was a process to stop
+                self.stop()
             try:
                 stdout, stderr = self._process.communicate(timeout=seconds + 60)
             except subprocess.TimeoutExpired:
+                hung = True
                 with contextlib.suppress(OSError, ProcessLookupError):
                     os.killpg(os.getpgid(self._process.pid), sig.SIGKILL)
                 stdout, stderr = self._process.communicate()
 
-            if self._tool == "stressapptest":
-                passed = "Status: PASS" in stdout
-            else:
-                passed = self._process.returncode == 0 or self._process.returncode in KILLED_BY_US_CODES
+            code = self._process.returncode
+            backend = StressapptestBackend() if self._tool == "stressapptest" else StressNgBackend()
+            passed, reason = backend.parse_output(stdout, stderr, code)
+            if passed:  # an error it found counts however the test ended
+                reason = sleep_watch.fault()
+                if self._stopped:
+                    self.no_verdict, reason = "stopped", "Stopped before the test was over."
+                elif reason:
+                    self.no_verdict = "could not finish"
+                elif hung:
+                    self.no_verdict, reason = "could not finish", "The test did not end in time."
+                elif code != 0:
+                    self.no_verdict, reason = "could not finish", "Something ended the test, such as low memory."
+                elif self._tool == "stressapptest" and "Status: PASS" not in stdout:
+                    self.no_verdict, reason = "could not finish", "The test ended without a result."
+            elif execution.classify_error(reason) == "startup":
+                self.no_verdict = "could not run"
             output = (stdout + stderr)[-500:]
-            self.done.emit(passed, output)
+            self.done.emit(passed and not self.no_verdict, f"{reason}\n\n{output}" if reason else output)
         except Exception as e:
+            self.no_verdict = "could not run"
             self.done.emit(False, str(e))
 
     def stop(self) -> None:
+        self._stopped = True
         proc = self._process
         if proc is None or proc.poll() is not None:
             return
@@ -255,6 +283,7 @@ class MemoryTab(QWidget):
             ]
         )
         resizable_columns(self._dimm_table)
+        fit_headers(self._dimm_table)
         self._dimm_columns_fitted = False
         self._dimm_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         fit_to_contents(self._dimm_table, "memory.dimms")
@@ -342,7 +371,7 @@ class MemoryTab(QWidget):
                 lbl.deleteLater()
             self._temp_labels.clear()
             for i, temp in enumerate(temps):
-                lbl = QLabel(f"DIMM {i + 1}: {temp:.1f}C")
+                lbl = QLabel(_dimm_text(i, temp))
                 lbl.setFont(QFont("monospace", 10))
                 lbl.setStyleSheet("padding: 4px;")
                 temp_layout.addWidget(lbl)
@@ -409,7 +438,7 @@ class MemoryTab(QWidget):
         temps = self._spd_reader.read_temperatures()
         for i, temp in enumerate(temps):
             if i < len(self._temp_labels):
-                self._temp_labels[i].setText(f"DIMM {i + 1}: {temp:.1f}C")
+                self._temp_labels[i].setText(_dimm_text(i, temp))
 
     def _update_live_data(self) -> None:
         """Read PM table and DIMM temps in one tick."""
@@ -429,6 +458,10 @@ class MemoryTab(QWidget):
                 self._show_uncalibrated(pm_data)
             else:
                 self._set_clocks_unavailable()
+            self._mc_missing_label.setVisible(False)
+        else:
+            self._set_clocks_unavailable()
+            self._mc_missing_label.setVisible(True)
 
         # DIMM temperatures (SPD5118 hwmon)
         if self._spd_reader.is_available():
@@ -526,7 +559,7 @@ class MemoryTab(QWidget):
         """Kill any running memory stress test — called on app exit."""
         if self._stress_worker and self._stress_worker.isRunning():
             self._stress_worker.stop()
-            self._stress_worker.wait(3000)
+            self._stress_worker.wait(10_000)
             if self._stress_worker.isRunning():
                 self._stress_worker.terminate()
 
@@ -536,7 +569,10 @@ class MemoryTab(QWidget):
         self._stop_btn.setEnabled(False)
         self._stress_duration.setEnabled(True)
         self._stress_tool.setEnabled(True)
-        status = "PASS" if passed else "FAIL"
+        if self._stress_worker is not None and self._stress_worker.no_verdict:
+            status = self._stress_worker.no_verdict
+        else:
+            status = "PASS" if passed else "FAIL"
         self._stress_status.setText(f"Result: {status}")
         self.memory_stress_done.emit(passed)
         # Strip ANSI escape sequences before displaying

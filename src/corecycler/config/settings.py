@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from corecycler.engine.backends.base import FFTPreset, StressMode
 
-from .paths import atomic_write, user_home
+from .paths import atomic_write, mkdir_for_user, user_home
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -70,7 +70,7 @@ class AppSettings:
     # History
     record_history: bool = True
     record_telemetry: bool = True
-    history_retention_days: int = 90
+    history_retention_days: int = 0  # older runs are deleted at start; 0 keeps everything
     # Notifications
     notify_on_completion: bool = True
     # Curve Optimizer: trust SMU-accepted writes on CPUs whose CO read-back is
@@ -97,6 +97,8 @@ class AppSettings:
     core_panel_tested_only: bool = False
     # Left core list: normally shown only while a run is active or results are on it; True keeps it always
     always_show_core_list: bool = False
+    # Its width in pixels, dragged by the user (the text grows with it)
+    core_list_width: int = 200
     # Main tab order as tab keys (dragged by the user; empty = default order)
     tab_order: list[str] = field(default_factory=list)
     # Closing the window keeps ZenWatt running in the top bar (tray) with the desktop widget
@@ -104,6 +106,8 @@ class AppSettings:
     tray_notice_shown: bool = False
     # Decorative theme background: "plain", "pattern" (static) or "animated"
     background_fx: str = "plain"
+    # Size of the whole app in percent (Ctrl + scroll)
+    zoom_percent: int = 100
 
     @property
     def active_profile(self) -> TestProfile:
@@ -141,6 +145,8 @@ def load_settings() -> AppSettings:
             migrated = _migrated_stop_temp(raw_profiles, data.get("active_profile_idx", 0))
             if migrated is not None:
                 data["tuner_stop_temp_c"] = migrated
+        if data.get("history_retention_days") == 90:
+            data["history_retention_days"] = 0  # the old default, which nobody was told about
         if data.get("work_dir") == "/tmp/corecycler":
             data["work_dir"] = ""
         return AppSettings(**data, profiles=profiles)
@@ -177,7 +183,7 @@ def _migrated_stop_temp(raw_profiles: object, active_idx: object) -> int | None:
 
 def save_settings(settings: AppSettings) -> None:
     """Save settings to disk."""
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(CONFIG_DIR)
     settings_file = CONFIG_DIR / "settings.json"
 
     data = asdict(settings)
@@ -192,7 +198,7 @@ def load_profile(path: Path) -> TestProfile:
 
 def save_profile(profile: TestProfile, path: Path) -> None:
     """Save a test profile to a JSON file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(path.parent)
     atomic_write(path, json.dumps(asdict(profile), indent=2))
 
 
@@ -213,7 +219,7 @@ def save_co_profile(
         "source": source,
         "offsets": {str(k): v for k, v in sorted(offsets.items())},
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(path.parent)
     atomic_write(path, json.dumps(data, indent=2))
 
 

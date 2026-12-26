@@ -8,6 +8,8 @@ import json
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from corecycler.config.paths import as_user
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -50,6 +52,12 @@ def export_run_json(
     return json.dumps(data, indent=2, default=str)
 
 
+def _write(path: Path, text: str) -> None:
+    with as_user():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
 def export_run_json_file(
     db: HistoryDB,
     run_id: int,
@@ -64,8 +72,7 @@ def export_run_json_file(
         include_events=include_events,
         include_telemetry=include_telemetry,
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    _write(path, text)
 
 
 # ---------------------------------------------------------------------------
@@ -110,8 +117,7 @@ def export_run_csv(db: HistoryDB, run_id: int) -> str:
 
 def export_run_csv_file(db: HistoryDB, run_id: int, path: Path) -> None:
     text = export_run_csv(db, run_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    _write(path, text)
 
 
 def export_runs_bulk_csv(db: HistoryDB, run_ids: list[int]) -> str:
@@ -133,8 +139,7 @@ def export_runs_bulk_csv(db: HistoryDB, run_ids: list[int]) -> str:
 
 def export_runs_bulk_csv_file(db: HistoryDB, run_ids: list[int], path: Path) -> None:
     text = export_runs_bulk_csv(db, run_ids)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    _write(path, text)
 
 
 # ---------------------------------------------------------------------------

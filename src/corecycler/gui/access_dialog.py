@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from corecycler import access
+from corecycler.access import leftovers
 from corecycler.access import setup as access_setup
 from corecycler.access import zenwatt_helper as helper
 
@@ -70,12 +71,13 @@ DONE_INTRO = "Hardware access is set up. ZenWatt can change hardware settings wi
 RELOGIN_NOTE = "Group membership takes effect at your next login. ZenWatt can restart itself now to use it right away."
 
 
-def source_text() -> str:
-    path, sha = access_setup.source_description()
-    return f"Installs helper version {helper.HELPER_VERSION} from:\n  {path}\nChecksum (SHA-256): {sha}"
+def source_text(sha: str | None = None) -> str:
+    path, now = access_setup.source_description()
+    text = f"Installs helper version {helper.HELPER_VERSION} from:\n  {path}\nChecksum (SHA-256): {sha or now}"
+    return text if access.source_protected() else f"{text}\n{access_setup.UNPROTECTED_NOTE}"
 
 
-def details_text(state: access.AccessState) -> str:
+def details_text(state: access.AccessState, sha: str | None = None) -> str:
     """Every file, rule and command the setup installs, and what works now."""
     files = "\n".join(f"  /{p}  group mode {g:o}" for p, g, _ in helper.PERM_FILES)
     gpu = "\n".join(
@@ -98,7 +100,7 @@ def details_text(state: access.AccessState) -> str:
         "stay root-only, as do the RAPL energy counter (a power side channel) and dmidecode.\n"
         "Hardware errors are read from the kernel journal.\n\n"
         "Undo: open this dialog from the status bar and choose Remove setup.\n\n"
-        + source_text()
+        + source_text(sha)
         + "\n\nWhat works now:\n  "
         + "\n  ".join([state.summary, *state.capability_lines()])
     )
@@ -113,7 +115,7 @@ class AccessSetupDialog(QDialog):
         reason: str = "",
         parent: QWidget | None = None,
         *,
-        run_setup: Callable[[], tuple[bool, str]] = access_setup.run_setup,
+        run_setup: Callable[[], tuple[bool, str]] | None = None,
         run_uninstall: Callable[[], tuple[bool, str]] = access_setup.run_uninstall,
         restart: Callable[[], None] | None = None,
         background: bool = True,
@@ -122,7 +124,8 @@ class AccessSetupDialog(QDialog):
         self.setWindowTitle("Hardware access")
         self.setMinimumWidth(560)
         self._state = state
-        self._run_setup = run_setup
+        sha = access.helper_sha256()  # shown below, and the only copy Set up installs
+        self._run_setup = run_setup or (lambda: access_setup.run_setup(expected_sha=sha))
         self._run_uninstall = run_uninstall
         self._restart = restart or restart_app
         self._background = background
@@ -143,7 +146,7 @@ class AccessSetupDialog(QDialog):
         self._note.setVisible(not state.ready and not state.needs_restart)
         lay.addWidget(self._note)
         offer = self._offers_install(state)
-        self._source = QLabel(source_text())
+        self._source = QLabel(source_text(sha))
         self._source.setWordWrap(True)
         self._source.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._source.setStyleSheet("font: 10px monospace;")
@@ -152,7 +155,7 @@ class AccessSetupDialog(QDialog):
         self._status = QLabel("")
         self._status.setWordWrap(True)
         lay.addWidget(self._status)
-        self._details = QPlainTextEdit(details_text(state))
+        self._details = QPlainTextEdit(details_text(state, sha))
         self._details.setReadOnly(True)
         self._details.setVisible(False)
         self._details.setMinimumHeight(260)
@@ -164,7 +167,9 @@ class AccessSetupDialog(QDialog):
         self.details_btn.clicked.connect(self._toggle_details)
         row.addWidget(self.details_btn)
         self.remove_btn = QPushButton("Remove setup")
-        self.remove_btn.setToolTip("Remove the rules, the helper and your group membership (admin password)")
+        self.remove_btn.setToolTip(
+            "Remove the boot services, the rules, the helper and your group membership (admin password)"
+        )
         self.remove_btn.clicked.connect(self._remove)
         self.remove_btn.setVisible(state.helper_installed and not state.is_root)
         row.addWidget(self.remove_btn)
@@ -287,7 +292,7 @@ class AccessSetupDialog(QDialog):
             return
         self._status.setText(
             "Hardware access removed. ZenWatt stays in read-only mode until it is set up again "
-            "(your group membership ends at the next login)."
+            "(your group membership ends at the next login).\n\nWhat stays:\n- " + "\n- ".join(leftovers.lines())
         )
         self.remove_btn.setVisible(False)
         self.setup_btn.setVisible(False)

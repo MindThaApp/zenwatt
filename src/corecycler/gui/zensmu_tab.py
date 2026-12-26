@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -34,12 +35,13 @@ from PySide6.QtWidgets import (
 
 from corecycler.config.paths import user_home
 from corecycler.config.settings import load_settings
+from corecycler.engine.execution import _suspended_seconds
 from corecycler.engine.freq_cap import FreqCapper
 from corecycler.gui import access_dialog
 from corecycler.gui.style import theme
 from corecycler.gui.widgets import limit_hint
 from corecycler.gui.widgets.fit import page_layout
-from corecycler.power import fmax_floor, os_power_mode, power_writes, stock_values, zenwatt_profile
+from corecycler.power import cpu_online, fmax_floor, os_power_mode, power_writes, stock_values, zenwatt_profile
 from corecycler.power.boot_profile import (
     HELPER_TOO_OLD,
     BootProfile,
@@ -158,19 +160,39 @@ def _load_remembered() -> dict:
     return {k: v for k, v in data.items() if k in ("apu", "pbo") and isinstance(v, dict)}
 
 
+def _set_at() -> dict[str, dict]:
+    """Per group and key: how long the PC had slept in all when the value was set."""
+    try:
+        at = json.loads(_remembered_path().read_text(encoding="utf-8"))["asleep"]
+        return {g: dict(v) for g, v in at.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _before_sleep(group: str) -> set[str]:
+    """The remembered values set before the PC last slept: sleep may have reset them."""
+    at, now = _set_at().get(group, {}), _suspended_seconds()
+    return {
+        k for k in _load_remembered().get(group, {}) if not isinstance(at.get(k), int | float) or now - at[k] > 1
+    }
+
+
 def _remember(group: str, values: dict) -> None:
     """Add values the firmware accepted; firmware resets them at reboot, so they are keyed by boot."""
     values = {k: v for k, v in values.items() if v is not None}
     if not values:
         return
-    from corecycler.config.paths import atomic_write
+    from corecycler.config.paths import atomic_write, mkdir_for_user
 
     data = _load_remembered()
+    asleep = _set_at() if data else {}
     data.setdefault(group, {}).update(values)
+    data["asleep"] = asleep
+    asleep.setdefault(group, {}).update(dict.fromkeys(values, _suspended_seconds()))
     data["boot_id"] = _boot_id()
     path = _remembered_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(path.parent)
         atomic_write(path, json.dumps(data, indent=2, sort_keys=True))
     except OSError as e:
         log.info("ZenSMU values not remembered: %s", e)
@@ -194,9 +216,33 @@ def _extras_text(extras: zenwatt_profile.Extras) -> str:
             if not extras.igpu_set
             else (f", iGPU max clock {igpu} MHz" if igpu else ", iGPU clock automatic")
         )
-        + (f", OS power mode {os_power_mode.LABELS[extras.os_power_mode]}" if extras.os_power_mode else "")
         + (f", {len(extras.core_max_mhz)} per-core clock limit(s)" if extras.core_max_mhz else "")
     )
+
+
+def _after_sleep_text(units: bool, per_core_co: bool) -> str:
+    """What ZenWatt sets again after sleep with this boot profile, or ""."""
+    if not units:
+        return ""
+    what = "the CPU clock limits" + (" and per-core Curve Optimizer" if per_core_co else "")
+    return (
+        f"After sleep, ZenWatt sets {what} from before the sleep again, "
+        "also when you applied another profile since the start."
+    )
+
+
+def _not_at_boot_text(path: Path, extras: zenwatt_profile.Extras) -> str:
+    """The settings of this profile that only Apply sets, or ""."""
+    left = [f"OS power mode {os_power_mode.LABELS[extras.os_power_mode]}"] if extras.os_power_mode else []
+    try:
+        cores = json.loads(zenwatt_profile.sidecar_path(path).read_text(encoding="utf-8")).get("cores")
+    except (OSError, ValueError):
+        cores = None
+    if cores in cpu_online.MODES and cores != "all":
+        left.append(f"Cores {cpu_online.MODE_LABELS[cores]}")
+    if not left:
+        return ""
+    return f"Not set at boot: {' and '.join(left)}. Only Apply sets {'it' if len(left) == 1 else 'them'}."
 
 
 class _Spin(QDoubleSpinBox):
@@ -253,7 +299,7 @@ class _Spin(QDoubleSpinBox):
 def _fill_button(label: str, spin: QAbstractSpinBox) -> QPushButton:
     btn = QPushButton(label)
     btn.setFlat(True)
-    btn.setMaximumWidth(56)
+    btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)  # as wide as its word
     btn.setEnabled(False)
     btn.clicked.connect(lambda: _fill(btn, spin))
     return btn
@@ -407,10 +453,6 @@ class ZenSmuTab(QWidget):
         summary = QHBoxLayout()
         self._boot_summary = QLabel("At boot: unknown")
         self._boot_summary.setWordWrap(True)
-        self._boot_summary.setToolTip(
-            "What ZenWatt applies at every boot and after sleep. It all comes from the profile used at boot "
-            "(Profiles > Use at boot); the iGPU re-check is the corecycler-igpu-clock-check timer."
-        )
         summary.addWidget(self._boot_summary, stretch=1)
         self._igpu_check = QSpinBox()
         self._igpu_check.setRange(0, 1440)
@@ -480,7 +522,7 @@ class ZenSmuTab(QWidget):
         outer.addLayout(bottom)
 
     def _build_panic_shortcut(self) -> None:
-        from corecycler.panic_shortcut import PanicSudoers
+        from corecycler.panic_shortcut import PanicSudoers, unsafe_rule
 
         box = QGroupBox("Panic shortcut")
         v = QVBoxLayout(box)
@@ -493,11 +535,15 @@ class ZenSmuTab(QWidget):
         self._panic_chk.setChecked(self._panic_sudoers.installed())
         self._panic_chk.toggled.connect(self._toggle_panic_shortcut)
         v.addWidget(self._panic_chk)
+        if warning := unsafe_rule(self._panic_sudoers):
+            self._panic_warning = QLabel(warning)
+            self._panic_warning.setWordWrap(True)
+            self._panic_warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v.addWidget(self._panic_warning)
         self._body.addWidget(box)
 
     def _toggle_panic_shortcut(self, checked: bool) -> None:
         from corecycler import panic_shortcut as ps
-        from corecycler.config.paths import invoking_uid
 
         def revert() -> None:
             self._panic_chk.blockSignals(True)
@@ -509,20 +555,20 @@ class ZenSmuTab(QWidget):
             self._say(msg)
             if not ok:
                 revert()
+            elif hasattr(self, "_panic_warning"):
+                self._panic_warning.hide()
             return
         user = ps.invoking_user()
         cmd = " ".join(ps.panic_command())
-        risky = ps.writable_by_user(ps.panic_command()[0], invoking_uid())
+        if found := ps.changeable_path(ps.panic_command()[0]):
+            revert()
+            self._say(ps.refusal(found))
+            return
         text = (
             f"This adds /etc/sudoers.d/corecycler-panic, which lets the user {user} run exactly this "
             f"command as root without a password:\n\n{cmd}\n\nNothing else is allowed. "
             "The file is checked with visudo before it is put in place."
         )
-        if risky:
-            text += (
-                f"\n\nNote: {', '.join(risky)} can be changed by {user}, so code placed there would run as "
-                "root through this rule."
-            )
         if QMessageBox.question(self, "Panic shortcut", text + "\n\nAdd it?") != QMessageBox.StandardButton.Yes:
             revert()
             return
@@ -554,7 +600,7 @@ class ZenSmuTab(QWidget):
         row = self._workload_panel.boot_row
         self._prof_boot_btn = self._button(
             "Use at boot",
-            "Apply the selected profile at every boot and after sleep: makes it ZenSMU's active profile "
+            "Apply the selected profile at every boot: makes it ZenSMU's active profile "
             "(/etc/zensmu/active.toml), sets the iGPU startup cap and the CPU clock limit from it. Replaces "
             "any startup cap or boot profile set before.",
             self._use_at_boot,
@@ -688,6 +734,13 @@ class ZenSmuTab(QWidget):
     def _show_boot_summary(self) -> None:
         note = co_skip_note(self._boot_prof, self._last_persist)
         self._boot_summary.setText(summary_text(self._boot_prof, self._boot, self._zensmu_on, note))
+        units = self._boot_prof.name is not None and self._boot_profile.has_units()
+        again = _after_sleep_text(units, bool(self._boot_prof.core_co))
+        self._boot_summary.setToolTip(
+            "What ZenWatt applies at every boot. It all comes from the profile used at boot (Profiles > Use at boot). "
+            + (again + " " if again else "")
+            + "The iGPU re-check is the corecycler-igpu-clock-check timer."
+        )
         self._summary_stop_btn.setEnabled(bool(self._boot.enabled and self._boot.check_minutes))
 
     def _goto_boot(self) -> None:
@@ -754,6 +807,13 @@ class ZenSmuTab(QWidget):
         self._sh_reset_btn = self._button("Reset", "Reset every tier to 0 (shaper reset).", self._reset_shaper, row2)
         row2.addStretch()
         v.addLayout(row2)
+        note = QLabel(
+            "These margins reset when the PC sleeps or restarts, unless ZenSMU's boot service sets them again."
+        )
+        note.setWordWrap(True)
+        note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        note.setStyleSheet(f"color: {theme.COLOR_MUTED};")
+        v.addWidget(note)
 
     def _build_persist(self) -> None:
         box, v = self._group("Persistence")
@@ -1082,26 +1142,31 @@ class ZenSmuTab(QWidget):
         if not ok:
             self._say(plan)
             return
-        text = f"Use {path.stem} at every boot and after sleep?\n\n"
+        text = f"Use {path.stem} at every boot?\n\n"
         if extras is None:
             text += (
                 "Warning: this profile has no ZenWatt settings file, so it sets no CPU clock limit and "
                 "leaves the iGPU startup cap as it is.\n\n"
             )
         else:
-            text += f"From its ZenWatt settings: {_extras_text(extras)}, kept at boot and after sleep.\n\n"
+            text += f"From its ZenWatt settings: {_extras_text(extras)}, set at every boot.\n\n"
+            if not_set := _not_at_boot_text(path, extras):
+                text += not_set + "\n\n"
         if co:
             text += (
-                f"Its per-core Curve Optimizer ({len(co)} cores) is applied at boot and after sleep by this app's "
+                f"Its per-core Curve Optimizer ({len(co)} cores) is applied at boot by this app's "
                 "own SMU driver, not by ZenSMU.\n\n"
             )
         if stock_panel is not None:
             text += (
                 "Stock at boot makes no power writes: this PC's firmware default stays in force. "
-                "It resets only the clock limit, Curve Optimizer, iGPU cap and OS power mode.\n\n"
+                "It resets only the clock limit, Curve Optimizer and iGPU cap.\n\n"
             )
         if self._boot_prof.name and self._boot_prof.name != path.stem:
             text += f"Replaces the boot profile {self._boot_prof.name}.\n\n"
+        clocks = extras is not None and (extras.cpu_clock_limit_mhz is not None or bool(extras.core_max_mhz))
+        if again := _after_sleep_text(clocks or bool(co) or zenwatt_profile.sets_cpu_co(path), bool(co)):
+            text += again + "\n\n"
         igpu_conf = " /etc/corecycler/igpu-clock.conf," if extras is not None and extras.igpu_set else ""
         text += (
             f"Writes /etc/zensmu/active.toml, /etc/corecycler/boot-profile.conf,{igpu_conf} "

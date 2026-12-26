@@ -891,6 +891,7 @@ def _hardware_access_assumed(monkeypatch):
     import corecycler.access as acc
 
     monkeypatch.setattr(acc, "use_helper", lambda root=None: None)
+    monkeypatch.setattr(acc, "in_group", lambda: True, raising=False)
     try:
         import corecycler.gui.access_dialog as ad
     except Exception:  # Qt not available: no GUI gate to stub
@@ -959,3 +960,52 @@ def _helper_batch_off(monkeypatch):
     from corecycler import systemd_files
 
     monkeypatch.setattr(systemd_files, "_helper_can_batch", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_leftover_clean_up(monkeypatch):
+    """The start-up clean-up asks systemd for leftover loads, and the iGPU tab puts
+    a clock back: neither may reach this machine. Their own tests pass stand-ins."""
+    from corecycler.engine import containment
+    from corecycler.tuner import igpu_tuner
+
+    monkeypatch.setattr(containment, "stop_leftover_scopes", lambda *a, **k: "")
+    monkeypatch.setattr(containment, "stop_scope", lambda *a, **k: None)
+    monkeypatch.setattr(igpu_tuner, "_set_cap", lambda mhz: (False, "not in tests"))
+    monkeypatch.setattr(igpu_tuner, "_reset_cap", lambda: (False, "not in tests"))
+
+
+@pytest.fixture(autouse=True)
+def _limits_before_a_session_stay_in_the_test(monkeypatch, tmp_path):
+    """The record of earlier power limits is per test, and nothing is written back to this machine."""
+    from corecycler.tuner.session_limits import LimitsBefore
+
+    monkeypatch.setattr(
+        LimitsBefore, "path", property(lambda self: self._path or tmp_path / f"limits-before-{self.owner}.json")
+    )
+    from corecycler.tuner.cores_before import CoresBefore
+
+    monkeypatch.setattr(CoresBefore, "path", property(lambda self: self._path or tmp_path / self.NAME))
+    real = LimitsBefore._write
+    monkeypatch.setattr(
+        LimitsBefore, "_write", lambda self, want, ask: real(self, want, ask) if self._zen else (False, "not in tests")
+    )
+
+
+@pytest.fixture(autouse=True)
+def _engines_end_with_their_test(monkeypatch):
+    """A tuner step still queued in Qt when a test ends must not run in the next
+    test that has an event loop: its database is closed by then."""
+    from corecycler.tuner.engine import TunerEngine
+
+    made = []
+    real = TunerEngine.__init__
+
+    def tracked(self, *args, **kwargs):
+        made.append(self)
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(TunerEngine, "__init__", tracked)
+    yield
+    for engine in made:
+        engine._abort_requested = True

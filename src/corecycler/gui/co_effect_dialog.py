@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -69,7 +70,11 @@ class CoEffectDialog(QDialog):
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         for r, name in enumerate(("Power (W)", "Clock (MHz)", "Temp (C)")):
             self._table.setItem(r, 0, QTableWidgetItem(name))
-        self._table.setMaximumHeight(130)
+        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self._table.verticalHeader().ensurePolished()
+        self._table.horizontalHeader().ensurePolished()
+        rows = self._table.verticalHeader().length() + self._table.horizontalHeader().sizeHint().height()
+        self._table.setMinimumSize(420, rows + 2 * self._table.frameWidth() + 2)
         v.addWidget(self._table)
         self._verdict = QLabel("")
         self._verdict.setWordWrap(True)

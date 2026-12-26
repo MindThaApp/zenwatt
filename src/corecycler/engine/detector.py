@@ -119,15 +119,17 @@ class ErrorDetector:
         self._last_dmesg_time = 0.0
         self._seen.clear()
 
-    def check_mce(self) -> list[MCEEvent]:
+    def check_mce(self, *, final: bool = False) -> list[MCEEvent]:
         """Return new MCE/kernel-error events since reset(), each exactly once.
 
         Rate-limited: within DMESG_MIN_INTERVAL of the previous subprocess
         call it returns [] instead of re-running dmesg; the event is delivered
-        on the first poll after the interval elapses.
+        on the first poll after the interval elapses. ``final`` reads the log
+        now: nobody polls again after a test's last check, so an error of its
+        last seconds would be lost.
         """
         now = time.monotonic()
-        if now - self._last_dmesg_time < self.DMESG_MIN_INTERVAL:
+        if not final and now - self._last_dmesg_time < self.DMESG_MIN_INTERVAL:
             return []
         self._last_dmesg_time = now
 

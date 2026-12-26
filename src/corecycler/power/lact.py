@@ -1,0 +1,234 @@
+"""Client for the LACT daemon (GPU control), over its local JSON socket.
+
+LACT is optional: every failure to reach it is a ``LactUnavailable`` with a
+sentence for the user. Settings go through ``get_gpu_config``/``set_gpu_config``
+as LACT's API document asks: read the whole config, change the named keys, send
+it back. LACT reverts a change by itself unless ``confirm`` follows in time.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+import socket
+from dataclasses import dataclass
+
+SOCKET_PATH = "/run/lactd.sock"
+READ_TIMEOUT_S = 5.0
+APPLY_TIMEOUT_S = 20.0
+# lact-schema's default_fan_curve(), shown when the GPU has no curve yet.
+DEFAULT_CURVE = {40: 0.3, 50: 0.35, 60: 0.5, 70: 0.75, 80: 1.0}
+
+FAN_AUTO, FAN_STATIC, FAN_CURVE = "auto", "static", "curve"
+
+NOT_INSTALLED = "LACT is not installed. The rest of ZenWatt works without it."
+NOT_RUNNING = "LACT is installed but its service is not running. Start it with: sudo systemctl enable --now lactd"
+NOT_ALLOWED = (
+    "Your user may not use the LACT service. Set daemon.admin_user to your user name in /etc/lact/config.yaml, "
+    "then restart the lactd service."
+)
+
+
+class LactError(Exception):
+    """LACT answered with an error."""
+
+
+class LactUnavailable(LactError):
+    """LACT cannot be reached; the text says why."""
+
+
+@dataclass(frozen=True)
+class Setting:
+    """One number the GPU accepts: its range, what is in force, and whether LACT holds a value for it."""
+
+    key: str
+    minimum: int
+    maximum: int
+    value: int
+    is_set: bool
+
+
+class LactClient:
+    def __init__(self, path: str = SOCKET_PATH) -> None:
+        self.path = path
+
+    def request(self, command: str, /, timeout: float = READ_TIMEOUT_S, **args):
+        message: dict = {"command": command}
+        if args:
+            message["args"] = args
+        raw = b""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect(self.path)
+                sock.sendall(json.dumps(message).encode() + b"\n")
+                while not raw.endswith(b"\n"):
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise LactUnavailable(NOT_RUNNING if shutil.which("lact") else NOT_INSTALLED) from None
+        except PermissionError:
+            raise LactUnavailable(NOT_ALLOWED) from None
+        except OSError as e:
+            raise LactUnavailable(f"The LACT service did not answer: {e}") from e
+        if not raw:
+            raise LactUnavailable("The LACT service stopped before it answered.")
+        try:
+            reply = json.loads(raw)
+            status, data = reply["status"], reply.get("data")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise LactError("LACT sent an answer ZenWatt does not understand") from None
+        if status != "ok":
+            raise LactError(_error_text(data))
+        return data
+
+    def devices(self) -> list[dict]:
+        """Every GPU LACT manages, dedicated cards first."""
+        return sorted(self.request("list_devices") or [], key=lambda d: d.get("device_type") != "Dedicated")
+
+    def read(self, gpu: str) -> dict:
+        """Live values, limits and LACT's saved settings of one GPU."""
+        try:
+            clocks = self.request("device_clocks_info", id=gpu) or {}
+        except LactUnavailable:
+            raise
+        except LactError:  # no clock table on this GPU
+            clocks = {}
+        return {
+            "stats": self.request("device_stats", id=gpu) or {},
+            "clocks": clocks,
+            "config": self.request("get_gpu_config", id=gpu) or {},
+        }
+
+    def apply(self, gpu: str, changes: dict) -> int:
+        """Send *changes* on top of the current config; returns the seconds left to confirm."""
+        config = merge(self.request("get_gpu_config", id=gpu) or {}, changes)
+        return int(self.request("set_gpu_config", timeout=APPLY_TIMEOUT_S, id=gpu, config=config) or 0)
+
+    def confirm(self, keep: bool) -> None:
+        self.request("confirm_pending_config", timeout=APPLY_TIMEOUT_S, command="confirm" if keep else "revert")
+
+
+def _error_text(data) -> str:
+    parts = []
+    while isinstance(data, dict):
+        if data.get("description"):
+            parts.append(str(data["description"]))
+        data = data.get("source")
+    if isinstance(data, str):
+        parts.append(data)
+    return ": ".join(parts) or "LACT refused the request"
+
+
+def merge(config: dict, changes: dict) -> dict:
+    """*config* with *changes* applied; everything not named stays. None removes a value (GPU default)."""
+    out = copy.deepcopy(config)
+    out.setdefault("fan_control_enabled", False)
+    for key, value in changes.items():
+        if key == "core_offset":
+            offsets = dict(out.get("gpu_clock_offsets") or {})
+            offsets.pop("0", None)
+            if value is not None:
+                offsets["0"] = value
+            out["gpu_clock_offsets"] = offsets
+        elif key == "fan":
+            out["fan_control_enabled"] = value["mode"] != FAN_AUTO
+            if value["mode"] != FAN_AUTO:
+                settings = dict(out.get("fan_control_settings") or {})
+                settings["mode"] = value["mode"]
+                if value["mode"] == FAN_STATIC:
+                    settings["static_speed"] = value["speed"]
+                else:
+                    settings["curve"] = {str(t): s for t, s in sorted(value["curve"].items())}
+                out["fan_control_settings"] = settings
+        elif value is None:
+            out.pop(key, None)
+        else:
+            out[key] = value
+    return out
+
+
+def _span(entry) -> tuple[int, int] | None:
+    if not isinstance(entry, dict) or entry.get("min") is None or entry.get("max") is None:
+        return None
+    return int(entry["min"]), int(entry["max"])
+
+
+def settings(data: dict) -> dict[str, Setting]:
+    """The numbers this GPU lets LACT change. A GPU that does not report a range does not get the setting."""
+    config, out = data["config"], {}
+
+    def add(key: str, span, live, held) -> None:
+        if span is not None and span[0] < span[1] and (held is not None or live is not None):
+            out[key] = Setting(key, *span, round(live if held is None else held), held is not None)
+
+    power = data["stats"].get("power") or {}
+    add(
+        "power_cap",
+        _span({"min": power.get("cap_min"), "max": power.get("cap_max")}),
+        power.get("cap_current"),
+        config.get("power_cap"),
+    )
+    table = data["clocks"].get("table") or {}
+    value = table.get("value") if table.get("type") == "amd" else None
+    amd = (value or {}).get("data")
+    if isinstance(amd, dict):
+        ranges = amd.get("od_range") or {}
+        add(
+            "voltage_offset",
+            _span(ranges.get("voltage_offset")),
+            amd.get("voltage_offset"),
+            config.get("voltage_offset"),
+        )
+        offsets = config.get("gpu_clock_offsets") or {}
+        add("core_offset", _span(ranges.get("sclk_offset")), amd.get("sclk_offset"), offsets.get("0"))
+        memory = (amd.get("current_mclk_range") or {}).get("max")
+        add("max_memory_clock", _span(ranges.get("mclk")), memory, config.get("max_memory_clock"))
+    return out
+
+
+def fan_state(data: dict) -> dict | None:
+    """Fan mode, fixed speed and curve in percent, with the lowest speed allowed; None without a controllable fan."""
+    fan = data["stats"].get("fan") or {}
+    if not fan.get("pwm_max"):
+        return None
+    config = data["config"]
+    held = config.get("fan_control_settings") or {}
+    mode = held.get("mode", FAN_CURVE) if config.get("fan_control_enabled") else FAN_AUTO
+    curve = {int(t): float(s) for t, s in (held.get("curve") or DEFAULT_CURVE).items()}
+    speed = held.get("static_speed")
+    return {
+        "mode": mode,
+        "speed": round(100 * (0.5 if speed is None else speed)),
+        "curve": {t: round(100 * s) for t, s in sorted(curve.items())},
+        "minimum": -(-100 * int(fan.get("pwm_min") or 0) // int(fan["pwm_max"])),
+    }
+
+
+def readings(stats: dict) -> list[tuple[str, str]]:
+    """Live values as (name, text); values the GPU does not report are left out."""
+    out: list[tuple[str, str]] = []
+
+    def add(name: str, value, unit: str, digits: int = 0) -> None:
+        if isinstance(value, (int, float)):
+            out.append((name, f"{value:.{digits}f} {unit}"))
+
+    temps = stats.get("temps") or {}
+    names = {"edge": "GPU temperature", "junction": "Hotspot", "mem": "Memory temperature"}
+    for key, name in names.items():
+        add(name, (temps.get(key) or {}).get("current"), "°C")
+    power, clocks = stats.get("power") or {}, stats.get("clockspeed") or {}
+    draw = power.get("average")
+    add("Power", power.get("current") if draw is None else draw, "W")
+    add("Load", stats.get("busy_percent"), "%")
+    add("Core clock", clocks.get("gpu_clockspeed"), "MHz")
+    add("Memory clock", clocks.get("vram_clockspeed"), "MHz")
+    add("Voltage", (stats.get("voltage") or {}).get("gpu"), "mV")
+    vram = stats.get("vram") or {}
+    if vram.get("total") and vram.get("used") is not None:
+        out.append(("VRAM", f"{vram['used'] / 2**30:.1f} of {vram['total'] / 2**30:.1f} GB"))
+    add("Fan", (stats.get("fan") or {}).get("speed_current"), "RPM")
+    return out
