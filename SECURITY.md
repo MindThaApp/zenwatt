@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-This is an original project (no upstream tracking). The latest commit on the default branch is the only supported version.
+ZenWatt is a fork of linux-corecycler that is maintained on its own. The latest commit on the default branch is the only supported version.
 
 ## Reporting a Vulnerability
 
@@ -33,7 +33,15 @@ The tool writes to AMD SMU (System Management Unit) registers via `/sys/kernel/r
 - **Boost frequency limits** — per-core and package boost override
 - **OC mode** — enable/disable overclocking mode flag
 
-All writes are volatile (reset on reboot) but can cause immediate instability, crashes, or hardware degradation during the active session.
+Other parts write to hardware or to a service when you use them:
+
+- **ZenSMU** (`zensmu`): power limits, PBO, iGPU Curve Optimizer, Curve Shaper and the boot profile
+- **CPU and GPU files in sysfs**: `scaling_max_freq`, `cpuN/online`, and on amdgpu `pp_od_clk_voltage` and
+  `power_dpm_force_performance_level`
+- **LACT** (`/run/lactd.sock`): graphics card limits, clocks and fan
+- The Windows app reads through PawnIO and has no firmware write path.
+
+Runtime writes are volatile (reset on reboot, unless you choose **Use at boot**) but can cause immediate instability, crashes, or hardware degradation during the active session.
 
 ### Hardware Damage Risk
 
@@ -55,8 +63,8 @@ Note: Group read access to `/dev/cpu/N/msr` exposes ALL readable MSRs on all log
 ### External Binary Execution
 
 The tool executes third-party stress binaries (mprime, y-cruncher, stress-ng,
-stressapptest) plus `systemd-run`, `setpriv`, `dmesg`, `journalctl`, `dmidecode`
-and `notify-send` -- as root whenever ZenWatt itself is run under sudo.
+stressapptest), GPU loads (vkmark, glmark2, llama-bench) and `zensmu`, plus `systemd-run`,
+`systemctl`, `setpriv`, `pkexec`, `dmesg`, `journalctl`, `dmidecode` and `notify-send` -- as root whenever ZenWatt itself is run under sudo.
 
 Each is resolved in one place (`config/tools.py`), most explicit first: the
 `CORECYCLER_<TOOL>_BIN` environment variable, then the path recorded in
@@ -70,6 +78,17 @@ executed until the user designates it, because running a `$HOME` binary as root 
 being asked is exactly what sudo's `secure_path` exists to prevent.
 
 ### Privilege Model
+
+The recommended way is the one-time setup inside the app (group `zenwatt`):
+
+- Three root-owned copies of one helper in `/usr/local/lib/zenwatt/` do the privileged work, started through
+  polkit: `zenwatt-hw` (a fixed list of commands with range checks, no password for the group), `zenwatt-extreme`
+  (values past the safe limits, administrator password every time) and `zenwatt-admin` (boot services and setup).
+- The SMU mailbox, `smn`, MSR and the RAPL counter stay root-only. Boot services run as the user, never as root,
+  except the fixed iGPU clock script the helper writes itself.
+- Any program running as a member of the group can change CPU settings within the helper's limits.
+
+By hand, or with the NixOS module, access is wider:
 
 - A dedicated `corecycler` system group provides device access without sudo.
 - **MSR:** `MODE="0640"` — root read/write, group read-only, world none.

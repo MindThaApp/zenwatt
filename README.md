@@ -7,14 +7,14 @@ ZenWatt grew out of a fork of linux-corecycler by Daaboulex.
 Not affiliated with or endorsed by AMD. Ryzen is a trademark of Advanced Micro Devices, Inc.
 
 <!-- BEGIN generated:badges -->
-[![CI](https://github.com/Daaboulex/linux-corecycler/actions/workflows/ci.yml/badge.svg)](https://github.com/Daaboulex/linux-corecycler/actions/workflows/ci.yml)
+[![CI](https://github.com/MindThaApp/zenwatt/actions/workflows/ci.yml/badge.svg)](https://github.com/MindThaApp/zenwatt/actions/workflows/ci.yml)
 [![NixOS unstable](https://img.shields.io/badge/NixOS-unstable-78C0E8?logo=nixos&logoColor=white)](https://nixos.org)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 <!-- END generated:badges -->
 
 Per-core CPU stability testing and AMD PBO Curve Optimizer tuning for Linux -- a graphical tool that stress-tests one core at a time at full single-threaded boost, optionally reads and writes per-core Curve Optimizer offsets via the AMD SMU, and includes an **automatic crash-safe tuner** that searches each core's most aggressive stable undervolt for you. A Linux counterpart to [CoreCycler](https://github.com/sp00n/corecycler) (Windows).
 
-> **Status:** actively developed and tested on an **AMD Ryzen 9 9950X3D** (Zen 5, dual-CCD X3D, AM5). Other AMD Ryzen processors (Zen 2-5) should work but are less thoroughly tested; Intel CPUs are supported for stress testing only (no Curve Optimizer). Found a problem on other hardware? [Open an issue](https://github.com/Daaboulex/linux-corecycler/issues) with your CPU model.
+> **Status:** actively developed and tested on an **AMD Ryzen 9 9950X3D** (Zen 5, dual-CCD X3D, AM5). Other AMD Ryzen processors (Zen 2-5) should work but are less thoroughly tested; Intel CPUs are supported for stress testing only (no Curve Optimizer). Found a problem on other hardware? [Open an issue](https://github.com/MindThaApp/zenwatt/issues) with your CPU model.
 
 ## Windows version (beta)
 
@@ -35,6 +35,9 @@ This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-cor
 - **LACT tab:** live values, power limit, voltage and clock offsets and fan control for the graphics card, through
   [LACT](https://github.com/ilya-zlobintsev/LACT) if you have it installed. A change goes back by itself unless you
   click Keep.
+- **Monitor tab:** live values of the cores under test, a power overview, and every sensor with charts, alerts, a
+  report and a desktop widget that can stay on top.
+- **No `sudo`:** ZenWatt starts read-only, and a one-time setup lets it make hardware changes from a fixed list.
 - **iGPU tuning tab:** searches the iGPU Curve Optimizer offset with a GPU load and kernel-log monitor (floor -15 by default; lower only behind an explicit opt-in).
 - **Usability:** live clock, temperature and power on the core under test, per-core tables in two columns, mouse wheel never changes a value unless the box was clicked, and the app gets a normal window title bar under sudo.
 
@@ -43,9 +46,9 @@ This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-cor
 
 | | |
 |---|---|
-| **Type** | Original project (no upstream) |
+| **Type** | Fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-corecycler) |
 | **License** | GPL-3.0-or-later |
-| **Platforms** | Linux (`x86_64`) |
+| **Platforms** | Linux (`x86_64`; `aarch64` without the unfree backends), Windows (`x64`, beta) |
 
 <!-- END generated:upstream -->
 
@@ -85,7 +88,7 @@ git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 ```
 
 Then open **ZenWatt** from your app menu. The script asks for your password when it needs it, and runs four
-steps you can also run one at a time:
+steps you can also run one at a time (`uninstall` undoes them):
 
 | Command | Installs |
 |---|---|
@@ -93,6 +96,7 @@ steps you can also run one at a time:
 | `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
 | `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
 | `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
+| `~/zenwatt/install.sh uninstall` | Nothing. Removes hardware access, the boot services, the menu entry and the `zenwatt` command |
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
   download is for Windows only.
@@ -112,7 +116,7 @@ Add the flake input and enable the NixOS module:
 
 ```nix
 {
-  inputs.corecycler.url = "github:Daaboulex/linux-corecycler";
+  inputs.corecycler.url = "github:MindThaApp/zenwatt";
 }
 ```
 
@@ -131,8 +135,8 @@ The module handles the package, kernel modules (ryzen_smu and friends), udev rul
 permissions. Or run it directly:
 
 ```bash
-nix run github:Daaboulex/linux-corecycler        # FOSS-only
-nix run github:Daaboulex/linux-corecycler#full   # with mprime (unfree)
+nix run github:MindThaApp/zenwatt        # FOSS-only
+nix run github:MindThaApp/zenwatt#full   # with mprime and y-cruncher (unfree)
 ```
 
 Other distros (Arch, Ubuntu, Fedora, from source), the full module options, and backend
@@ -141,13 +145,13 @@ setup are in [docs/installation.md](docs/installation.md).
 
 ## Usage
 
-Launch ZenWatt from the app menu, or with `zenwatt` (`corecycler` on NixOS). Full telemetry and Curve Optimizer access need MSR and SMU
-permissions: grant them to your user once (`deviceAccessUser` on NixOS, a udev rule and a
-group elsewhere -- see [docs/installation.md](docs/installation.md#device-access)) and no
-`sudo` is needed. `sudo corecycler` also works and stays supported.
-Pick a backend and preset in the Configuration tab and click **Start Test**, or use the
+Launch ZenWatt from the app menu, or with `zenwatt` (`corecycler` on NixOS). Curve Optimizer and
+power changes need permission once: click **Set up hardware access** in the status bar, or set
+`deviceAccessUser` on NixOS (see [docs/installation.md](docs/installation.md#device-access)).
+After that no `sudo` is needed; running as root also works and stays supported.
+Pick a backend and preset in the **Stress Test** tab and click **▶ Start**, or use the
 **Auto-Tuner** tab to search every core's stable offset automatically. If a backend is
-reported as not found, `corecycler doctor` prints where it looked and what it found. The
+reported as not found, `zenwatt doctor` (`corecycler doctor` on NixOS) prints where it looked and what it found. The
 full guide -- manual tuning workflow, the Auto-Tuner, and reading results -- is in
 [docs/usage.md](docs/usage.md).
 
@@ -183,9 +187,9 @@ GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 ## Credits
 
-The Hardware tab's sensor engine, dashboard, history, alerts and floating widget come from
+The **Monitor** tab's sensor engine, dashboard, history, alerts and floating widget come from
 [CoreX](https://github.com/Edewin/corex) by Edewin (version 2.3.1, MIT License), vendored under
-`src/corecycler/vendor/corex/` with its licence file. See *About the sensor engine* in the tab's menu.
+`src/corecycler/vendor/corex/` with its licence file. See *About the sensor engine* in the menu of its **All sensors** page.
 
 <!-- BEGIN generated:footer -->
 <!-- END generated:footer -->

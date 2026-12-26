@@ -21,11 +21,13 @@ Supported first: Zen 4 (Raphael) and Zen 5 (Granite Ridge) desktop.
 - Each test runs from a work copy in `%LOCALAPPDATA%\ZenWatt\corecycler\` with a config ZenWatt builds from
   CoreCycler's defaults: Automatic Test Mode, resume-after-crash, update checks and event log changes are forced off.
   CoreCycler's Curve Optimizer and voltage tools are never copied.
-- Start, Stop and per-core results (passed, error, WHEA) in the "Stability test" panel; a crash during a test is
+- **Start test**, **Stop test** and per-core results (passed, error, WHEA) in the "Stability test" panel; a crash during a test is
   reported on the next start from the run record in `%LOCALAPPDATA%\ZenWatt\stress\`.
 - BIOS Curve Optimizer values are only read; nothing in this slice writes them.
 
 ## Build and test
+
+From the `windows` folder:
 
 ```powershell
 dotnet test tests/ZenWatt.Core.Tests

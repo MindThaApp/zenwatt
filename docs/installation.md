@@ -5,8 +5,8 @@
 The main [README](../README.md) covers the quick NixOS flake install. This page covers
 the full NixOS module, other distros, kernel modules, and stress backends.
 
-Full telemetry and the Curve Optimizer need access to MSR and SMU devices -- grant it to
-your user once and no `sudo` is needed, see [Device access](#device-access).
+The Curve Optimizer and power settings need permission once, and then no `sudo`: see
+[Device access](#device-access). Clock stretch and per-core power need a run as root.
 
 ## NixOS module
 
@@ -85,14 +85,19 @@ launches are refused rather than run unpinned.
 ## Nix (any distro)
 
 ```bash
-nix run github:Daaboulex/linux-corecycler        # FOSS-only
-nix run github:Daaboulex/linux-corecycler#full   # with mprime
+nix run github:MindThaApp/zenwatt        # FOSS-only
+nix run github:MindThaApp/zenwatt#full   # with mprime and y-cruncher
 ```
 
 ## Other distros
 
 PySide6 is installed into a venv because `pip3 install` is blocked by PEP 668 on recent
-Ubuntu / Fedora / Mint; `sudo` must then use the venv's python.
+Ubuntu / Fedora / Mint. Start ZenWatt as your own user and click **Set up hardware access**
+in the status bar once; a run with `sudo` must use the venv's python.
+
+This guide writes commands as `corecycler ...`, the name the Nix package installs. After
+`install.sh` the command is `zenwatt ...`; from source it is
+`.venv/bin/python src/corecycler/main.py ...`.
 
 ### Arch Linux
 
@@ -105,8 +110,8 @@ yay -S y-cruncher           # AUR, optional -- unfree, secondary validation
 git clone https://github.com/amkillam/ryzen_smu.git
 cd ryzen_smu && make && sudo make install && sudo modprobe ryzen_smu
 
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler && sudo python src/corecycler/main.py
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+cd ~/zenwatt && python src/corecycler/main.py
 ```
 
 ### Ubuntu / Debian
@@ -144,6 +149,16 @@ sudo systemctl daemon-reload
 
 Then restart the PC once. A run as root does not need this.
 
+### Graphics card (LACT) and power limits (ZenSMU)
+
+Both are optional and installed separately; without them only their own pages stop.
+
+- **LACT tab:** install [LACT](https://github.com/ilya-zlobintsev/LACT) and start its service. If the
+  tab says your user may not use it, set `daemon.admin_user` to your user name in
+  `/etc/lact/config.yaml` and restart `lactd`.
+- **Power & Clocks and iGPU Tuning tabs:** install [ZenSMU](https://github.com/brauliobo/zensmu). For use
+  without `sudo` its `zensmu` command must be in `/usr/bin` or `/usr/local/bin` and owned by root.
+
 ### Fedora
 
 ```bash
@@ -152,19 +167,19 @@ sudo dnf install python3 stress-ng stressapptest dmidecode kernel-devel gcc make
 git clone https://github.com/amkillam/ryzen_smu.git
 cd ryzen_smu && make && sudo make install && sudo modprobe ryzen_smu && cd ..
 
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+cd ~/zenwatt
 python3 -m venv .venv && .venv/bin/pip install PySide6
-sudo .venv/bin/python src/corecycler/main.py
+.venv/bin/python src/corecycler/main.py
 ```
 
 ### From source (any distro)
 
 ```bash
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+cd ~/zenwatt
 python3 -m venv .venv && .venv/bin/pip install PySide6
-sudo .venv/bin/python src/corecycler/main.py
+.venv/bin/python src/corecycler/main.py
 ```
 
 Install stress backends and kernel modules separately (below). Requires Python 3.12+
@@ -175,23 +190,25 @@ and PySide6 >= 6.7.
 Stress testing and temperature monitoring work as your own user. Everything that reads a
 model-specific register or the SMU needs permission on those devices:
 
-| Feature | Plain user | With device access | As root |
-|---|---|---|---|
-| Stress testing (per-core cycling) | Full | Full | Full |
-| Temperature, per-CCD temps, frequency | Full | Full | Full |
-| Package power | Via hwmon (zenpower) | Full | Full |
-| Per-core power (RAPL MSR) | N/A | Full | Full |
-| Clock stretch detection (APERF/MPERF) | N/A | Full | Full |
-| Vcore voltage | Via Super I/O or zenpower | Same | Same |
-| DIMM info (dmidecode) | N/A | N/A | Full |
-| Curve Optimizer (SMU read/write) | N/A | Full | Full |
-| Kernel error detection (MCE via dmesg) | Needs `kernel.dmesg_restrict=0` | Full | Full |
+| Feature | Plain user | One-time setup (group `zenwatt`) | By hand or NixOS (group `corecycler`) | As root |
+|---|---|---|---|---|
+| Stress testing (per-core cycling) | Full | Full | Full | Full |
+| Temperature, per-CCD temps, frequency | Full | Full | Full | Full |
+| Package power | Via hwmon (zenpower) or ZenSMU | Same | Same | Full |
+| Per-core power (RAPL MSR) | N/A | N/A | N/A (see below) | Full |
+| Clock stretch detection (APERF/MPERF) | N/A | N/A | N/A (see below) | Full |
+| Vcore voltage | Via Super I/O or zenpower | Same | Same | Same |
+| DIMM info (dmidecode) | N/A | N/A | N/A | Full |
+| Curve Optimizer (SMU read/write) | N/A | Full | Full | Full |
+| Power limits, clock limits, boot profile | N/A | Full | N/A | Full |
+| Kernel error detection (MCE) | Kernel journal or `dmesg` | Same | Full | Full |
 
-Two limits worth knowing. `dmidecode` reads the raw DMI table, which only root may open,
+Three limits worth knowing. The kernel opens `/dev/cpu/*/msr` only for a program with
+`CAP_SYS_RAWIO`, whatever the file's group is, so those two rows need a root run. `dmidecode` reads the raw DMI table, which only root may open,
 so the Memory tab's DIMM details need a root run whatever else you grant. And MCE
-detection shells out to `dmesg`: where `kernel.dmesg_restrict` is 1, a non-root run reads
-nothing and reports no kernel errors, so the sysctl below is part of device access, not an
-extra. Without access the status bar warns and unavailable data shows "N/A" rather than
+detection reads `dmesg`, or the kernel journal where `kernel.dmesg_restrict` is 1: that
+needs membership of `adm` or `systemd-journal`. With neither, no kernel error can be seen,
+so set the sysctl below. Without access the status bar warns and unavailable data shows "N/A" rather than
 stale values.
 
 ### One-time setup from inside the app (recommended)
@@ -217,8 +234,8 @@ Each helper program does one class of work and has its own polkit action:
 
 | Program | Does | Password |
 |---|---|---|
-| `zenwatt-hw` | SMU commands from a fixed list (Curve Optimizer, PPT/TDC/EDC, scalar, boost limit) with range checks per CPU generation; reads the core-fuse SMN addresses only; zensmu writes within its safe limits; the OS power mode; the iGPU re-check target (`/run/corecycler/igpu-target`: a clock in range or `auto`, nothing else) | none for group `zenwatt`, in any session |
-| `zenwatt-extreme` | zensmu writes with `--allow-extreme` | administrator, every time (one apply asks once) |
+| `zenwatt-hw` | SMU commands from a fixed list (Curve Optimizer, PPT/TDC/EDC, scalar, boost limit) with range checks per CPU generation; reads the core-fuse SMN addresses only; zensmu writes within its safe limits; the OS power mode; the iGPU re-check target (`/run/corecycler/igpu-target`: a clock in range, `auto`, `pause` or `resume`, nothing else) | none for group `zenwatt`, in any session |
+| `zenwatt-extreme` | zensmu writes and boot profiles with `--allow-extreme`; boot Curve Optimizer values below -35 | administrator, every time (one apply asks once) |
 | `zenwatt-admin` | boot services, the zensmu boot profile, setup and undo | administrator (kept for a few minutes) |
 
 Group `zenwatt` gets write access (owner stays root) to `cpuN/cpufreq/scaling_max_freq`,
@@ -270,16 +287,14 @@ A launcher without sudo (`corecycler access launcher APP_DIR PYTHON` prints one)
 
 ```bash
 #!/bin/bash
-APP="$HOME/code/linux-corecycler/builds/stable"
-PY="$HOME/code/linux-corecycler/.venv/bin/python"
+APP="$HOME/zenwatt"
+PY="$HOME/zenwatt/.venv/bin/python"
 if [ -z "${ZENWATT_SG:-}" ] && command -v sg >/dev/null && ! id -nG | tr ' ' '\n' | grep -qx zenwatt \
    && getent group zenwatt | cut -d: -f4 | tr ',' '\n' | grep -qx "$(id -un)"; then
   export ZENWATT_SG=1
   exec sg zenwatt -c "$(printf '%q ' "$0" "$@")"
 fi
-cd "$APP" && exec env CORECYCLER_TRUST_CO_WRITES=1 QT_QPA_PLATFORM="xcb;wayland" \
-  CORECYCLER_Y_CRUNCHER_BIN="$HOME/apps/y-cruncher/y-cruncher" \
-  PYTHONPATH="$APP/src" "$PY" src/corecycler/main.py "$@"
+cd "$APP" && exec env PYTHONPATH="$APP/src" "$PY" src/corecycler/main.py "$@"
 ```
 
 Running as root (the old `sudo` launcher) keeps working unchanged. The password-free panic
