@@ -133,6 +133,7 @@ class CoreScheduler:
         self._stop_event = threading.Event()
         self._movers: list[ClockMover] = []
         self._thermal: ThermalWatch | None = None
+        self._sleep = execution.SleepWatch()
 
         self.on_core_start: list = []
         self.on_core_finish: list = []
@@ -173,6 +174,7 @@ class CoreScheduler:
         self._stop_event.clear()
         self.observed_mce = []
         self.detector.reset()
+        self._sleep.reset()
         self._thermal = self._new_thermal()
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -223,6 +225,7 @@ class CoreScheduler:
             stall_timeout=stall_timeout or self.config.stall_timeout,
             stop_on_first_failure=False,
             phase=phase,
+            sleep_watch=self._sleep,
             hooks=SuperviseHooks(
                 on_status=self._hook_status,
                 on_stall=self._hook_stall,
@@ -304,8 +307,7 @@ class CoreScheduler:
             passed = False
             error_type = verdict.error_type
             error_msg = verdict.error_message
-            status.errors += 1
-            status.last_error = error_msg
+            self._count_error(status, error_msg)
             if self.config.stop_on_error:
                 self._stop_event.set()
 
@@ -314,14 +316,20 @@ class CoreScheduler:
             if not var_passed:
                 passed = False
                 error_msg = var_error
-                status.errors += 1
-                status.last_error = error_msg
+                self._count_error(status, error_msg)
 
         if passed and self.config.idle_stability_test > 0 and not self._stop_event.is_set():
             idle_error = self._idle_phase(core_id, self.config.idle_stability_test, "idle stability")
             if idle_error:
                 passed = False
                 error_msg = idle_error
+
+        if passed and self._stop_event.is_set() and (self.config.variable_load or self.config.idle_stability_test > 0):
+            # Stopped before every phase of this core was over: no verdict.
+            status.state = "pending"
+            status.current_phase = ""
+            self.backend.cleanup(lane.work_dir, preserve_on_error=False)
+            return
 
         elapsed = time.monotonic() - start_time
         status.elapsed_seconds = elapsed
@@ -345,6 +353,12 @@ class CoreScheduler:
         for cb in self.on_core_finish:
             cb(core_id, result)
         self.backend.cleanup(lane.work_dir, preserve_on_error=not passed)
+
+    def _count_error(self, status: CoreTestStatus, message: str | None) -> None:
+        """A fault of the tool or the PC is not an error of the core."""
+        status.last_error = message
+        if self._classify_error(message) != "startup":
+            status.errors += 1
 
     def _run_segments(self, lane: Lane) -> StressResult | None:
         """Run the slot plan on ``lane``; the first failing segment fails the slot.
@@ -452,6 +466,7 @@ class CoreScheduler:
                     stop_event=self._stop_event,
                     observed=self.observed_mce,
                     phase="idle transition",
+                    sleep_watch=self._sleep,
                 )
                 if idle_error:
                     if self.config.stop_on_error:
@@ -475,12 +490,12 @@ class CoreScheduler:
             stop_event=self._stop_event,
             observed=self.observed_mce,
             phase=phase_name,
+            sleep_watch=self._sleep,
         )
         if error:
             status = self.core_status.get(core_id)
             if status:
-                status.errors += 1
-                status.last_error = error
+                self._count_error(status, error)
             if self.config.stop_on_error:
                 self._stop_event.set()
         return error
@@ -492,13 +507,17 @@ class CoreScheduler:
         load_seconds: float = 10.0,
         idle_seconds: float = 5.0,
     ) -> tuple[bool, str | None]:
-        """Rapid load/idle cycling across cores — catches idle-to-boost instability."""
+        """Rapid load/idle cycling across cores — catches idle-to-boost instability.
+
+        Passes only when the whole time was run: a stopped run has no verdict."""
+        stopped = "Rapid transition test stopped before it was over: verdict unavailable"
         self.state = TestState.RUNNING
         if self._stop_event.is_set():
             self.state = TestState.FINISHED
-            return True, None
+            return False, stopped
         self.observed_mce = []
         self.detector.reset()
+        self._sleep.reset()
         self._thermal = self._new_thermal()
         core_work_dir = self.work_dir / "rapid_transition"
         core_work_dir.mkdir(parents=True, exist_ok=True)
@@ -534,7 +553,7 @@ class CoreScheduler:
                 if verdict is not None and not verdict.passed:
                     return False, (f"Failure during rapid transition cycle {cycle}: {verdict.error_message}")
                 if self._stop_event.is_set():
-                    break
+                    return False, stopped
                 if elapsed < total_duration:
                     segment_start = time.monotonic()
                     idle_error = execution.watch_idle(
@@ -545,6 +564,7 @@ class CoreScheduler:
                         stop_event=self._stop_event,
                         observed=self.observed_mce,
                         phase=f"idle phase of rapid transition cycle {cycle}",
+                        sleep_watch=self._sleep,
                     )
                     elapsed += time.monotonic() - segment_start
                     if idle_error:
@@ -552,6 +572,8 @@ class CoreScheduler:
         finally:
             self.backend.cleanup(core_work_dir)
             self.state = TestState.FINISHED
+        if elapsed < total_duration:
+            return False, stopped
         return True, None
 
     @staticmethod

@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from corecycler.engine.execution import make_preexec
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -269,7 +271,13 @@ class GpuLoad:
         deadline = self._clock() + self._heavy_s if self.mixed else None
         while not self._stop.is_set():
             with tempfile.TemporaryFile() as err:
-                proc = self._popen(list(self.argv), stdout=subprocess.DEVNULL, stderr=err, stdin=subprocess.DEVNULL)
+                proc = self._popen(
+                    list(self.argv),
+                    stdout=subprocess.DEVNULL,
+                    stderr=err,
+                    stdin=subprocess.DEVNULL,
+                    preexec_fn=make_preexec(),  # it must not outlive a crash of the app
+                )
                 with self._lock:
                     self._proc = proc
                 self._runs += 1

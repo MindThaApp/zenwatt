@@ -86,6 +86,8 @@ def atomic_write(path: Path, content: str) -> None:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 os.fchmod(f.fileno(), 0o644)
                 f.write(content)
+                f.flush()
+                os.fsync(f.fileno())  # else a crash right after can leave an empty file
             os.replace(name, path)
         except BaseException:
             with contextlib.suppress(OSError):

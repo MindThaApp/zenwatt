@@ -23,9 +23,13 @@ import select
 import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from corecycler.engine.detector import read_kernel_log
+from corecycler.engine.execution import make_preexec
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -91,6 +95,7 @@ class JournalSource:
             stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
+            preexec_fn=make_preexec(),
         )
         yield from self._proc.stdout
 
@@ -185,9 +190,38 @@ def scan_since(
     Returns the warning, None when the log is clean, or False when the log
     could not be read (the caller then cannot rule a failure out).
     """
+    compiled = patterns if patterns is not None else compile_patterns()
     jc = which("journalctl")
-    if not jc:
-        return False
+    text = _journal_since(jc, since_epoch, run) if jc else None
+    if text is None:
+        lines = _dmesg_since(since_epoch)
+        if lines is None:
+            return False
+    else:
+        lines = text.splitlines()
+    for line in lines:
+        label = match_line(line, compiled)
+        if label:
+            return GpuWarning(KERNEL, label, line.strip())
+    return None
+
+
+def _dmesg_since(since_epoch: float) -> list[str] | None:
+    """Kernel lines since a time, for a PC whose journal cannot be read. None: this cannot be read either."""
+    lines = read_kernel_log()
+    if lines is None:
+        return None
+    since = since_epoch - (time.time() - time.monotonic()) - 1.0
+    out = []
+    for line in lines:
+        m = re.match(r"\s*\[?\s*([\d.]+)", line)
+        with contextlib.suppress(ValueError):
+            if m and float(m.group(1)) >= since:
+                out.append(line)
+    return out
+
+
+def _journal_since(jc: str, since_epoch: float, run: Callable[..., subprocess.CompletedProcess]) -> str | None:
     try:
         out = run(
             [jc, "-k", "-b", "0", "--since", f"@{int(since_epoch)}", "-q", "--no-pager", "-o", "short-monotonic"],
@@ -198,15 +232,8 @@ def scan_since(
         )
     except (OSError, subprocess.SubprocessError) as e:
         log.warning("kernel log scan failed: %s", e)
-        return False
-    if out.returncode != 0:
-        return False
-    compiled = patterns if patterns is not None else compile_patterns()
-    for line in out.stdout.splitlines():
-        label = match_line(line, compiled)
-        if label:
-            return GpuWarning(KERNEL, label, line.strip())
-    return None
+        return None
+    return out.stdout if out.returncode == 0 else None
 
 
 # --- temperature ---------------------------------------------------------------------

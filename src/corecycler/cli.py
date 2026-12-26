@@ -517,11 +517,14 @@ def cmd_run(
             )
             return EXIT_LOCKED
 
-    from corecycler.engine import freq_cap
+    from corecycler.engine import containment, freq_cap
 
     stale_cap = freq_cap.restore_stale()
     if stale_cap:
         print(f"corecycler: {stale_cap}", file=sys.stderr)
+    leftover = containment.stop_leftover_scopes()
+    if leftover:
+        print(f"corecycler: {leftover}", file=sys.stderr)
 
     from corecycler.engine.backends import get_backend, load_all
     from corecycler.engine.topology import detect_topology
@@ -632,6 +635,16 @@ def cmd_run(
     signal.signal(signal.SIGINT, on_signal)
     signal.signal(signal.SIGTERM, on_signal)
 
+    def on_uncaught(exc_type, exc, tb) -> None:
+        # Qt only prints an error raised in a slot and carries on: a full disk
+        # would leave every offset applied with nothing running.
+        previous_hook(exc_type, exc, tb)
+        print(f"corecycler: internal error ({exc}) -- aborting (offsets revert)", file=sys.stderr, flush=True)
+        try:
+            engine.abort()
+        finally:
+            finish(EXIT_ENGINE_ABORTED, force=True)
+
     # A run never tests under per-core clock limits: lift them (recorded) and
     # put them back once the engine has removed its test caps and reset its CO.
     from corecycler.power import core_limits
@@ -642,6 +655,7 @@ def cmd_run(
         return EXIT_REFUSED
     if note:
         print(f"corecycler: {note}", flush=True)
+    previous_hook, sys.excepthook = sys.excepthook, on_uncaught
     try:
         if resume_id is not None or auto_resume:
             # A resumed session keeps its saved config, but the stop temperature
@@ -699,6 +713,7 @@ def cmd_run(
         _notify_outcome(code)
         return code
     finally:
+        sys.excepthook = previous_hook
         back_ok, back = core_limits.put_back()
         if back:
             print(f"corecycler: {back}", file=sys.stdout if back_ok else sys.stderr, flush=True)

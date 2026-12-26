@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -25,7 +25,7 @@ from corecycler.engine.execution import (
     busy_fraction,
     classify_error,
     cpu_times,
-    kill_process_group,
+    stop_process_groups,
     watch_idle,
 )
 
@@ -91,7 +91,7 @@ class FakeDetector:
     def reset(self) -> None:
         pass
 
-    def check_mce(self):
+    def check_mce(self, *, final=False):
         if self.batches:
             return self.batches.pop(0)
         return []
@@ -239,12 +239,13 @@ class TestVerdicts:
         assert verdict is not None and not verdict.passed
         assert "FATAL" in verdict.error_message
 
-    def test_a_clean_exit_after_startup_passes(self, tmp_path):
+    def test_a_tool_that_quits_early_did_not_test_the_core(self, tmp_path):
         backend = FakeBackend(_child("import time; time.sleep(0.3)"))
         supervisor, _, _ = make_supervisor(backend)
         with patch.object(execution, "STARTUP_WINDOW_SECONDS", 0.05):
-            verdict = run_one(supervisor, lane(tmp_path), 2.0)
-        assert verdict is not None and verdict.passed
+            verdict = run_one(supervisor, lane(tmp_path), 20.0)
+        assert verdict is not None and not verdict.passed
+        assert verdict.error_type == "startup" and "of 20 s" in verdict.error_message
 
     def test_a_live_error_file_beats_a_clean_exit(self, tmp_path):
         backend = FakeBackend(_child("import time; time.sleep(0.5)"), poll_error="fake error: SUMOUT")
@@ -346,7 +347,7 @@ class TestStallWatchdog:
         assert stalls == [0]
 
     def test_a_busy_lane_is_not_accused(self, tmp_path):
-        backend = FakeBackend(_child("import time; time.sleep(0.4)"))
+        backend = FakeBackend(_child("import time; time.sleep(30)"))
         supervisor, _, _ = make_supervisor(backend, stall_timeout=0.05)
         with (
             patch.object(execution, "STARTUP_WINDOW_SECONDS", 0.05),
@@ -357,18 +358,18 @@ class TestStallWatchdog:
                 side_effect=[(0, i * 100) for i in range(1, 400)],
             ),
         ):
-            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 5.0)
+            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 0.4)
         assert verdict is not None and verdict.passed
 
     def test_an_unreadable_cpu_cannot_accuse_a_lane(self, tmp_path):
-        backend = FakeBackend(_child("import time; time.sleep(0.4)"))
+        backend = FakeBackend(_child("import time; time.sleep(30)"))
         supervisor, _, _ = make_supervisor(backend, stall_timeout=0.05)
         with (
             patch.object(execution, "STARTUP_WINDOW_SECONDS", 0.05),
             patch.object(execution, "STALL_GRACE_SECONDS", 0.0),
             patch.object(execution, "cpu_times", return_value=None),
         ):
-            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 5.0)
+            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 0.4)
         assert verdict is not None and verdict.passed
 
 
@@ -389,14 +390,14 @@ class TestContainmentWatchdog:
         assert "containment fault" in verdict.error_message
 
     def test_a_matching_kernel_record_raises_no_alarm(self, tmp_path):
-        backend = FakeBackend(_child("import time; time.sleep(0.4)"))
+        backend = FakeBackend(_child("import time; time.sleep(30)"))
         supervisor, _, _ = make_supervisor(backend, containment_for=self._contained)
         with (
             patch.object(execution, "STARTUP_WINDOW_SECONDS", 0.05),
             patch.object(containment, "payload_cgroup", return_value="/user.slice/cc-test.scope"),
             patch.object(containment, "scope_effective_cpus", return_value={0}),
         ):
-            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 5.0)
+            verdict = run_one(supervisor, lane(tmp_path, cpus=(0,)), 0.4)
         assert verdict is not None and verdict.passed
 
     def test_a_scope_that_never_adopts_the_payload_is_a_fault(self, tmp_path):
@@ -611,23 +612,23 @@ class TestHelpers:
     def test_busy_fraction_is_the_non_idle_share(self):
         assert busy_fraction((0, 0), (50, 100)) == 0.5
 
-    def test_kill_process_group_terminates_a_group(self):
+    def test_stop_process_groups_terminates_a_group(self):
         proc = subprocess.Popen(
             _child("import time; time.sleep(30)"),
             preexec_fn=execution.make_preexec(),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        kill_process_group(proc)
+        stop_process_groups([proc])
         assert proc.poll() is not None
 
-    def test_kill_process_group_tolerates_an_already_dead_process(self):
+    def test_stop_process_groups_tolerates_an_already_dead_process(self):
         proc = subprocess.Popen(_child("pass"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         proc.wait(timeout=5)
-        kill_process_group(proc)
+        stop_process_groups([proc])
         assert proc.poll() is not None
 
-    def test_kill_process_group_escalates_to_sigkill(self):
+    def test_stop_process_groups_escalates_to_sigkill(self):
         proc = subprocess.Popen(
             _child("import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"),
             preexec_fn=execution.make_preexec(),
@@ -636,46 +637,27 @@ class TestHelpers:
         )
         time.sleep(0.2)
         start = time.monotonic()
-        kill_process_group(proc)
+        stop_process_groups([proc])
         assert proc.poll() is not None
         assert time.monotonic() - start < 10
 
-    def test_kill_process_group_escalation_and_stream_close_deterministic(self, monkeypatch):
-        from types import SimpleNamespace
-        from unittest.mock import MagicMock
-
-        stdout = MagicMock()
-        stderr = MagicMock()
-        proc = SimpleNamespace(
-            pid=4321,
-            stdout=stdout,
-            stderr=stderr,
-            poll=lambda: None,
-            wait=MagicMock(side_effect=[subprocess.TimeoutExpired("cmd", 3), None]),
-        )
-        sent: list = []
-        monkeypatch.setattr(execution.os, "getpgid", lambda _pid: 4321)
-        monkeypatch.setattr(execution.os, "killpg", lambda pgid, s: sent.append(s))
-        kill_process_group(proc)
-        assert signal.SIGTERM in sent and signal.SIGKILL in sent
-        stdout.close.assert_called_once()
-        stderr.close.assert_called_once()
-
-    def test_kill_process_group_handles_a_vanished_group(self, monkeypatch):
-        from types import SimpleNamespace
-        from unittest.mock import MagicMock
-
-        wait = MagicMock(return_value=None)
-        proc = SimpleNamespace(pid=4321, stdout=None, stderr=None, poll=lambda: None, wait=wait)
-        monkeypatch.setattr(execution.os, "getpgid", MagicMock(side_effect=ProcessLookupError))
+    def test_a_group_we_did_not_make_is_never_signalled(self, monkeypatch):
         killpg = MagicMock()
+        proc = MagicMock(pid=4321)
+        proc.poll.return_value = None
+        monkeypatch.setattr(execution.os, "getpgid", lambda _pid: 77)
         monkeypatch.setattr(execution.os, "killpg", killpg)
-        kill_process_group(proc)
+        stop_process_groups([proc])
         killpg.assert_not_called()
-        wait.assert_called_once_with(timeout=1)
+        proc.terminate.assert_called_once()
 
-    def test_reap_zombies_never_raises(self):
-        execution.reap_zombies()
+    def test_a_process_that_already_ended_gets_no_signal(self, monkeypatch):
+        killpg = MagicMock()
+        proc = MagicMock(pid=4321)
+        proc.poll.return_value = 0
+        monkeypatch.setattr(execution.os, "killpg", killpg)
+        stop_process_groups([proc])
+        killpg.assert_not_called()
 
 
 class TestClassifyError:

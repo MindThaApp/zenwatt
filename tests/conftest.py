@@ -960,3 +960,16 @@ def _helper_batch_off(monkeypatch):
     from corecycler import systemd_files
 
     monkeypatch.setattr(systemd_files, "_helper_can_batch", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_leftover_clean_up(monkeypatch):
+    """The start-up clean-up asks systemd for leftover loads, and the iGPU tab puts
+    a clock back: neither may reach this machine. Their own tests pass stand-ins."""
+    from corecycler.engine import containment
+    from corecycler.tuner import igpu_tuner
+
+    monkeypatch.setattr(containment, "stop_leftover_scopes", lambda *a, **k: "")
+    monkeypatch.setattr(containment, "stop_scope", lambda *a, **k: None)
+    monkeypatch.setattr(igpu_tuner, "_set_cap", lambda mhz: (False, "not in tests"))
+    monkeypatch.setattr(igpu_tuner, "_reset_cap", lambda: (False, "not in tests"))

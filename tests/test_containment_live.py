@@ -72,4 +72,4 @@ def test_the_watchdog_observation_matches_the_kernel_record():
         assert cgroup is not None, "payload never showed the named scope in /proc"
         assert containment.scope_effective_cpus(cgroup) == set(ALLOWED)
     finally:
-        execution.kill_process_group(proc)
+        execution.stop_process_groups([proc])

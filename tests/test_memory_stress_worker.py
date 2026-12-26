@@ -145,7 +145,8 @@ class TestStressWorkerRun:
         monkeypatch.setattr("os.killpg", lambda pgid, s: killed.append((pgid, s)))
         results = _run_worker(monkeypatch, "stressapptest", proc=proc)
         assert killed and killed[0][0] == 999
-        assert results[0][0] is True
+        assert results[0][0] is False  # it hung: nothing says the memory is good
+        assert "did not end in time" in results[0][1]
 
     def test_launch_failure_is_reported(self, monkeypatch):
         results = _run_worker(monkeypatch, "stressapptest", popen_error=OSError("no binary"))

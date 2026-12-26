@@ -236,16 +236,6 @@ class TestTemperatureSourceEdges:
             assert execution.read_cpu_temperature() == 51.0
 
 
-class TestReapEdges:
-    def test_an_unwaited_child_is_reaped(self):
-        proc = subprocess.Popen(["true"])
-        deadline = time.monotonic() + 5
-        while proc.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        execution.reap_zombies()
-        execution.reap_zombies()
-
-
 def _idle_supervisor(backend=None, **overrides):
     from test_execution import FakeBackend, FakeDetector
 
@@ -354,14 +344,14 @@ class TestSupervisorInternalsEdges:
         supervisor = _idle_supervisor()
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=-9)
-        verdict = supervisor._final_verdict(run, elapsed=5.0, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=5.0, cut_short=False)
         assert verdict is not None and verdict.error_type == "killed"
 
     def test_final_verdict_flags_an_instant_nonzero_exit(self, tmp_path):
         supervisor = _idle_supervisor()
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=4)
-        verdict = supervisor._final_verdict(run, elapsed=0.5, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=0.5, cut_short=False)
         assert verdict is not None and verdict.error_type == "startup"
 
     def test_final_verdict_prefers_the_live_error_file(self, tmp_path):
@@ -371,7 +361,7 @@ class TestSupervisorInternalsEdges:
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=0)
         supervisor._we_killed = True
-        verdict = supervisor._final_verdict(run, elapsed=5.0, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=5.0, cut_short=False)
         assert verdict is not None and "SUMOUT" in verdict.error_message
 
     def test_classify_names_a_timeout(self):
@@ -466,7 +456,7 @@ class TestSchedulerHookGlue:
 
         scripted.script = [stop_during]
         passed, error = sched.run_rapid_transitions([0], total_duration=5.0, load_seconds=0.02)
-        assert (passed, error) == (True, None)
+        assert not passed and "verdict unavailable" in error
 
     def test_the_temperature_delegate_reads_through_the_engine(self, monkeypatch):
         monkeypatch.setattr(execution, "read_cpu_temperature", lambda: 33.5)
@@ -505,15 +495,6 @@ class TestRemainingLoopEdges:
         with patch.object(execution, "Path", lambda _p: tmp_path):
             assert execution.read_cpu_temperature() is None
 
-    def test_reap_leaves_a_live_child_alone(self):
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
-        try:
-            execution.reap_zombies()
-            assert proc.poll() is None
-        finally:
-            proc.kill()
-            proc.wait(timeout=5)
-
     def test_the_in_loop_error_poll_fails_the_lane_mid_run(self, tmp_path):
         from test_execution import FakeBackend
 
@@ -541,6 +522,6 @@ class TestRemainingLoopEdges:
         supervisor = _idle_supervisor(backend=FakeBackend(parse=(False, "fake error: BAD")))
         run = _LaneRun(lane=Lane(core_id=0, cpus=(0,), work_dir=tmp_path))
         run.proc = SimpleNamespace(returncode=0)
-        verdict = supervisor._final_verdict(run, elapsed=5.0, interrupted=False)
+        verdict = supervisor._final_verdict(run, elapsed=5.0, cut_short=False)
         assert verdict is not None and not verdict.passed
         assert "BAD" in verdict.error_message

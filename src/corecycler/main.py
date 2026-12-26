@@ -275,10 +275,19 @@ def _install_exception_hooks(window) -> None:
             return
         hook_log.critical("UNCAUGHT EXCEPTION", exc_info=(exc_type, exc, tb))
         try:
-            if window._tuner_tab.is_running:
+            if window._tuner_tab.needs_stop:
                 window._tuner_tab.force_stop()
         except Exception:
             hook_log.critical("Emergency tuner stop failed", exc_info=True)
+        for name, stop in (
+            ("stress test", lambda: window._worker and window._worker.scheduler.force_stop()),
+            ("iGPU tuning", lambda: window._igpu_tab.force_stop()),
+            ("memory test", lambda: window._memory_tab.force_stop()),
+        ):
+            try:
+                stop()
+            except Exception:
+                hook_log.critical("Emergency stop of the %s failed", name, exc_info=True)
         try:
             from PySide6.QtWidgets import QMessageBox
 
@@ -287,7 +296,7 @@ def _install_exception_hooks(window) -> None:
                 window,
                 "Internal Error",
                 f"An internal error occurred:\n\n{detail}\n\n"
-                "The auto-tuner was stopped (CO offsets reverted toward "
+                "Running tests and the auto-tuner were stopped (CO offsets reverted toward "
                 "baseline). The full traceback is in the terminal/journal "
                 "log. This is a bug to report, not a tuning result.",
             )
@@ -458,11 +467,14 @@ def main() -> int:
         return 1
     app._corecycler_instance_lock = instance_lock
 
-    from corecycler.engine import freq_cap
+    from corecycler.engine import containment, freq_cap
 
     stale_cap = freq_cap.restore_stale()
     if stale_cap:
         print(f"corecycler: {stale_cap}", file=sys.stderr)
+    leftover = containment.stop_leftover_scopes()
+    if leftover:
+        print(f"corecycler: {leftover}", file=sys.stderr)
 
     # Locate assets — dev mode (src/../assets) or installed ($out/share/...)
     assets_dir = _find_assets_dir()
@@ -483,6 +495,8 @@ def main() -> int:
 
     tools.load_configured_paths()
 
+    from corecycler.engine.execution import STOP_WAIT_MS
+
     window = MainWindow()
 
     auto_resume_delay = _parse_auto_resume(sys.argv[1:])
@@ -500,17 +514,22 @@ def main() -> int:
         try:
             if window._worker and window._worker.isRunning():
                 window._worker.scheduler.force_stop()
-                if not window._worker.wait(3000):
+                if not window._worker.wait(STOP_WAIT_MS):
                     window._worker.terminate()
                     window._worker.wait(2000)
         except Exception as e:
             print(f"exit cleanup: stress worker stop failed: {e}", file=sys.stderr)
 
         try:
-            if window._tuner_tab.is_running:
+            if window._tuner_tab.needs_stop:
                 window._tuner_tab.force_stop()
         except Exception as e:
             print(f"exit cleanup: tuner stop failed: {e}", file=sys.stderr)
+
+        try:  # its value, clock and load go back; a session in the background service carries on
+            window._igpu_tab.force_stop()
+        except Exception as e:
+            print(f"exit cleanup: iGPU tuning stop failed: {e}", file=sys.stderr)
 
         try:
             window._memory_tab.force_stop()

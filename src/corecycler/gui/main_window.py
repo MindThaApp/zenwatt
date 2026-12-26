@@ -32,6 +32,7 @@ from corecycler.config.paths import ensure_work_dir, user_home
 from corecycler.config.settings import load_settings, save_settings, trust_co_writes_enabled
 from corecycler.engine.backends import get_backend, load_all
 from corecycler.engine.backends.base import StressConfig, StressResult
+from corecycler.engine.execution import STOP_WAIT_MS
 from corecycler.engine.scheduler import (
     CoreScheduler,
     CoreTestStatus,
@@ -684,7 +685,7 @@ class MainWindow(QMainWindow):
         try:
             if self._worker is not None and self._worker.isRunning():
                 self._stop_test()
-            abort = self._tuner_tab.force_stop if self._tuner_tab.is_running else None
+            abort = self._tuner_tab.force_stop if self._tuner_tab.needs_stop else None
             if self._igpu_tab.runs_here:
                 cpu_abort = abort
 
@@ -1002,14 +1003,11 @@ class MainWindow(QMainWindow):
         self._stop_btn.setEnabled(False)
         self._status_msg.setText("Stopping...")
 
-        # Disconnect logger from worker signals BEFORE stopping — prevents
-        # half-torn-down logger from receiving queued signals during shutdown
-        if self._logger and self._worker:
+        # The logger keeps listening until the worker is done: the core under
+        # test can still report a failure while it is being stopped. Only
+        # "completed" must not be recorded.
+        if self._logger:
             with contextlib.suppress(RuntimeError):
-                self._worker.core_started.disconnect(self._logger.on_core_started)
-                self._worker.core_finished.disconnect(self._logger.on_core_finished)
-                self._worker.status_updated.disconnect(self._logger.on_status_updated)
-                self._worker.cycle_completed.disconnect(self._logger.on_cycle_completed)
                 self._worker.test_completed.disconnect(self._logger.on_test_completed)
 
         # Disconnect thread-safety cache signals
@@ -1030,11 +1028,6 @@ class MainWindow(QMainWindow):
                             min_vcore_v=t["min_vcore"],
                             max_vcore_v=t["max_vcore"],
                         )
-            try:
-                self._logger.on_test_stopped()
-            except Exception:
-                log.exception("Failed to record test stop in history")
-            self._logger = None
         self._core_telemetry.clear()
 
         # Signal the scheduler to stop — worker thread will finish naturally
@@ -1157,6 +1150,11 @@ class MainWindow(QMainWindow):
         was_stopping = not self._stop_btn.isEnabled()
         self._cleanup_worker()
         self._refresh_core_list_soon()
+        unsaved = ""
+        if self._logger is not None:
+            if was_stopping:
+                self._logger.on_test_stopped()
+            unsaved = self._logger.save_error
         self._logger = None
         self._history_tab.refresh()
         if was_stopping:
@@ -1165,6 +1163,8 @@ class MainWindow(QMainWindow):
             self._status_msg.setText(f"Not every core could be tested: {self._start_fault}")
         else:
             self._status_msg.setText("Test complete")
+        if unsaved:
+            self._status_msg.setText(f"{self._status_msg.text()}. Not saved in the history: {unsaved}")
 
     def _cleanup_worker(self) -> None:
         """Reset UI state after worker finishes or crashes."""
@@ -1503,17 +1503,15 @@ class MainWindow(QMainWindow):
         if panel is not None and not panel.confirm_close():
             event.ignore()
             return
-        # Check if ANYTHING is running (manual test OR tuner OR memory stress)
-        self._closing = True
-        manual_running = self._worker and self._worker.isRunning()
-        tuner_running = self._tuner_tab.is_running or self._igpu_tab.is_running
-        memory_running = (
-            hasattr(self, "_memory_tab")
-            and self._memory_tab._stress_worker is not None
-            and self._memory_tab._stress_worker.isRunning()
-        )
-
-        if manual_running or tuner_running or memory_running:
+        # Check if ANYTHING is running here (manual test, tuner or memory stress).
+        # A session in the background service carries on without this window.
+        memory = getattr(self, "_memory_tab", None)
+        if (
+            (self._worker and self._worker.isRunning())
+            or self._tuner_tab.needs_stop
+            or self._igpu_tab.runs_here
+            or (memory is not None and memory._stress_worker is not None and memory._stress_worker.isRunning())
+        ):
             reply = QMessageBox.question(
                 self,
                 "Test Running",
@@ -1521,9 +1519,12 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if reply != QMessageBox.StandardButton.Yes:
-                self._closing = False
                 event.ignore()
                 return
+        self._closing = True
+        # Looked at again: a test may have ended while the question was open.
+        manual_running = self._worker and self._worker.isRunning()
+        tuner_running = self._tuner_tab.needs_stop or self._igpu_tab.runs_here
 
         # Stop manual test worker
         if manual_running:
@@ -1550,7 +1551,7 @@ class MainWindow(QMainWindow):
                 self._worker.finished.disconnect(self._on_worker_finished)
 
             self._worker.scheduler.force_stop()
-            if not self._worker.wait(5000):
+            if not self._worker.wait(STOP_WAIT_MS):
                 self._worker.terminate()
                 self._worker.wait(2000)
 

@@ -9,6 +9,30 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Fixed (2026-12-26 a core that was not fully tested no longer passes)
+
+- An error that a stress tool prints only when it is stopped now fails the core.
+  So does a hardware error in the last seconds of a test.
+- A core whose test is stopped in the variable load or idle part has no result.
+  Before, it was recorded as passed. A stopped memory test no longer says PASS.
+- A stress tool that quits early, or whose results cannot be read, counts as not
+  tested.
+- When the PC sleeps during a test, the run ends without a verdict, because sleep
+  resets the Curve Optimizer and power values. The Auto-Tuner puts its values
+  back and pauses.
+- When the disk is full, stopping still puts the Curve Optimizer values back, and
+  ZenWatt says what could not be saved instead of closing.
+- Loads left behind by a ZenWatt that crashed are stopped at the next start, and
+  closing the window stops every test it started.
+- A stopped test keeps its passed and failed counts in the history.
+- Package watts stay right when the energy counter starts again.
+- The stop temperature works with the zenpower5 driver.
+
+### Documentation (2026-12-26)
+
+- Links and commands point at ZenWatt, tab and button names match the app, and the
+  hardware access table says what each setup allows.
+
 ### Security (2026-12-26)
 
 - `install.sh smu` downloads and builds the ryzen_smu driver in a folder only
@@ -781,4 +805,4 @@ core 7 (the deepest, most-proven offset) on the next resume.
 - Malformed kernel, sysfs, or config input (a non-decimal L3 cache id, a wrong-typed
   `config_json` field) now fails closed instead of crashing.
 
-[Unreleased]: https://github.com/Daaboulex/linux-corecycler
+[Unreleased]: https://github.com/MindThaApp/zenwatt

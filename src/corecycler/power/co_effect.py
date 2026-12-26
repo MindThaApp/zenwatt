@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from corecycler.engine.execution import make_preexec
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -106,7 +108,7 @@ def _read_int(path: Path) -> int | None:
 def _k10temp_path() -> Path | None:
     for h in sorted(HWMON.glob("hwmon*")):
         try:
-            if (h / "name").read_text().strip() == "k10temp":
+            if (h / "name").read_text().strip() in ("k10temp", "zenpower", "zenpower3", "zenpower5"):
                 return h / "temp1_input"
         except OSError:  # another chip's fault must not hide this one
             continue
@@ -185,7 +187,10 @@ _BUSY = (
 @contextlib.contextmanager
 def pinned_load(cpus: list[int]):
     """One pure-Python busy loop per CPU, each pinned to its CPU."""
-    procs = [subprocess.Popen([sys.executable, "-c", _BUSY, str(c)]) for c in cpus]  # noqa: S603
+    procs = [
+        subprocess.Popen([sys.executable, "-c", _BUSY, str(c)], preexec_fn=make_preexec())  # noqa: S603
+        for c in cpus
+    ]
     try:
         yield
     finally:

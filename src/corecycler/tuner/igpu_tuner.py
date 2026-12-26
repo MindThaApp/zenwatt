@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 
 from corecycler.engine import gpu_monitor as gm
 from corecycler.engine.backends import gpu_load as gl
+from corecycler.engine.execution import SleepWatch
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -265,6 +266,22 @@ def newer_than(state: IgpuState, iso_ts: str | None) -> bool:
 # --- the search, as pure transitions ------------------------------------------------------
 
 
+def put_clock_back(st: IgpuState, boot: str, set_cap=None, reset_cap=None) -> str:
+    """After a run of this boot that ended without cleaning up: the iGPU clock
+    from before it. A line saying what happened, '' when there was nothing to do."""
+    rec = st.clock_before
+    if rec is None or rec.get("boot_id") != boot:
+        return ""
+    mhz = rec.get("mhz")
+    if isinstance(mhz, bool) or not (mhz is None or isinstance(mhz, int)):
+        mhz = None
+    ok, msg = (reset_cap or _reset_cap)() if mhz is None else (set_cap or _set_cap)(mhz)
+    if not ok:
+        return f"Could not put the iGPU max clock back to {_clock_text(mhz)}: {msg}"
+    st.clock_before = None
+    return f"iGPU max clock back to {_clock_text(mhz)}"
+
+
 def advance_pass(st: IgpuState, value: int) -> None:
     cfg = st.config
     if st.phase == CONFIRM:
@@ -398,6 +415,12 @@ def default_factories(config: IgpuTuneConfig):
     return load_factory, monitor_factory
 
 
+SLEPT = (
+    "The PC slept, which puts the iGPU Curve Optimizer, clock and power limits back to their defaults. "
+    "Paused; Resume sets them again and repeats the test."
+)
+
+
 # --- the tuner --------------------------------------------------------------------------
 
 
@@ -430,8 +453,10 @@ class IgpuTuner:
         results_base: Path | None = None,
         on_log: Callable[[str], None] | None = None,
         pause_requested: Callable[[], bool] | None = None,
+        sleep_watch: SleepWatch | None = None,
     ) -> None:
         self.state = state
+        self._sleep_watch = sleep_watch or SleepWatch()
         self._zen = zen
         self._load_factory = load_factory
         self._monitor_factory = monitor_factory
@@ -476,6 +501,7 @@ class IgpuTuner:
     def run(self) -> str:
         """Run until the session completes, fails, pauses or stops. Returns the status."""
         st = self.state
+        self._sleep_watch.reset()
         try:
             if not self._write_zero("before the session"):
                 st.status = PAUSED
@@ -495,6 +521,9 @@ class IgpuTuner:
                 if why is not None:
                     self._halt(why, "")
                     break
+                if self._sleep_watch.slept():  # the session's own limits are gone too
+                    self._halt(PAUSE, SLEPT)
+                    break
                 self._one_slot()
         except Exception as e:
             log.exception("iGPU tuning stopped by an error")
@@ -506,7 +535,13 @@ class IgpuTuner:
                 st.status = PAUSED
             st.inflight = None
             self._leave_clock()
-            self._save()
+            try:
+                self._save()
+            except OSError as e:
+                log.exception("iGPU tuning state not saved")
+                st.note = (f"{st.note} " if st.note else "") + (
+                    f"The state could not be saved ({e}), so the last test may count as failed on Resume."
+                )
             self._log(f"iGPU tuning {st.status}" + (f": {st.note}" if st.note else ""))
         return st.status
 
@@ -541,7 +576,11 @@ class IgpuTuner:
             st.status = PAUSED
             st.note = f"Could not set the iGPU Curve Optimizer back to 0 ({self._zero_error}). Use Panic."
         if st.status == COMPLETED:
-            self._store_result()
+            try:
+                self._store_result()
+            except OSError as e:
+                log.exception("iGPU result not stored")
+                st.note += f" Not stored as a result: {e}."
         self._save()
 
     def _halt(self, why: str, reason: str) -> None:
@@ -615,6 +654,9 @@ class IgpuTuner:
                         interrupted = self._interrupt()
                         if interrupted is not None:
                             break
+                        if self._sleep_watch.slept():
+                            interrupted = PAUSE
+                            break
                         now = self._clock()
                         left = step_end - now
                         if left <= 0:
@@ -642,6 +684,9 @@ class IgpuTuner:
         return self._verdict(hits, interrupted, load, started_wall, took)
 
     def _verdict(self, hits, interrupted, load, started_wall: float, took: float) -> SlotOutcome:
+        # First: waking up can log lines that look like a GPU failure.
+        if self._sleep_watch.slept() and interrupted != STOP:
+            return SlotOutcome(PAUSE, SLEPT, took)
         if hits:
             w = hits[0]
             if w.kind == gm.KERNEL:
@@ -655,6 +700,10 @@ class IgpuTuner:
         late = self._scan(started_wall)
         if isinstance(late, gm.GpuWarning):
             return SlotOutcome(FAIL, late.text(), took)
+        if late is False:
+            return SlotOutcome(
+                PAUSE, "The kernel log could not be read after the test, so a GPU error could not be ruled out.", took
+            )
         if load is not None and load.done.is_set():
             res = load.result()
             if not res.ok:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 import threading
 
 import pytest
@@ -295,7 +296,8 @@ def test_read_gpu_temp_takes_edge_and_junction(tmp_path):
     assert gm.read_gpu_temp(None) is None
 
 
-def test_scan_since_finds_a_survived_reset():
+def test_scan_since_finds_a_survived_reset(monkeypatch):
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: None)
     out = subprocess.CompletedProcess(
         [], 0, stdout="[ 5.0] fine\n[ 6.0] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!\n"
     )
@@ -309,6 +311,15 @@ def test_scan_since_finds_a_survived_reset():
     assert hit.label == "GPU reset"
     assert "@1234" in calls[0] and "-b" in calls[0]
     assert gm.scan_since(1, which=lambda _n: None) is False
+
+
+def test_scan_since_reads_the_kernel_log_when_the_journal_cannot_be_read(monkeypatch):
+    booted = time.time() - time.monotonic()
+    log = ["[    50.0] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!", "[   200.5] fine"]
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: list(log))
+    assert gm.scan_since(booted + 100, which=lambda _n: None) is None  # that reset was before
+    log.append("210.250000 amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!")  # dmesg --time-format=raw
+    assert gm.scan_since(booted + 100, which=lambda _n: None).label == "GPU reset"
 
 
 def test_pick_source_prefers_a_readable_journal(tmp_path):
