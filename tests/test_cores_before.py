@@ -21,7 +21,7 @@ class Smu:
     """Core offsets that stay when the program that wrote them dies."""
 
     def __init__(self, cores):
-        self.trust_writes = False
+        self.trust_writes = self.dry_run = False
         self.live = dict.fromkeys(cores, STARTED_WITH)
         self.fail: set[int] = set()
         self.commands = SimpleNamespace(co_range=(-60, 30))

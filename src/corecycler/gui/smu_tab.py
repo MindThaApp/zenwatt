@@ -33,7 +33,7 @@ from corecycler.gui.widgets.folded_table import FoldedTable
 from corecycler.profiles.results import find_result, list_results
 from corecycler.smu.commands import SMUCommandSet, detect_generation, get_commands
 from corecycler.smu.driver import CO_RESETS, RyzenSMU, core_map_blocked
-from corecycler.tuner.cores_before import CoresBefore
+from corecycler.tuner.cores_before import users_choice
 
 if TYPE_CHECKING:
     from corecycler.engine.topology import CPUTopology
@@ -538,7 +538,7 @@ class SMUTab(QWidget):
 
         success = self._smu.set_co_offset(core_id, value)
         if success:
-            CoresBefore().end([core_id])  # the user's own choice now
+            users_choice(self._smu, [core_id])  # the user's own choice now
             row = self._core_row_map().get(core_id)
             if row is not None:
                 self._table.setItem(row, 2, _item(str(value)))
@@ -569,7 +569,7 @@ class SMUTab(QWidget):
         self._reset_btn.setEnabled(False)
         try:
             failed = self._smu.set_co_offsets({core_id: spin.value() for core_id, spin in self._spinboxes.items()})
-            CoresBefore().end(set(self._spinboxes) - set(failed))  # the user's own choice now
+            users_choice(self._smu, set(self._spinboxes) - set(failed))  # the user's own choice now
 
             if failed:
                 QMessageBox.warning(self, "Error", f"Failed to set CO for cores: {failed}")
@@ -599,12 +599,12 @@ class SMUTab(QWidget):
         self._reset_btn.setEnabled(False)
         try:
             if self._smu.reset_all_co():
-                CoresBefore().end(self._spinboxes)
+                users_choice(self._smu, self._spinboxes)
                 self._read_all_co()
             else:
                 # manual reset: set each core to 0
                 failed = self._smu.set_co_offsets(dict.fromkeys(self._spinboxes, 0))
-                CoresBefore().end(set(self._spinboxes) - set(failed))
+                users_choice(self._smu, set(self._spinboxes) - set(failed))
                 self._read_all_co()
                 if failed:
                     QMessageBox.warning(self, "Error", f"Failed to reset CO for cores: {failed}")
@@ -647,6 +647,7 @@ class SMUTab(QWidget):
             return
 
         ok, failed = self._smu.restore_co_offsets()
+        users_choice(self._smu, set(self._smu.backup_cores) - set(failed))
         if ok:
             self._read_all_co()
             QMessageBox.information(self, "Restored", "CO offsets restored from backup.")

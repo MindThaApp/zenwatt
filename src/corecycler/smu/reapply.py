@@ -53,7 +53,8 @@ class CoReapplier:
         lock = service.acquire_tuner_lock()
         if lock is None:
             if record.ours() and not record.slept():  # this program's own run: the driver keeps the two apart
-                return self._smu.reapply_shadow()
+                skip = record.foreign()
+                return self._smu.reapply_shadow(skip) if skip else self._smu.reapply_shadow()
             log.info("CO re-apply left out: a run holds the cores and sets them itself")
             return True
         try:

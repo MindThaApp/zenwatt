@@ -46,6 +46,7 @@ from corecycler.gui.widgets import limit_hint
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.power.limits_ranges import IGPU_MAX_MHZ, IGPU_MIN_MHZ, WATTS_MAX, WATTS_MIN
 from corecycler.tuner import igpu_tuner as igt
+from corecycler.tuner.cores_before import CoresBefore
 from corecycler.tuner.session_limits import LimitsBefore
 
 if TYPE_CHECKING:
@@ -602,7 +603,7 @@ class IgpuTab(QWidget):
             f"Set the iGPU Curve Optimizer to {value}?\n\n{_IGPU_WARNING} It resets when the PC sleeps or restarts.",
         ):
             return False
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:
             QMessageBox.warning(self, "iGPU Curve Optimizer", "Another tuner is running; stop it first.")
             return False
@@ -650,7 +651,7 @@ class IgpuTab(QWidget):
         to_zero = testing or (power and rec.get("igpu_at_zero") is False)
         if not (testing or clocked or power):
             return
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:  # someone is tuning right now: theirs to handle
             return
         try:
@@ -658,7 +659,9 @@ class IgpuTab(QWidget):
             if to_zero and ok:
                 limits.igpu_left(True)
             # No password prompt while the window opens.
-            for line in limits.put_back(ask=False)[1] if power and ok else ():
+            # Not while a CPU run's tested values may be set: the bar over the pages comes first.
+            free = ok and not CoresBefore().in_force()
+            for line in limits.put_back(ask=False)[1] if power and free else ():
                 self._append(line)
             clock = igt.put_clock_back(st, boot) if clocked else ""
             if clock:

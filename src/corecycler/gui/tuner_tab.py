@@ -206,7 +206,7 @@ def chosen_watts(spins: list[_LeaveSpin]) -> list[int]:
     return watts if all(watts) and not all(sp.filled_in for sp in spins) else []
 
 
-LIMIT_MISSING = "Only some of the power limits are set, and the others cannot be read. Set all three, or none."
+LIMIT_MISSING = "Set all three power limits, or none."
 
 
 def some_chosen(spins: list[_LeaveSpin]) -> bool:
@@ -1564,7 +1564,33 @@ class TunerTab(QWidget):
             if not (self._service_view or running):
                 core_limits_prompt.put_back(self)
 
+    def _limits_agreed(self, session_id: int) -> bool | None:
+        """None: no limit is lower now than in the session. Else whether the user wants the session's back."""
+        from corecycler.tuner import session_limits
+
+        session = tp.get_session(self._db, session_id) if self._db else None
+        limits = svc.parse_limits(session.limits_json) if session is not None else {}
+        if not limits:
+            return None
+        fmax, power = rt.read_limits()
+        chosen = session_limits.chosen_limits(TunerConfig.from_json(session.config_json))
+        lower, _ = session_limits.lowered(limits, chosen, {"fmax_mhz": fmax, **power})
+        if not lower:
+            return None
+        reply = QMessageBox.question(
+            self,
+            "Resume",
+            f"Limits are lower now than when this session started: {', '.join(lower)}.\n\n"
+            "A restart or sleep can do that too. Set the session's limits again and resume?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
     def _resume_now(self, session_id: int) -> None:
+        agreed = self._limits_agreed(session_id)
+        if agreed is False:
+            return
         if self._auto_resume_check.isChecked():
             if self._engine is not None:
                 if self._engine.test_in_flight or self._engine.status in ACTIVE_STATUSES:
@@ -1575,7 +1601,9 @@ class TunerTab(QWidget):
                 # Hand the paused session over to the service.
                 self._engine = None
                 self._release_tuner_lock()
-            self._start_via_service("resume", session_id=session_id)
+            self._start_via_service(
+                "resume", session_id=session_id, **({"limits_approved": True} if agreed else {})
+            )
             return
         if not self._smu or not self._smu.is_available():
             QMessageBox.warning(
@@ -1620,6 +1648,7 @@ class TunerTab(QWidget):
             )
         if not self._take_tuner_lock():
             return
+        self._engine.limits_approved = bool(agreed)
         self._engine.resume(session_id)
         if self._engine.status not in ACTIVE_STATUSES:
             self._not_started()

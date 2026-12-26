@@ -49,6 +49,7 @@ class LeftoverCores(QWidget):
         self.hide()
 
     def set_busy(self, busy: bool) -> None:
+        self._busy = busy
         self.button.setEnabled(not busy)
         self.button.setToolTip(BUSY if busy else TIP)
 
@@ -57,7 +58,7 @@ class LeftoverCores(QWidget):
         if self._record.load() is None and not any(r.load() is not None for r in self._limits):
             self.hide()
             return
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(0 if self._busy else svc.START_LOCK_WAIT_MS)
         if lock is None:  # a run is going on: its values are meant to be there
             self.hide()
             return
@@ -106,11 +107,11 @@ class LeftoverCores(QWidget):
 
     def _show_limits(self, failed: str = "") -> None:
         left = self._left_limits()
-        if not left and self._record.unclear(self._smu) and any(r.load() is not None for r in self._limits):
+        if not left and self._record.unclear(self._smu):
             self._limits_shown = True
             self._say(
                 f"{failed + ' ' if failed else ''}A CPU tuning session ended without cleaning up. Core values it "
-                "tested and its Fmax or power limits may still be set. Restart the PC to reset them."
+                "tested, and any limits of its own, may still be set. Restart the PC to reset them."
             )
             return
         if not left:
@@ -147,7 +148,7 @@ class LeftoverCores(QWidget):
         self.show()
 
     def _put_back(self) -> None:
-        lock = svc.acquire_tuner_lock()
+        lock = svc.acquire_tuner_lock(svc.START_LOCK_WAIT_MS)
         if lock is None:
             self._say("Another tuning run holds the cores now, so nothing was changed.")
             return
@@ -161,6 +162,9 @@ class LeftoverCores(QWidget):
                 return
             if not found.live:
                 self._show(found)
+                return
+            if self._smu.dry_run is True:
+                self._show(found, "Dry Run is on (Curve Optimizer tab), so nothing was written. ")
                 return
             failed = self._record.put_back(self._smu, found)
             if failed:

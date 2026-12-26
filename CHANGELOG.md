@@ -24,8 +24,9 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   documented. Limits above 100 W still do.
 - Limit boxes you did not change are left out of the session. Before, the value
   they showed could be old, and was set again.
-- Resume no longer raises limits that you lowered since the session started: it
-  pauses and says which ones.
+- Resume asks before it raises limits that are lower now than when the session
+  started. Without the window it pauses and says which ones, except after a
+  restart or sleep, when it sets the session's limits again.
 - When you change one power box, the other two take the limits in force when you
   press Start, not the ones from when the page opened.
 - Closing the window or Panic during iGPU tuning no longer waits for a password.
@@ -47,6 +48,10 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   offered while a tested core value may still be set.
 - The timed re-apply, a new session that starts from the current values, and a
   full disk can no longer bring back a value from a tuning run that crashed.
+- Values you apply on the Curve Optimizer tab, or restore with Restore last known
+  good, count as your own. A dry run no longer clears the notice about values a
+  crashed run left.
+- After Panic no earlier core values come back when the PC sleeps.
 - Waking from sleep keeps the CPU clock limit and Curve Optimizer values you
   applied last, where the startup profile used to replace them. Values from a
   tuning run that crashed, or proven under a session's own limits, are not set again.

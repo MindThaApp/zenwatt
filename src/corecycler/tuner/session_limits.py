@@ -348,6 +348,27 @@ def reapply_recorded(
         before.in_force()
 
 
+def chosen_limits(cfg) -> list[str]:
+    """The limits a session sets itself."""
+    return (["fmax_mhz"] if cfg.session_fmax_mhz else []) + (list(POWER) if cfg.session_power_w else [])
+
+
+def lowered(limits: dict, chosen: Iterable[str], now: dict) -> tuple[list[str], list[str]]:
+    """(recorded limits that are lower now, in words; names of those that cannot be read).
+    Without the ones the session itself chose: the others are the user's own."""
+    lower, unknown = [], []
+    for key, label in (("fmax_mhz", "Fmax"), ("stapm_w", "STAPM"), ("slow_w", "Slow"), ("fast_w", "Fast")):
+        want, have = _number(limits.get(key)), _number(now.get(key))
+        if want is None or key in chosen:
+            continue
+        if have is None:
+            unknown.append(label)
+        elif have < want and not _same(key, want, have):
+            unit = "MHz" if key == "fmax_mhz" else "W"
+            lower.append(f"{label} {have:.0f} {unit} instead of {want:.0f}")
+    return lower, unknown
+
+
 def _same(key: str, a: object, b: object) -> bool | None:
     """Whether two readings are one setting; None when one is missing."""
     x, y = _number(a), _number(b)

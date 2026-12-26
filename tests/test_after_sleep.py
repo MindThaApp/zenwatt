@@ -101,8 +101,8 @@ class Remembering:
         self.sent.append(dict(values))
         return []
 
-    def reapply_shadow(self):
-        self.sent.append(dict(self.recorded))
+    def reapply_shadow(self, skip=()):
+        self.sent.append({c: v for c, v in self.recorded.items() if c not in skip})
         return True
 
 

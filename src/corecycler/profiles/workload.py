@@ -798,9 +798,9 @@ def apply(
     if smu is not None and any(s.co_all is not None for s in steps):
         chosen |= set(smu.known_core_ids)
     if chosen:  # the user's choice now, no longer what a tuning run left
-        from corecycler.tuner.cores_before import CoresBefore
+        from corecycler.tuner.cores_before import users_choice
 
-        CoresBefore().end(chosen)
+        users_choice(smu, chosen)
     report.message = f"Applied {profile.name}"
     return report
 
