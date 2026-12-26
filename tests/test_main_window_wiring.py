@@ -109,6 +109,7 @@ def _shutdown_windows():
         win = _built.pop()
         win._hw_monitor_tab.shutdown()
         win._lact_tab.shutdown()
+        win._fans_tab.shutdown()
 
 
 @pytest.fixture
@@ -222,7 +223,7 @@ class TestConstruction:
         assert not hw.controller.tab_visible
 
     def test_the_window_wires_every_tab(self, window):
-        assert window._tabs.count() == 10
+        assert window._tabs.count() == 11
         assert window._tabs.tabText(window._tabs.indexOf(window._igpu_tab)) == "iGPU Tuning"
         assert window._history_db is not None
         assert window._topology.model_name == "Test 8C X3D"
@@ -277,7 +278,7 @@ class TestConstruction:
 
         win = _build(monkeypatch, tmp_path, db_factory=_boom)
         assert win._history_db is None
-        assert win._tabs.count() == 10
+        assert win._tabs.count() == 11
 
     def test_history_recording_can_be_switched_off(self, monkeypatch, tmp_path, db):
         win = _build(monkeypatch, tmp_path, db=db, settings=_settings(tmp_path, record_history=False))

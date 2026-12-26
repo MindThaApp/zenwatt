@@ -7,14 +7,12 @@ until Apply; LACT then waits for Keep and reverts by itself without it.
 
 from __future__ import annotations
 
-import contextlib
 import math
 import shutil
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -30,13 +28,11 @@ from PySide6.QtWidgets import (
 )
 
 from corecycler.gui.style import theme
+from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, ServicePage
 from corecycler.power import lact
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-
-POLL_MS = 2000
-RETRY_MS = 5000
 
 ROWS = (
     ("power_cap", "Power limit", " W", "The most power the card may draw."),
@@ -47,23 +43,17 @@ ROWS = (
 BUSY_TEXT = "Settings are locked while a test or tuning runs."
 
 
-class LactTab(QWidget):
-    _finished = Signal(str, object, object)  # what ran, its result, the error or None
-
+class LactTab(ServicePage):
     def __init__(self, client: lact.LactClient | None = None, is_busy: Callable[[], bool] = lambda: False, parent=None):
-        super().__init__(parent)
+        super().__init__("lact", parent)
         self._client = client or lact.LactClient()
         self._is_busy = is_busy
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lact")
         self._reading = False
         self._applying = False
         self._gpu = ""
         self._changes: dict = {}
         self._seconds_left = 0
         self._build()
-        self._finished.connect(self._on_finished)
-        self._poll = QTimer(self)
-        self._poll.timeout.connect(self.refresh)
         self._countdown = QTimer(self)
         self._countdown.setInterval(1000)
         self._countdown.timeout.connect(self._tick)
@@ -172,19 +162,6 @@ class LactTab(QWidget):
         self._sync_buttons()
 
     # -- worker ---------------------------------------------------------
-    def _run(self, what: str, fn: Callable[[], object]) -> None:
-        def job() -> None:
-            result, error = None, None
-            try:
-                result = fn()
-            except Exception as e:
-                error = e
-            with contextlib.suppress(RuntimeError):  # the page is gone
-                self._finished.emit(what, result, error)
-
-        with contextlib.suppress(RuntimeError):  # shut down
-            self._pool.submit(job)
-
     def _on_finished(self, what: str, result, error) -> None:
         if what == "read":
             self._reading = False
@@ -229,8 +206,7 @@ class LactTab(QWidget):
         self.message.show()
         self.content.hide()
         self._changes.clear()
-        if self._poll.isActive():
-            self._poll.setInterval(RETRY_MS)
+        self._poll_every(RETRY_MS)
 
     def _show(self, devices: list[dict], gpu: str, data: dict | None) -> None:
         if data is None:
@@ -239,8 +215,7 @@ class LactTab(QWidget):
         if self._gpu and gpu != self._gpu and any(d["id"] == self._gpu for d in devices):
             self.refresh()  # another GPU was picked while this answer was on its way
             return
-        if self._poll.isActive():
-            self._poll.setInterval(POLL_MS)
+        self._poll_every(POLL_MS)
         self.message.hide()
         self.content.show()
         self._gpu = gpu
@@ -397,17 +372,6 @@ class LactTab(QWidget):
         except OSError as e:
             self._say(f"Could not open LACT: {e}", bad=True)
 
-    # -- lifetime -------------------------------------------------------
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        self._poll.start(POLL_MS)
-        self.refresh()
-
-    def hideEvent(self, event) -> None:
-        super().hideEvent(event)
-        self._poll.stop()
-
     def shutdown(self) -> None:
-        self._poll.stop()
         self._countdown.stop()
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        super().shutdown()

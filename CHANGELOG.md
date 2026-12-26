@@ -18,6 +18,13 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   control through the LACT service. Settings it does not show stay as they are,
   and LACT reverts a change that is not confirmed. Without LACT the tab says so.
 
+### Added (2026-12-26 Fans tab)
+
+- Fans tab: speeds of the CPU and case fans, with a fixed speed or a
+  temperature curve for each, through the CoolerControl service. Curves reach
+  full speed at 90 °C. All fans automatic gives them back to the BIOS.
+- `install.sh fans` installs CoolerControl, and is part of the full install.
+
 ### Added (2026-12-26 zoom)
 
 - Hold Ctrl and scroll to make the whole app larger or smaller, 70% to 200%.

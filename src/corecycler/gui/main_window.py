@@ -38,6 +38,7 @@ from corecycler.gui import core_limits_prompt
 from corecycler.gui.clock_raise_dialog import ClockGuard
 from corecycler.gui.config_tab import ConfigTab
 from corecycler.gui.history_tab import HistoryTab
+from corecycler.gui.fans_tab import FansTab
 from corecycler.gui.hw_monitor_tab import HardwareMonitorTab
 from corecycler.gui.igpu_tab import IgpuTab
 from corecycler.gui.lact_tab import LactTab
@@ -379,6 +380,11 @@ class MainWindow(QMainWindow):
         self._tabs.addTab(self._lact_tab, "LACT")
         self._tabs.setTabToolTip(
             self._tabs.indexOf(self._lact_tab), "GPU power limit, clocks, voltage and fan, through the LACT service"
+        )
+        self._fans_tab = FansTab()
+        self._tabs.addTab(self._fans_tab, "Fans")
+        self._tabs.setTabToolTip(
+            self._tabs.indexOf(self._fans_tab), "CPU and case fan speeds and curves, through CoolerControl"
         )
 
         self._arrange_tabs()
@@ -1267,6 +1273,7 @@ class MainWindow(QMainWindow):
             "memory": self._memory_tab,
             "power": self._zensmu_tab,
             "lact": self._lact_tab,
+            "fans": self._fans_tab,
         }
 
     def _arrange_tabs(self) -> None:
@@ -1580,6 +1587,7 @@ class MainWindow(QMainWindow):
         self._monitor_tab.stop_monitoring()
         self._hw_monitor_tab.shutdown()
         self._lact_tab.shutdown()
+        self._fans_tab.shutdown()
         if self._msr:
             self._msr.close()
         if self._history_db:

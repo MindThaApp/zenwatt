@@ -35,6 +35,9 @@ This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-cor
 - **LACT tab:** live values, power limit, voltage and clock offsets and fan control for the graphics card, through
   [LACT](https://github.com/ilya-zlobintsev/LACT) if you have it installed. A change goes back by itself unless you
   click Keep.
+- **Fans tab:** speeds of the CPU and case fans, and a fixed speed or a temperature curve for each, through
+  [CoolerControl](https://gitlab.com/coolercontrol/coolercontrol) if you have it installed. Every curve reaches full
+  speed at 90 °C, and **All fans automatic** gives them back to the BIOS.
 - **iGPU tuning tab:** searches the iGPU Curve Optimizer offset with a GPU load and kernel-log monitor (floor -15 by default; lower only behind an explicit opt-in).
 - **Usability:** live clock, temperature and power on the core under test, per-core tables in two columns, mouse wheel never changes a value unless the box was clicked, and the app gets a normal window title bar under sudo.
 
@@ -93,10 +96,11 @@ steps you can also run one at a time:
 | `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
 | `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
 | `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
+| `~/zenwatt/install.sh fans` | CoolerControl, for the Fans tab |
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
   download is for Windows only.
-- **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT or the stress tests; only the pages that
+- **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT, CoolerControl or the stress tests; only the pages that
   need them stop.
 - **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
   Curve Optimizer and power changes.

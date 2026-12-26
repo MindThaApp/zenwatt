@@ -883,6 +883,15 @@ def _qt_gui_app():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_fan_service(monkeypatch):
+    """A CoolerControl service on this machine, and the user's token for it, stay out of every test."""
+    from corecycler.power import coolercontrol
+
+    monkeypatch.setattr(coolercontrol, "PORT", 1)
+    monkeypatch.setattr(coolercontrol, "load_token", lambda: "")
+
+
+@pytest.fixture(autouse=True)
 def _hardware_access_assumed(monkeypatch):
     """Tests run as a normal user on a machine that may or may not have the
     hardware access setup: privileged GUI actions must not open the setup

@@ -142,6 +142,18 @@ sudo systemctl daemon-reload
 
 Then restart the PC once. A run as root does not need this.
 
+### Fans
+
+The Fans tab uses the CoolerControl service. `install.sh fans` adds its package source and installs
+it on Ubuntu and Debian; for other systems see
+[its own guide](https://docs.coolercontrol.org/installation/). Then connect once: in CoolerControl
+open Access > Access Tokens, make a token with write access and paste it into the Fans tab. ZenWatt
+keeps it in `~/.config/corecycler/coolercontrol-token`, readable only by you.
+
+If no fans show up, the board's sensor chip needs a driver. Many Gigabyte boards need the
+out-of-tree [it87](https://github.com/frankcrawford/it87) module. Graphics card fans are on the
+LACT tab instead; set each fan in one place only.
+
 ### Fedora
 
 ```bash

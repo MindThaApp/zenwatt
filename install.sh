@@ -6,6 +6,7 @@
 #   ./install.sh smu        ryzen_smu kernel driver (Curve Optimizer on AMD Ryzen)
 #   ./install.sh app        ZenWatt itself, with its app menu entry
 #   ./install.sh cores      let your login lock a stress test to one core
+#   ./install.sh fans       CoolerControl, for the CPU and case fans
 #   ./install.sh uninstall  remove the app menu entry and the zenwatt command
 set -euo pipefail
 
@@ -19,6 +20,9 @@ ICON="$DATA/icons/hicolor/scalable/apps/corecycler.svg"
 SMU_REPO="https://github.com/amkillam/ryzen_smu.git"
 SMU_REF="${RYZEN_SMU_REF:-d2983668300dd2a598e5a7dc40e71ce0678cc270}"
 SMU_SRC="$DATA/zenwatt/ryzen_smu"
+FANS_REPO="https://apt.coolercontrol.org"
+FANS_KEY="/usr/share/keyrings/coolercontrol-archive-keyring.gpg"
+FANS_LIST="/etc/apt/sources.list.d/coolercontrol.sources"
 CORES_CONF="/etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -127,12 +131,41 @@ install_cores() {
   say "Restart the PC once so the per-core tests can lock to a core."
 }
 
+install_fans() {
+  if [ -x /usr/bin/coolercontrold ]; then
+    if systemctl is-active --quiet coolercontrold; then
+      say "CoolerControl is already installed and running."
+      return
+    fi
+  else
+    say "CoolerControl for the CPU and case fans (asks for your password)"
+    command -v apt-get >/dev/null || die "this step needs apt. See https://docs.coolercontrol.org/installation/"
+    # Its own package source, so it is updated with the rest of the system.
+    local tree=debian
+    if (. /etc/os-release && [[ " ${ID:-} ${ID_LIKE:-} " == *" ubuntu "* ]]); then tree=ubuntu; fi
+    sudo apt-get install -y curl ca-certificates
+    curl -fsSL "$FANS_REPO/coolercontrol-archive-keyring.gpg" | sudo tee "$FANS_KEY.new" >/dev/null
+    [ -s "$FANS_KEY.new" ] || die "CoolerControl's signing key could not be downloaded"
+    sudo chmod 644 "$FANS_KEY.new"
+    sudo mv "$FANS_KEY.new" "$FANS_KEY"
+    printf '%s\n' 'Types: deb' "URIs: $FANS_REPO/$tree" 'Suites: stable' 'Components: main' \
+      "Architectures: $(dpkg --print-architecture)" "Signed-By: $FANS_KEY" | sudo tee "$FANS_LIST" >/dev/null
+    sudo apt-get update
+    sudo apt-get install -y coolercontrol
+  fi
+  sudo systemctl enable --now coolercontrold
+  say "CoolerControl is running. It changes no fan until you set one. Open ZenWatt's Fans tab to connect it."
+}
+
 uninstall_app() {
   rm -f "$LAUNCHER" "$DESKTOP" "$ICON"
   echo "Removed the app menu entry and the zenwatt command."
   echo "Your settings, the ryzen_smu driver and $APP_DIR are still there."
   if [ -f "$CORES_CONF" ]; then
     echo "So is the core locking setting. To remove it: sudo rm $CORES_CONF"
+  fi
+  if [ -x /usr/bin/coolercontrold ]; then
+    echo "So is CoolerControl. Set your fans to automatic first, then: sudo apt remove coolercontrol coolercontrold"
   fi
 }
 
@@ -144,11 +177,13 @@ case "${1:-all}" in
     install_smu
     install_app
     install_cores
+    install_fans || warn "CoolerControl was not installed. ZenWatt works without it, apart from the Fans tab."
     ;;
   deps) install_deps ;;
   smu) install_smu ;;
   app) install_app ;;
   cores) install_cores ;;
+  fans) install_fans ;;
   uninstall) uninstall_app ;;
-  *) die "unknown step '$1' (use: deps, smu, app, cores, uninstall, or nothing for everything)" ;;
+  *) die "unknown step '$1' (use: deps, smu, app, cores, fans, uninstall, or nothing for everything)" ;;
 esac
