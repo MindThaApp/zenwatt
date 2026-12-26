@@ -83,8 +83,8 @@ Read this before using the Curve Optimizer features. Full scope in [SECURITY.md]
 
 ### Ubuntu and Debian
 
-Needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later). Run these as your normal user; the first line is needed because a new
-Ubuntu has no `git`:
+Needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later). Run `install.sh` as your normal
+user, without `sudo`. The first line is there because a new Ubuntu has no `git`:
 
 ```bash
 sudo apt update && sudo apt install -y git

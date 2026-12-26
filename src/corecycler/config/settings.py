@@ -70,7 +70,7 @@ class AppSettings:
     # History
     record_history: bool = True
     record_telemetry: bool = True
-    history_retention_days: int = 90
+    history_retention_days: int = 0  # older runs are deleted at start; 0 keeps everything
     # Notifications
     notify_on_completion: bool = True
     # Curve Optimizer: trust SMU-accepted writes on CPUs whose CO read-back is
@@ -145,6 +145,8 @@ def load_settings() -> AppSettings:
             migrated = _migrated_stop_temp(raw_profiles, data.get("active_profile_idx", 0))
             if migrated is not None:
                 data["tuner_stop_temp_c"] = migrated
+        if data.get("history_retention_days") == 90:
+            data["history_retention_days"] = 0  # the old default, which nobody was told about
         if data.get("work_dir") == "/tmp/corecycler":
             data["work_dir"] = ""
         return AppSettings(**data, profiles=profiles)

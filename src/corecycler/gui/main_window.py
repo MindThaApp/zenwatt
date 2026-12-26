@@ -269,7 +269,11 @@ class MainWindow(QMainWindow):
                 # Purge old runs
                 if self._settings.history_retention_days > 0:
                     cutoff = datetime.now(UTC) - timedelta(days=self._settings.history_retention_days)
-                    self._history_db.purge_before(cutoff.isoformat())
+                    try:
+                        gone = self._history_db.purge_before(cutoff.isoformat())
+                        log.info("Deleted %d runs from before %s, as history_retention_days asks", gone, cutoff.date())
+                    except Exception:  # such as a run a tuning log still points to: the history itself is fine
+                        log.exception("Old runs not deleted")
                 # Check for BIOS version changes
                 self._bios_changed = False
                 self._bios_old = ""

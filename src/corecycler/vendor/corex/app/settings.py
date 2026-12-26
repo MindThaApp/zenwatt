@@ -9,6 +9,7 @@ from pathlib import Path
 from corecycler.config.paths import atomic_write, mkdir_for_user, monitor_config_dir
 
 INTERVALS_S = (0.5, 1.0, 2.0, 5.0)
+KEEP_LONGEST = 365           # days of sensor history, the most the History window offers
 VIEW_MODES = ("list", "hybrid", "dashboard")
 
 
@@ -42,10 +43,16 @@ class Settings:
         path = path or config_dir() / "settings.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return cls()
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            return cls(history_days=KEEP_LONGEST)         # the chosen time is unknown: delete nothing over that
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         s = cls(**known)
+        if type(s.history_days) is not int or s.history_days < 1:
+            s.history_days = KEEP_LONGEST
         if s.interval_s not in INTERVALS_S:
             s.interval_s = 1.0
         if s.view_mode not in VIEW_MODES:

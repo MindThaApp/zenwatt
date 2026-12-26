@@ -31,6 +31,11 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   older sensor history, and says how much goes. No keeps everything.
 - **All fans automatic** asks first, and names the fans and the changes you have
   not applied.
+- Test runs older than 90 days are no longer deleted at every start, which happened
+  without a word. Everything stays until you delete it on the History tab. A
+  `history_retention_days` you set to another number in `settings.json` still works.
+- When the Monitor's settings file cannot be read, sensor history is kept for a year
+  instead of being cut to 30 days.
 - iGPU tuning does not start when the system cannot say for sure which graphics
   are the processor's own. Before, a separate card that was alone could be tested
   in their place on an old kernel.
