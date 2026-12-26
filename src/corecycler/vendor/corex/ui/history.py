@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from corecycler.config.paths import unique_file, user_home
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMessageBox,
     QPushButton,
     QToolButton,
     QVBoxLayout,
@@ -120,9 +121,25 @@ class HistoryDialog(QDialog):
         self.redraw()
 
     def _set_keep(self) -> None:
-        self.keep_days = self.keep.currentData()
+        days = self.keep.currentData()
+        minutes, first = self.recorder.older_than(days)
+        if minutes and not self._may_delete(minutes, first):
+            with QSignalBlocker(self.keep):
+                self.keep.setCurrentIndex(max(0, self.keep.findData(self.keep_days)))
+            return
+        self.keep_days = days
         self.recorder.set_keep_days(self.keep_days)
         self._show_disk()
+
+    def _may_delete(self, minutes: int, first: float) -> bool:
+        amount = f"{minutes} minute{'s' * (minutes != 1)}" if minutes < 120 else f"{minutes // 60:,} hours"
+        since = time.strftime("%Y-%m-%d", time.localtime(first))
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        return QMessageBox.question(
+            self, "Delete history",
+            f"Delete the sensor history older than {self.keep.currentText()}?\n\n"
+            f"That is {amount} of readings of all sensors, the oldest from {since}. This cannot be undone.",
+            yes | no, no) == yes
 
     def _show_disk(self) -> None:
         self.disk.setText(f"   {human_bytes(self.recorder.disk_bytes())} on disk")

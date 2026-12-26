@@ -117,20 +117,27 @@ cd ~/zenwatt && python src/corecycler/main.py
 ### Ubuntu / Debian
 
 ```bash
+sudo apt update && sudo apt install -y git
 git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 ~/zenwatt/install.sh
 ```
 
-Run it as your normal user. It installs the system packages, builds
+Run `install.sh` as your normal user. It installs the system packages, builds
 [ryzen_smu](https://github.com/amkillam/ryzen_smu) through DKMS so kernel updates rebuild it,
 loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
-(`install.sh deps`, `smu`, `app`, `cores`, `fans`), and `install.sh uninstall` removes hardware access,
+(`install.sh deps` first, then `smu`, `app`, `cores`, `fans`), and `install.sh uninstall` removes hardware access,
 the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
 It also says which settings stay: values in force now last until a restart, and ZenSMU and LACT
 go on setting what you saved in them. To stop ZenSMU at start:
 `sudo systemctl disable zensmu-apply.service`.
 The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to a full commit id to build another.
 It is downloaded and built in a folder only root can change.
+
+If the script says to restart the PC, do that before the first per-core test. With Secure Boot on,
+the kernel can refuse the ryzen_smu driver; the script then prints how to enroll its signing key.
+The script installs stress-ng and stressapptest. mprime and y-cruncher are separate downloads, so
+pick stress-ng as the backend if you do not have them. If a terminal does not find `zenwatt`, log
+out and back in once.
 
 ZenWatt runs through XWayland on Wayland desktops, for a normal title bar and a desktop widget
 that can stay on top. That needs `libxcb-cursor0` and the other `libxcb` packages the script
@@ -175,6 +182,7 @@ Both are optional and installed separately; without them only their own pages st
   after sleep and a restart, also when ZenWatt is closed or removed.
 - **Power & Clocks and iGPU Tuning tabs:** install [ZenSMU](https://github.com/brauliobo/zensmu). For use
   without `sudo` its `zensmu` command must be in `/usr/bin` or `/usr/local/bin` and owned by root.
+  iGPU Tuning also needs a graphics load: `sudo apt install vkmark` on Ubuntu and Debian.
 
 ### Fedora
 

@@ -25,6 +25,18 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-26 questions before something is lost)
+
+- Choosing a shorter time under **Keep history for** asks before it deletes the
+  older sensor history, and says how much goes. No keeps everything.
+- **All fans automatic** asks first, and names the fans and the changes you have
+  not applied.
+- iGPU tuning does not start when the system cannot say for sure which graphics
+  are the processor's own. Before, a separate card that was alone could be tested
+  in their place on an old kernel.
+- The install steps for Ubuntu and Debian start with installing git, and say when
+  to restart and what the script does not install.
+
 ### Fixed (2026-12-26 your own power limits are never overwritten)
 
 - After a tuning session, Fmax and power limits are only put back when ZenWatt

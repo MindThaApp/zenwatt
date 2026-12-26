@@ -374,7 +374,7 @@ def own_card() -> gl.Card | None:
     """The processor's own graphics as the load and the kernel log name it."""
     from corecycler.power import igpu_clock
 
-    dev = igpu_clock.IgpuClock().device()
+    dev = igpu_clock.IgpuClock().sure_device()
     if dev is None:
         return None
     try:
@@ -393,10 +393,14 @@ def _graphics_count() -> int:
 
 def card_problem() -> str:
     """Why it could not be proven that the load ran on the right card, or ""."""
+    from corecycler.power import igpu_clock
+
     if own_card() is not None:
         return ""
     if _graphics_count() < 2:
-        return "the processor's own graphics were not found"
+        if igpu_clock.IgpuClock().device() is None:
+            return "the processor's own graphics were not found"
+        return "the system does not say whether this PC's graphics are the processor's own or a separate card"
     return "this PC has several graphics cards, and it cannot be told which graphics are the processor's own"
 
 
@@ -439,10 +443,10 @@ def default_factories(config: IgpuTuneConfig):
     tool = gl.pick_tool(config.load, gl.find_tools(llama_model=config.llama_model))
     if tool is None:
         raise RuntimeError("no GPU load tool available")
-    if wrong := card_problem():
-        raise RuntimeError(wrong)
     card = own_card()
-    device = IgpuClock().device()
+    if card is None:  # never a load whose card is not checked
+        raise RuntimeError(card_problem() or "the processor's own graphics could not be read; try again")
+    device = IgpuClock().sure_device()
 
     def load_factory(mixed: bool):
         return gl.GpuLoad(tool.argv, mixed=mixed, card=card)
@@ -456,7 +460,7 @@ def default_factories(config: IgpuTuneConfig):
             source=source,
             temp_reader=lambda: gm.read_gpu_temp(device),
             temp_limit_c=temp_limit_c,
-            card=card.pci if card else None,
+            card=card.pci,
         )
 
     return load_factory, monitor_factory

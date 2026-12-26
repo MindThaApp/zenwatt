@@ -90,7 +90,14 @@ class Recorder:
             self._purged = now
         self.db.commit()
 
+    def older_than(self, days: int) -> tuple[int, float]:
+        """How many recorded minutes keeping only `days` would delete, and when the first of them was."""
+        count, first = self.db.execute("SELECT COUNT(*), MIN(ts) FROM minutes WHERE ts < ?",
+                                       (int(time.time() - days * 86400),)).fetchone()
+        return count, first or 0.0
+
     def set_keep_days(self, days: int) -> None:
+        """Deletes what is older at once, for good: ask first (see older_than)."""
         self.keep_days = days
         self._purged = 0.0
         self.flush()

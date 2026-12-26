@@ -1,0 +1,74 @@
+"""Keeping the sensor history for a shorter time deletes readings for good, so it asks first."""
+
+from __future__ import annotations
+
+import sys
+import time
+
+import pytest
+
+if not hasattr(sys.modules.get("PySide6", None), "__path__"):
+    pytest.skip("GUI tests require real PySide6", allow_module_level=True)
+
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from corecycler.vendor.corex.app.recorder import Recorder
+from corecycler.vendor.corex.ui.history import HistoryDialog
+
+_app = QApplication.instance() or QApplication([])
+DAY = 86400
+
+
+@pytest.fixture
+def dialog(tmp_path):
+    rec = Recorder(tmp_path / "history.db", keep_days=30)
+    now = int(time.time())
+    for age in (1, 10, 20):
+        rec.db.execute("INSERT INTO minutes (ts, data) VALUES (?, ?)", (now - age * DAY, b""))
+    rec.db.commit()
+    yield HistoryDialog(rec, None, 30)
+    rec.close()
+
+
+def _answer(monkeypatch, button):
+    asked = []
+
+    def question(_parent, _title, text, _buttons, default):
+        asked.append(text)
+        assert default == QMessageBox.StandardButton.No
+        return button
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    return asked
+
+
+def _choose(dialog, days):
+    dialog.keep.setCurrentIndex(dialog.keep.findData(days))
+
+
+def _rows(dialog):
+    return dialog.recorder.db.execute("SELECT COUNT(*) FROM minutes").fetchone()[0]
+
+
+def test_no_keeps_every_reading_and_the_old_choice(dialog, monkeypatch):
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.No)
+    _choose(dialog, 7)
+    oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - 20 * DAY))
+    assert len(asked) == 1 and "older than 7 days" in asked[0] and "cannot be undone" in asked[0]
+    assert "2 minutes" in asked[0] and oldest in asked[0]
+    assert dialog.keep.currentData() == dialog.keep_days == dialog.recorder.keep_days == 30
+    dialog.recorder.set_keep_days(dialog.recorder.keep_days)  # the clean-up that runs every hour
+    assert _rows(dialog) == 3
+
+
+def test_yes_deletes_only_what_is_older(dialog, monkeypatch):
+    _answer(monkeypatch, QMessageBox.StandardButton.Yes)
+    _choose(dialog, 7)
+    assert _rows(dialog) == 1 and dialog.keep_days == dialog.recorder.keep_days == 7
+
+
+@pytest.mark.parametrize("days", [90, 365])
+def test_a_choice_that_deletes_nothing_does_not_ask(dialog, monkeypatch, days):
+    asked = _answer(monkeypatch, QMessageBox.StandardButton.No)
+    _choose(dialog, days)
+    assert not asked and dialog.keep_days == days and _rows(dialog) == 3

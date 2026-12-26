@@ -316,7 +316,31 @@ def test_the_install_command_names_the_real_script(monkeypatch, tmp_path):
 # -- page -------------------------------------------------------------------
 
 
-def test_the_page_shows_fans_and_applies_a_change(tab, service):
+def answer(monkeypatch, button, meanwhile=lambda: None):
+    """Answers every question with ``button``; returns the texts asked."""
+    asked = []
+
+    def question(_parent, _title, text, _buttons, default):
+        asked.append(text)
+        assert default == fans_tab.QMessageBox.StandardButton.No
+        meanwhile()
+        return getattr(fans_tab.QMessageBox.StandardButton, button)
+
+    monkeypatch.setattr(fans_tab.QMessageBox, "question", question)
+    return asked
+
+
+def test_a_fan_that_goes_away_during_the_question_is_skipped(tab, service, monkeypatch):
+    service.settings = {"fan1": {"speed_fixed": 50}, "fan2": {"speed_fixed": 60}}
+    opened(tab)
+    key = next(k for k in tab._boxes if "fan1" in k)
+    answer(monkeypatch, "Yes", lambda: tab._boxes.pop(key).setParent(None))
+    tab.auto_btn.click()
+    wait(lambda: not tab._applying)
+    assert service.settings == {"fan1": {"speed_fixed": 50}}
+
+
+def test_the_page_shows_fans_and_applies_a_change(tab, service, monkeypatch):
     box = opened(tab)
     fan1 = box["fan1"]
     assert fan1.title() == "Fan 1" and fan1.now.text() == "1,566 RPM  ·  26%"
@@ -336,6 +360,12 @@ def test_the_page_shows_fans_and_applies_a_change(tab, service):
     assert not tab.apply_btn.isEnabled() and tab.auto_btn.isEnabled()
 
     pick(box["fan2"], cc.FIXED)  # not applied: dropped by the next button
+    asked = answer(monkeypatch, "No")
+    tab.auto_btn.click()
+    assert "Give Fan 1 back" in asked[0] and "dropped too: Rear." in asked[0]
+    assert service.settings == {"fan1": {"speed_fixed": 70}} and not tab._applying
+    assert box["fan2"].mode.currentData() == cc.FIXED and box["fan2"].edited
+    answer(monkeypatch, "Yes")
     tab.auto_btn.click()
     wait(lambda: not service.settings and not tab._applying and not tab._reading)
     assert box["fan2"].mode.currentData() == cc.AUTO
@@ -541,6 +571,7 @@ def test_all_automatic_right_after_apply_leaves_no_fan_out(tab, service, monkeyp
     wait(lambda: tab.status.text() == fans_tab.KEPT)
     pick(box["fan1"], cc.AUTO)
     assert box["fan1"].edited
+    answer(monkeypatch, "Yes")
     tab.auto_btn.click()
     wait(lambda: not tab._applying)
     assert service.settings == {}

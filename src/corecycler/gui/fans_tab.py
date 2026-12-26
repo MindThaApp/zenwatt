@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -456,10 +457,25 @@ class FansTab(ServicePage):
         self._apply([(b.fan, b.plan()) for b in boxes], [text for b in boxes if (text := b.problem())])
 
     def _all_auto(self) -> None:
-        boxes = [b for b in self._boxes.values() if b.fan.controllable]
+        driven = {k: b for k, b in self._boxes.items() if b.fan.controllable and b.fan.plan.mode != cc.AUTO}
+        edited = {k: b for k, b in self._boxes.items() if b.edited}
+        if not driven or self._applying or not self._may_reset(list(driven.values()), list(edited.values())):
+            return
+        # A reading may have come in while the question was open: only fans it named, and still there.
+        boxes = [b for k, b in self._boxes.items() if k in driven or k in edited]
         for box in boxes:
             box.drop_changes()
         self._apply([(b.fan, cc.Plan()) for b in boxes if b.fan.plan.mode != cc.AUTO], [])
+
+    def _may_reset(self, driven: list[FanBox], edited: list[FanBox]) -> bool:
+        text = (
+            f"Give {', '.join(b.fan.name for b in driven)} back to the BIOS?\n\n"
+            "The speeds and curves set now are not kept here. To use them again you have to set them again."
+        )
+        if edited:
+            text += f"\n\nChanges you have not applied are dropped too: {', '.join(b.fan.name for b in edited)}."
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        return QMessageBox.question(self, "All fans automatic", text, yes | no, no) == yes
 
     def _apply(self, work: list[tuple[cc.Fan, cc.Plan]], wrong: list[str]) -> None:
         if not work or self._applying:

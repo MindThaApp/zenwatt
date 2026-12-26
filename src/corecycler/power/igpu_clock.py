@@ -37,11 +37,26 @@ class IgpuClock:
         """Device dir of the processor's own graphics (amdgpu), whether or not its
         clock can be set; never a separate graphics card's. Where the kernel does
         not say which it is, only a device that is alone counts."""
-        own, unknown = [], []
+        own, unknown, _ = self._sorted()
+        if own:
+            return next((d for d in own if (d / _OD).is_file()), own[0])
+        return unknown[0] if len(unknown) == 1 else None
+
+    def sure_device(self) -> Path | None:
+        """:meth:`device` only when the kernel proves that it is the processor's own.
+        One that is alone may still be a separate card, with the processor's own
+        graphics switched off or missing; a test there would say nothing."""
+        own, unknown, kernel_marks_cards = self._sorted()
+        return self.device() if own or (kernel_marks_cards and len(unknown) == 1) else None
+
+    def _sorted(self) -> tuple[list[Path], list[Path], bool]:
+        """The processor's own graphics, the devices the kernel does not tell apart, and
+        whether this kernel gives separate cards a board_info (then the others are no cards)."""
+        own, unknown, marks = [], [], False
         try:
             cards = sorted(self._base.glob("card[0-9]*"))
         except OSError:
-            return None
+            return own, unknown, marks
         for card in cards:
             dev = card / "device"
             try:
@@ -53,9 +68,8 @@ class IgpuClock:
             card_kind = is_graphics_card(dev)
             if card_kind is not True:
                 (own if card_kind is False else unknown).append(dev)
-        if own:
-            return next((d for d in own if (d / _OD).is_file()), own[0])
-        return unknown[0] if len(unknown) == 1 else None
+            marks = marks or (dev / "board_info").exists()
+        return own, unknown, marks
 
     def find(self) -> Path | None:
         """:meth:`device` when its clock can be set (pp_od_clk_voltage)."""

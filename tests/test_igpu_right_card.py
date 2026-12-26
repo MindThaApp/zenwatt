@@ -28,7 +28,8 @@ def cards(tmp_path, monkeypatch):
             (drm / name).mkdir(parents=True)
             (drm / name / "device").symlink_to(dev)
     monkeypatch.setattr(igpu_clock, "_DRM", drm)
-    monkeypatch.setattr(igpu_clock.IgpuClock, "device", lambda _s: drm / "card0" / "device")
+    for name in ("device", "sure_device"):
+        monkeypatch.setattr(igpu_clock.IgpuClock, name, lambda _s: drm / "card0" / "device")
     return drm
 
 
@@ -138,7 +139,8 @@ def test_the_card_comes_from_the_processors_own_graphics(cards):
 
 
 def test_tuning_does_not_start_when_the_card_cannot_be_told_apart(cards, monkeypatch):
-    monkeypatch.setattr(igpu_clock.IgpuClock, "device", lambda _s: None)
+    for name in ("device", "sure_device"):
+        monkeypatch.setattr(igpu_clock.IgpuClock, name, lambda _s: None)
     assert "which graphics" in igt.card_problem()
     (cards / "renderD129" / "device").unlink()
     (cards / "renderD129").rmdir()
@@ -218,3 +220,25 @@ def test_the_card_that_can_be_told_or_is_alone_is_found(tmp_path, own_kind):
     own = _card(tmp_path, 1, kind=own_kind, clock=True)
     _card(tmp_path, 0, kind=1, clock=True)
     assert igpu_clock.IgpuClock(tmp_path / "drm").find() == own and _script_finds(tmp_path) == str(own)
+
+
+@pytest.mark.parametrize("beside", [None, 1])
+def test_a_card_that_is_only_guessed_is_never_tested(tmp_path, monkeypatch, beside):
+    """The processor's own graphics are switched off, and an old kernel does not say what the card is."""
+    dev = _card(tmp_path, 0, kind=None, clock=True)
+    (dev / "vendor").write_text("0x1002\n")
+    (dev / "device").write_text("0x67df\n")
+    if beside is not None:
+        _card(tmp_path, 1, kind=beside, clock=True)
+    monkeypatch.setattr(igpu_clock, "_DRM", tmp_path / "drm")
+    assert igpu_clock.IgpuClock().device() == dev  # enough for its clock, not for a test result
+    assert igt.own_card() is None and "own" in igt.card_problem()
+    monkeypatch.setattr(gl, "pick_tool", lambda *_a: gl.LoadTool("vkmark", "/bin/true", ("/bin/true",)))
+    with pytest.raises(RuntimeError, match="own"):
+        igt.default_factories(igt.IgpuTuneConfig())
+
+
+def test_the_other_graphics_are_the_processors_when_the_kernel_marks_cards(tmp_path):
+    own = _card(tmp_path, 0, kind=None, clock=False)
+    (_card(tmp_path, 1, kind=None, clock=True) / "board_info").write_text("type : cem\n")
+    assert igpu_clock.IgpuClock(tmp_path / "drm").sure_device() == own

@@ -83,15 +83,18 @@ Read this before using the Curve Optimizer features. Full scope in [SECURITY.md]
 
 ### Ubuntu and Debian
 
-Needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later). Run these as your normal user, without `sudo`:
+Needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later). Run these as your normal user; the first line is needed because a new
+Ubuntu has no `git`:
 
 ```bash
+sudo apt update && sudo apt install -y git
 git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 ~/zenwatt/install.sh
 ```
 
-Then open **ZenWatt** from your app menu. The script asks for your password when it needs it, and runs five
-steps you can also run one at a time (`uninstall` undoes them):
+Restart the PC if the script asks for it: until then the per-core tests refuse to start. Then open **ZenWatt**
+from your app menu. The script asks for your password when it needs it, and runs five steps. You can also run
+them one at a time, `deps` first:
 
 | Command | Installs |
 |---|---|
@@ -104,6 +107,11 @@ steps you can also run one at a time (`uninstall` undoes them):
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
   download is for Windows only.
+- **First test:** the script installs stress-ng and stressapptest, not mprime, which is the first choice in the
+  list. Pick **stress-ng** as the backend, or install mprime yourself.
+- **Not installed by the script:** ZenSMU (Power & Clocks and iGPU Tuning), a graphics load such as vkmark (iGPU
+  Tuning) and LACT. See [Graphics card and power limits](docs/installation.md#graphics-card-lact-and-power-limits-zensmu).
+- **`zenwatt: command not found`:** log out and back in once, so your terminal sees the new command.
 - **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT, CoolerControl or the stress tests; only the pages that
   need them stop.
 - **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
