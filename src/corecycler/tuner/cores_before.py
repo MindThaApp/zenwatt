@@ -216,15 +216,19 @@ class CoresBefore(BootRecord):
 
     def limited(self, values: dict[int, int]) -> None:
         """These values were set again, but proven only under a session's own
-        limits, which sleep resets: after the next sleep the cores go to stock."""
+        limits, which sleep resets. After the next sleep the cores go to their
+        recorded value from before the tuning, else to stock."""
         if not values:
             return
+        if self.slept():
+            self.woke()  # these values are from after that sleep
         rec = self.load() or {"boot_id": self._boot_id(), "asleep": self._asleep_s(), "before": {}}
+        first = {c: v for c, v in _ints(rec.get("first")).items() if c in values}
         self._try_save(
             {
                 **rec,
                 "wrote": {**self._wrote(rec, all_cores=True), **{c: [v] for c, v in values.items()}},
-                "before": {**_ints(rec["before"]), **dict.fromkeys(values, 0)},
+                "before": {**dict.fromkeys(values, 0), **_ints(rec["before"]), **first},
                 "finished": sorted(self._finished(rec) | values.keys()),
                 "first": {c: v for c, v in _ints(rec.get("first")).items() if c not in values},
             }

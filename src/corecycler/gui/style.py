@@ -9,6 +9,7 @@ value freezes it at import time and a scheme change is then never seen.
 from __future__ import annotations
 
 import contextlib
+import gc
 import os
 import re
 import stat
@@ -520,8 +521,27 @@ def theme_choices() -> list[tuple[str, str, str]]:
     return out
 
 
+@contextlib.contextmanager
+def _no_collection():
+    """Qt restyles from a list of all widgets, and crashes when Python's garbage
+    collector deletes a closed window on that list meanwhile. So collect first."""
+    was_on = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
+
+
 def apply_theme(app, name: str) -> None:
     """Switch the whole app to a named theme (or back to System) right now."""
+    with _no_collection():
+        _apply_theme(app, name)
+
+
+def _apply_theme(app, name: str) -> None:
     if name != themes.SYSTEM and name not in themes.THEMES:
         name = themes.SYSTEM
     _state["name"] = name

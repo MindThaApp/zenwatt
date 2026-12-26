@@ -35,6 +35,8 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   always saying that they were left as they are.
 - Restore last known good sets values that were proven under a session's own
   limits only until the PC sleeps, because sleep resets those limits.
+- Switching the theme could crash ZenWatt when a closed window was cleaned up at
+  that moment.
 - The power split and iGPU tuning say which graphics they mean, and the desktop
   widget tells two graphics cards apart.
 - When you change one power box, the other two take the limits in force when you

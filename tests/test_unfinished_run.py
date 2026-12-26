@@ -447,6 +447,20 @@ def test_restore_after_panic_during_a_session_with_its_own_limits(pc, monkeypatc
     assert boot_profile.apply_co("resume", BOOT, lambda: after) == 0 and after.sent == [{0: 0 if own else -29}]
 
 
+def test_values_restored_after_a_sleep_stay_until_the_next_one(monkeypatch):
+    from corecycler import panic
+
+    record = _run({0: -7, 1: -7}, {0: -29, 1: -29})
+    record.end([0, 1], keep=True)
+    _sleep(monkeypatch)
+    smu = MagicMock(set_co_offset=lambda _c, _v: True, dry_run=False)
+    assert panic._apply_offsets({0: -29, 1: -29}, smu, None, {0, 1})[0]
+    after = Remembering({0: -29, 1: -29})
+    assert record.earlier({0: -29, 1: -29}) == {} and record.settle(after) == {}
+    monkeypatch.setattr(CoresBefore, "_asleep_s", lambda _s: 2e9)
+    assert record.settle(after) == {0: -7, 1: -7}
+
+
 def test_agreeing_to_higher_limits_does_not_cover_unreadable_ones(pc, monkeypatch):  # noqa: F811
     eng, calls = _paused(pc, monkeypatch, _values(88), (None, _values(45)[1]))
     eng.limits_approved = True
