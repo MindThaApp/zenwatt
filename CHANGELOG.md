@@ -9,6 +9,16 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Fixed (2026-12-26 questions before something is lost)
+
+- Choosing a shorter time under **Keep history for** asks before it deletes the
+  older sensor history, and says how much goes. No keeps everything.
+- When the sensor history cannot be changed, for example because it is locked, a
+  shorter time to keep it is not taken over, nothing is deleted and a message says why.
+- Test runs older than 90 days are no longer deleted at every start, which happened
+  without a word. Everything stays until you delete it on the History tab. A
+  `history_retention_days` you set to another number in `settings.json` still works.
+
 ### Fixed (2026-12-26 your own power limits are never overwritten)
 
 - After a tuning session, Fmax and power limits are only put back when ZenWatt
