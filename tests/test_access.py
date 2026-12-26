@@ -1234,7 +1234,7 @@ class TestDialog:
         [
             (5, "version 5 is installed", True),
             (h.HELPER_VERSION, f"a different copy of version {h.HELPER_VERSION}", False),
-            (None, "another version is installed", False),
+            (None, "another version is installed", True),
         ],
     )
     def test_the_update_says_what_is_installed_and_what_can_fail(self, app, installed, says, cards):
@@ -1242,6 +1242,7 @@ class TestDialog:
         assert says in text and "can be refused" in text
         assert ("separate graphics cards" in text) is cards
         assert ("used at boot" in text) is cards
+        assert ("An older one" in text) is (installed is None)  # which it is, is not known
         text = ad.update_intro(_state(**{**READY, "helper_current": False, "installed_version": 7}))
         assert "separate graphics cards" in text and "used at boot" not in text
 

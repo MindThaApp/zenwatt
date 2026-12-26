@@ -51,6 +51,12 @@ WRONG_CARD = (
     "Not set: the installed hardware access helper is an older version, which can limit a separate graphics card "
     "at boot instead of the processor's graphics. Install the hardware access update first."
 )
+UNKNOWN_CARD = (
+    "Not set: ZenWatt cannot tell which version of the hardware access helper is installed. An older one can limit a "
+    "separate graphics card at boot instead of the processor's graphics. Install the hardware access update first."
+)
+INCOMPLETE = "Not set: the hardware access setup is not complete. Set it up again first."
+CARD_REFUSALS = (WRONG_CARD, UNKNOWN_CARD, INCOMPLETE)  # all solved in the Hardware access window
 _TARGET_LINE = re.compile(r"^TARGET=(auto|[1-9][0-9]{0,4})$", re.M)
 
 
@@ -161,19 +167,25 @@ class IgpuBoot(SystemdManaged):
         except (OSError, ValueError) as e:
             return False, str(e)
 
-    def helper_takes_any_card(self) -> bool:
-        """True when the installed helper would write a boot script that takes the first AMD card it
-        finds. A helper whose version cannot be read counts as one."""
+    def card_refusal(self) -> str:
+        """Why the installed helper may not write the boot script, or an empty string. An older one's
+        takes the first AMD card it finds; one whose version is not known counts as such."""
         if not self._via_helper():
-            return False
+            return ""
         from corecycler import access
 
         try:
             st = access.detect()
         except Exception as e:
             log.info("hardware access state unreadable: %s", e)
-            return True
-        return not st.helper_current and (st.installed_version or 0) < OWN_GRAPHICS_ONLY
+            return UNKNOWN_CARD
+        if st.helper_current:
+            return ""
+        if not st.helper_installed:
+            return INCOMPLETE
+        if st.installed_version is None:
+            return UNKNOWN_CARD
+        return WRONG_CARD if st.installed_version < OWN_GRAPHICS_ONLY else ""
 
     def enable(self, mhz: object, check_minutes: object = 5) -> tuple[bool, str]:
         """Install the startup cap and its re-check: one helper run (one password)."""
@@ -203,8 +215,8 @@ class IgpuBoot(SystemdManaged):
             or not (0 <= check_minutes <= MAX_CHECK_MIN)
         ):
             return False, f"Check interval must be 0 to {MAX_CHECK_MIN} minutes"
-        if self.helper_takes_any_card():
-            return False, WRONG_CARD
+        if refusal := self.card_refusal():
+            return False, refusal
         for p in self._all_paths():
             if (p.exists() or p.is_symlink()) and not self._ours(p):
                 return False, f"{p} exists and is not managed by ZenWatt; not overwriting"

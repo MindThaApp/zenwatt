@@ -89,6 +89,11 @@ def update_intro(state: access.AccessState) -> str:
     else:
         have = f"version {installed}" if installed else "another version"
         what = f"This ZenWatt needs version {own} of the hardware access helper, but {have} is installed."
+    if installed is None:
+        what += (
+            " An older one also lets your programs change the clocks of separate graphics cards, and an iGPU clock "
+            "limit used at boot can land on such a card; the update corrects both."
+        )
     if installed and installed < CARDS_TAKEN_BACK:
         what += (
             " The installed one also lets your programs change the clocks of separate graphics cards; the update "

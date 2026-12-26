@@ -52,7 +52,7 @@ from corecycler.power.boot_profile import (
     co_skip_note,
     summary_text,
 )
-from corecycler.power.igpu_boot import WRONG_CARD, BootStatus, IgpuBoot, enforced_text
+from corecycler.power.igpu_boot import CARD_REFUSALS, BootStatus, IgpuBoot, enforced_text
 from corecycler.power.igpu_clock import IgpuClock, IgpuClockState
 from corecycler.power.limits_ranges import FMAX_MAX_MHZ, FMAX_MIN_MHZ, WATTS_MAX, WATTS_MIN
 from corecycler.power.zensmu import (
@@ -775,7 +775,7 @@ class ZenSmuTab(QWidget):
             return
         ok, msg = self._igpu_boot.enable(boot.mhz, 0)
         self._say(msg)
-        if msg == WRONG_CARD:
+        if msg in CARD_REFUSALS:
             access_dialog.offer_update(self, "Stop re-applying", msg, "change a boot service")
         if ok:
             self._boot = boot._replace(check_minutes=0)
@@ -1243,7 +1243,7 @@ class ZenSmuTab(QWidget):
                 smu=smu,
                 allow_extreme=past is not None,
             )
-            if res.failed and res.failed[1] in (HELPER_TOO_OLD, WRONG_CARD):
+            if res.failed and res.failed[1] in (HELPER_TOO_OLD, *CARD_REFUSALS):
                 self._say(res.failed[1])
                 access_dialog.offer_update(self, "Use at boot", res.failed[1], "use this profile at boot")
                 return False
@@ -1251,6 +1251,9 @@ class ZenSmuTab(QWidget):
             self._boot = self._igpu_boot.status()
             self._drift_off = False
             self._refresh_slow()
+            if res.needs_access:
+                left = "The earlier boot settings could not be put back with the hardware access that is installed."
+                access_dialog.offer_update(self, "Use at boot", left, "use a profile at boot")
             return res.ok
 
         self._guarded(write, new_fmax=new_fmax, new_igpu=extras.igpu_max_mhz if extras else None)

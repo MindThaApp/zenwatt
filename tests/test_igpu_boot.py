@@ -441,21 +441,30 @@ def test_header_says_the_target_follows_the_applied_profile():
 # -- an older helper's boot script takes the first AMD card --------------------
 
 
-def _installed(monkeypatch, version, current=False):
+def _installed(monkeypatch, version, current=False, complete=True):
     from corecycler import access
 
     monkeypatch.setattr(igpu_boot.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(access, "use_helper", lambda root=None: Path("/usr/local/lib/zenwatt/zenwatt-hw"))
-    state = SimpleNamespace(helper_current=current, installed_version=version)
+    state = SimpleNamespace(helper_installed=complete, helper_current=current, installed_version=version)
     monkeypatch.setattr(access, "detect", lambda: state)
 
 
-@pytest.mark.parametrize("version", [None, 2, 6])
-def test_no_boot_limit_through_a_helper_that_can_take_the_wrong_card(monkeypatch, version):
-    _installed(monkeypatch, version)
+@pytest.mark.parametrize(
+    ("version", "complete", "says"),
+    [
+        (2, True, "is an older version"),
+        (6, True, "is an older version"),
+        (None, True, "cannot tell which version"),
+        (None, False, "setup is not complete"),
+    ],
+)
+def test_no_boot_limit_through_a_helper_that_can_take_the_wrong_card(monkeypatch, version, complete, says):
+    _installed(monkeypatch, version, complete=complete)
     run = Runner()
     for minutes in (5, 0):
-        assert IgpuBoot(Path("/"), run).enable(2400, minutes) == (False, igpu_boot.WRONG_CARD)
+        ok, text = IgpuBoot(Path("/"), run).enable(2400, minutes)
+        assert not ok and says in text and text in igpu_boot.CARD_REFUSALS
     assert run.calls == []
 
 
@@ -464,17 +473,17 @@ def test_no_boot_limit_when_the_installed_helper_cannot_be_read(monkeypatch):
 
     _installed(monkeypatch, 8)
     monkeypatch.setattr(access, "detect", lambda: 1 / 0)
-    assert IgpuBoot(Path("/"), Runner()).helper_takes_any_card()
+    assert "cannot tell which version" in IgpuBoot(Path("/"), Runner()).card_refusal()
 
 
 @pytest.mark.parametrize(("version", "current"), [(7, False), (8, False), (99, False), (None, True)])
 def test_helpers_that_know_the_right_card_are_used(monkeypatch, version, current):
     _installed(monkeypatch, version, current)
-    assert not IgpuBoot(Path("/"), Runner()).helper_takes_any_card()
+    assert IgpuBoot(Path("/"), Runner()).card_refusal() == ""
 
 
 def test_as_root_the_apps_own_script_is_used(tmp_path):
-    assert not IgpuBoot(tmp_path, Runner()).helper_takes_any_card()
+    assert IgpuBoot(tmp_path, Runner()).card_refusal() == ""
 
 
 @pytest.mark.parametrize("card_first", [True, False])
@@ -511,7 +520,7 @@ def test_use_at_boot_stops_before_anything_is_written(tmp_path, extras, refused)
     toml = tmp_path / "p.toml"
     toml.write_text("")
     igpu, clocks = MagicMock(), MagicMock()
-    igpu.helper_takes_any_card.return_value = True
+    igpu.card_refusal.return_value = igpu_boot.WRONG_CARD
     clocks.helper_too_old.return_value = False
     persist = MagicMock(return_value=(True, "ok"))
     ex = zp.Extras(igpu_set=extras[0], igpu_max_mhz=extras[1])

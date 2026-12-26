@@ -155,6 +155,7 @@ class Steps:
     failed: tuple[str, str] | None = None
     skipped: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    needs_access: bool = False  # what failed is solved in the Hardware access window
 
     @property
     def ok(self) -> bool:
@@ -412,10 +413,10 @@ def set_boot(
         res.skipped = steps
         return res
     if extras.igpu_set and extras.igpu_max_mhz is not None:
-        from corecycler.power.igpu_boot import WRONG_CARD
+        from corecycler.power.igpu_boot import CARD_REFUSALS
 
-        if getattr(igpu_boot, "helper_takes_any_card", lambda: False)() is True:
-            res.failed = ("Hardware access", WRONG_CARD)
+        if (refusal := getattr(igpu_boot, "card_refusal", str)()) in CARD_REFUSALS:
+            res.failed = ("Hardware access", refusal)
             res.skipped = steps
             return res
     if co:
@@ -484,7 +485,13 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
         error = _restore_boot(igpu_boot, boot_profile, spec, old_igpu, old_boot, had_units, smu)
         name, why = res.failed
         if error:
-            why += f". The earlier boot settings could not be put back ({error}): use a profile at boot again"
+            from corecycler.power.boot_profile import HELPER_TOO_OLD
+            from corecycler.power.igpu_boot import CARD_REFUSALS
+
+            res.needs_access = any(text in error for text in (HELPER_TOO_OLD, *CARD_REFUSALS))
+            first = "open Hardware access to solve this, then " if res.needs_access else ""
+            error = error.replace(" Nothing was changed.", "")  # true for its own step only
+            why += f". The earlier boot settings could not be put back ({error}): {first}use a profile at boot again"
         else:
             why += ". The earlier boot settings were put back"
             res.applied = []

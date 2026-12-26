@@ -247,6 +247,46 @@ def test_a_failed_use_at_boot_puts_the_earlier_profile_back(tmp_path, restorable
         assert "could not be put back" in res.message() and "use a profile at boot again" in res.message()
 
 
+def _undo_refused(tmp_path, tab=None):
+    """A profile that turns the startup cap off, then a later step fails; the old helper may not set it again."""
+    from corecycler.power.igpu_boot import WRONG_CARD
+
+    igpu_boot = tab._igpu_boot if tab else MagicMock()
+    igpu_boot.card_refusal.return_value = WRONG_CARD
+    igpu_boot.status.return_value = BootStatus(True, 2900, 5)
+    igpu_boot.disable.side_effect = lambda: (
+        setattr(igpu_boot.status, "return_value", BootStatus(False, None, 5)) or (True, "ok")
+    )
+    igpu_boot.enable.side_effect = lambda *_a: (False, WRONG_CARD)
+    return igpu_boot, _profile(tmp_path / "profiles", "new", Extras(4400, None))
+
+
+def test_an_undo_the_old_helper_refuses_says_what_to_do_first(tmp_path):
+    igpu_boot, new = _undo_refused(tmp_path)
+    bp = BootProfile(tmp_path / "root", Runner())
+    text = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC).message()
+    assert "cancelled" in text and "could not be put back" in text
+    assert "open Hardware access to solve this, then use a profile at boot again" in text
+
+
+def test_tab_an_undo_the_old_helper_refuses_offers_the_update(tab, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    _, new = _undo_refused(tmp_path, tab)
+    _select(tab, new)
+    tab._zen.run_write.side_effect = lambda *a, preview=False, **k: (preview, "plan" if preview else "cancelled")
+    with (
+        patch(YES, return_value=QMessageBox.StandardButton.Yes),
+        patch("corecycler.service_install.current_spec", return_value=SPEC),
+        patch("corecycler.gui.zensmu_tab.access_dialog.offer_update") as offer,
+        patch.object(tab, "_say") as say,
+    ):
+        tab._use_at_boot()
+    assert "could not be put back" in say.call_args_list[-1].args[0]  # the whole story stays in the status line
+    offer.assert_called_once()
+    assert "could not be put back" in offer.call_args.args[2] and not tab._boot.enabled
+
+
 def test_boot_profile_refuses_a_foreign_file(tmp_path):
     conf = tmp_path / "etc/corecycler/boot-profile.conf"
     conf.parent.mkdir(parents=True)
