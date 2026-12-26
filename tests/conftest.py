@@ -973,3 +973,22 @@ def _no_real_leftover_clean_up(monkeypatch):
     monkeypatch.setattr(containment, "stop_scope", lambda *a, **k: None)
     monkeypatch.setattr(igpu_tuner, "_set_cap", lambda mhz: (False, "not in tests"))
     monkeypatch.setattr(igpu_tuner, "_reset_cap", lambda: (False, "not in tests"))
+
+
+@pytest.fixture(autouse=True)
+def _engines_end_with_their_test(monkeypatch):
+    """A tuner step still queued in Qt when a test ends must not run in the next
+    test that has an event loop: its database is closed by then."""
+    from corecycler.tuner.engine import TunerEngine
+
+    made = []
+    real = TunerEngine.__init__
+
+    def tracked(self, *args, **kwargs):
+        made.append(self)
+        real(self, *args, **kwargs)
+
+    monkeypatch.setattr(TunerEngine, "__init__", tracked)
+    yield
+    for engine in made:
+        engine._abort_requested = True

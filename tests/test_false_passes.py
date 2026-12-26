@@ -570,3 +570,17 @@ def test_rapid_transition_faults_keep_their_kind():
     assert got[0][3] == "startup"
 
 
+
+
+def test_a_table_helper_that_is_being_cleared_away_ignores_events():
+    """Its error would reach the crash handler, which stops the running test."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from corecycler.gui.widgets.fit import _Fit
+
+    view = QPlainTextEdit()
+    fit = _Fit(view, None)
+    del fit.__dict__["view"]
+    assert fit.eventFilter(view, QEvent(QEvent.Type.EnabledChange)) is False
+    fit.view = view

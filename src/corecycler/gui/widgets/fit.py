@@ -208,6 +208,8 @@ class _Fit(QObject):
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
         t = event.type()
+        if "view" not in self.__dict__:  # an event while Python is clearing it away
+            return False
         if obj is self.view:
             if t == QEvent.Type.Resize:
                 self.place_handle()
