@@ -45,9 +45,26 @@ class CoReapplier:
             self._thread.join(timeout=5)
             self._thread = None
 
+    def _send(self) -> bool:
+        from corecycler import service
+        from corecycler.tuner.cores_before import CoresBefore
+
+        record = CoresBefore()
+        if not record.slept():
+            return self._smu.reapply_shadow()
+        lock = service.acquire_tuner_lock()
+        if lock is None:
+            log.info("CO re-apply left out: a run holds the cores and has not set them again since the sleep")
+            return True
+        try:
+            record.settle(self._smu)
+            return self._smu.reapply_shadow()
+        finally:
+            lock.unlock()
+
     def run_once(self) -> bool:
         try:
-            ok = self._smu.reapply_shadow()
+            ok = self._send()
         except Exception:
             log.exception("CO re-apply failed")
             return False

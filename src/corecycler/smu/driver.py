@@ -17,6 +17,7 @@ import struct
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .commands import (
     CPUGeneration,
@@ -28,12 +29,22 @@ from .commands import (
     encode_pbo_scalar_arg,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
 log = logging.getLogger(__name__)
 
 SMU_BATCH_MAX = 64  # commands per helper call (zenwatt-hw smu-batch)
 SYSFS_BASE = Path("/sys/kernel/ryzen_smu_drv")
 
 BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
+
+
+# How long offsets last, for the texts that say so.
+CO_RESETS = (
+    "reset when the PC restarts. Sleep resets them too, unless a profile used at boot that has "
+    "per-core Curve Optimizer values sets them again"
+)
 
 
 def default_shadow_path() -> Path:
@@ -68,14 +79,17 @@ def clear_shadow_file(path: Path | None = None) -> bool:
 
 def read_shadow_file(path: Path | None = None) -> dict[int, int]:
     """The shadow's values for this boot ({} when absent, stale or unreadable)."""
-    path = path or default_shadow_path()
+    return _recorded(path or default_shadow_path()) or {}
+
+
+def _recorded(path: Path) -> dict[int, int] | None:
     try:
         data = json.loads(path.read_text())
         if not isinstance(data, dict) or not data.get("boot_id") or data.get("boot_id") != _read_boot_id():
-            return {}
+            return None
         return {int(k): int(v) for k, v in data.get("offsets", {}).items()}
     except (OSError, ValueError, TypeError, AttributeError):
-        return {}
+        return None
 
 
 def _read_boot_id(path: Path = BOOT_ID_PATH) -> str:
@@ -597,14 +611,19 @@ class RyzenSMU:
             self._shadow = offsets
         log.info("Loaded CO shadow for this boot: %s", offsets)
 
-    def _save_shadow(self) -> None:
-        """Persist the shadow atomically. A failed save is logged, never
-        raised: the hardware write it records has already succeeded."""
+    def _save_shadow(self, written: Iterable[int] = ()) -> None:
+        """Persist the shadow atomically. ``written``: the cores just set. A
+        failed save is logged, never raised: the hardware write it records has
+        already succeeded."""
+        from corecycler.engine.execution import _suspended_seconds
         from corecycler.config.paths import atomic_write, mkdir_for_user
 
         path = self._shadow_file()
+        others = {c for c, v in (self.recorded_co() or {}).items() if v and self._shadow.get(c)} - set(written)
+        at = self._recorded_asleep() if others else None
         data = {
             "boot_id": _read_boot_id(),
+            "asleep": _suspended_seconds() if at is None else at,
             "offsets": {str(k): v for k, v in sorted(self._shadow.items())},
         }
         try:
@@ -613,6 +632,35 @@ class RyzenSMU:
         except OSError as exc:
             log.warning("Could not persist CO shadow to %s: %s", path, exc)
         self._shadow_mtime = _mtime(path)
+
+    def _record_verified(self, values: dict[int, int]) -> None:
+        """Outside trust mode: keep what the chip took, only to send it again after sleep."""
+        if values:
+            with self._smu_lock:
+                self._shadow = {**(self.recorded_co() or {}), **values}
+                self._shadow_loaded = True
+                self._save_shadow(values)
+
+    def recorded_co(self) -> dict[int, int] | None:
+        """What this app last wrote per core this boot; None when it wrote nothing."""
+        return _recorded(self._shadow_file())
+
+    def co_from_before_sleep(self) -> bool:
+        """The recorded values were set before the PC slept, which resets them, and not all sent since."""
+        from corecycler.engine.execution import _suspended_seconds
+
+        if not any((self.recorded_co() or {}).values()):
+            return False
+        at = self._recorded_asleep()
+        return at is not None and _suspended_seconds() - at > 1
+
+    def _recorded_asleep(self) -> float | None:
+        """How long the PC had slept in all when every recorded value was last on the chip."""
+        try:
+            at = json.loads(self._shadow_file().read_text())["asleep"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return at if isinstance(at, int | float) else None
 
     def clear_shadow(self) -> None:
         """Forget every recorded value (all cores count as stock), so the
@@ -627,14 +675,17 @@ class RyzenSMU:
         loaded or wrote it (a panic run clears it from outside)."""
         mtime = _mtime(self._shadow_file())
         if mtime is not None and mtime != self._shadow_mtime:
-            log.info("CO shadow changed on disk — reloading it before re-applying")
+            log.info("CO shadow changed on disk — reloading it")
             with self._smu_lock:
                 self._shadow = {}
             self._load_shadow()
 
     def shadow_offsets(self) -> dict[int, int]:
         """Copy of the CO values this app last wrote per core this boot."""
+        if not self._trust_writes:
+            return self.recorded_co() or {}
         with self._smu_lock:
+            self._reload_shadow_if_changed()
             return dict(self._shadow)
 
     @property
@@ -642,17 +693,15 @@ class RyzenSMU:
         """The core ids of the loaded topology ([] before set_topology)."""
         return list(self._known_core_ids or [])
 
-    def remember_co(self, offsets: dict[int, int]) -> None:
-        """Make the trust-mode shadow hold exactly ``offsets`` (core -> value):
-        CO that ZenSMU wrote, or what a rollback put back, so the re-applier
-        re-sends what the chip holds, never older values. Writes nothing to
-        the SMU; does nothing outside trust mode (reads see the chip there)."""
-        if not self._trust_writes:
-            return
+    def remember_co(self, offsets: dict[int, int], written: Iterable[int] = ()) -> None:
+        """Make the shadow hold exactly ``offsets`` (core -> value): CO that
+        ZenSMU wrote, or what a rollback put back, so what is sent again later
+        is what the chip holds, never older values. ``written``: the cores just
+        set. Writes nothing to the SMU."""
         with self._smu_lock:
             self._shadow = {int(c): int(v) for c, v in offsets.items()}
             self._shadow_loaded = True
-            self._save_shadow()
+            self._save_shadow(written)
 
     def reapply_shadow(self) -> bool:
         """Re-send every non-zero shadow value with the per-core command.
@@ -687,6 +736,8 @@ class RyzenSMU:
                 else:
                     log.warning("SMU rejected CO re-apply for core %d value %d", core_id, value)
                     ok = False
+            if ok and self.co_from_before_sleep():
+                self._save_shadow(self._shadow)
         return ok
 
     # ------------------------------------------------------------------
@@ -843,6 +894,7 @@ class RyzenSMU:
                 return None
             # Read-back is unsupported: report what this app last wrote.
             with self._smu_lock:
+                self._reload_shadow_if_changed()
                 return self._shadow.get(core_id, 0)
         arg = self._co_read_arg(core_id, addr)
         if arg is None:
@@ -915,6 +967,8 @@ class RyzenSMU:
         with self._smu_lock:
             resps = self._send_many([(self.commands.mailbox, self.commands.set_co_cmd, (arg,)) for _, _, arg in todo])
             written = []
+            if self._trust_writes:
+                self._reload_shadow_if_changed()
             for (core_id, value, _), resp in zip(todo, resps, strict=True):
                 if not resp.success:
                     log.error("SMU rejected CO write for core %d value %d", core_id, value)
@@ -924,7 +978,7 @@ class RyzenSMU:
                 else:
                     written.append((core_id, value))
             if self._trust_writes:
-                self._save_shadow()
+                self._save_shadow([c for c in values if c not in failed])
         if written:
             readback = self.get_co_offsets([c for c, _ in written])
             for core_id, value in written:
@@ -936,6 +990,7 @@ class RyzenSMU:
                         readback.get(core_id),
                     )
                     failed.append(core_id)
+            self._record_verified({c: v for c, v in written if c not in failed})
         return failed
 
     def set_co_offset(self, core_id: int, value: int) -> bool:
@@ -998,8 +1053,9 @@ class RyzenSMU:
                     self.last_error = "the SMU refused the write"
                     log.error("SMU rejected CO write for core %d value %d", core_id, value)
                     return False
+                self._reload_shadow_if_changed()
                 self._shadow[core_id] = value
-                self._save_shadow()
+                self._save_shadow([core_id])
             log.info("Set core %d CO to %d (assumed applied; read-back unsupported)", core_id, value)
             return True
 
@@ -1021,6 +1077,7 @@ class RyzenSMU:
             )
             return False
 
+        self._record_verified({core_id: value})
         log.info("Set core %d CO to %d (verified)", core_id, value)
         return True
 
@@ -1059,7 +1116,7 @@ class RyzenSMU:
                     log.warning("set_all_co: no topology loaded — the CO shadow cannot record per-core values")
                 for core_id in self._known_core_ids or []:
                     self._shadow[core_id] = value
-                self._save_shadow()
+                self._save_shadow(self._known_core_ids or [])
             log.info("Set all cores CO to %d (assumed applied; read-back unsupported)", value)
             return True
 
@@ -1082,6 +1139,7 @@ class RyzenSMU:
                     readback_core,
                 )
                 return False
+            self._record_verified(dict.fromkeys(self._known_core_ids or [], value))
             return True
         return False
 

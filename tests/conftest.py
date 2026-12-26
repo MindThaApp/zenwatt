@@ -992,6 +992,9 @@ def _limits_before_a_session_stay_in_the_test(monkeypatch, tmp_path):
     monkeypatch.setattr(
         LimitsBefore, "path", property(lambda self: self._path or tmp_path / f"limits-before-{self.owner}.json")
     )
+    from corecycler.tuner.cores_before import CoresBefore
+
+    monkeypatch.setattr(CoresBefore, "path", property(lambda self: self._path or tmp_path / self.NAME))
     real = LimitsBefore._write
     monkeypatch.setattr(
         LimitsBefore, "_write", lambda self, want, ask: real(self, want, ask) if self._zen else (False, "not in tests")

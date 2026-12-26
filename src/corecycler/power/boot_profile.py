@@ -24,9 +24,9 @@
   it on this chip, is left out of ZenSMU's boot profile and kept in the conf
   instead (CORE_CO, core:offset pairs the root helper checks against the chip's
   CO range). The same units send it through the app's driver (each SMU command
-  checked again by the helper) and, in trust mode, record it in the CO shadow,
-  so the app's periodic re-apply holds the same values; after sleep the shadow
-  (outside trust mode: the conf's offsets) is sent again. Offsets past the
+  checked again by the helper) and record it in the CO shadow, so the app's
+  periodic re-apply holds the same values; after sleep the shadow, which
+  follows every profile applied since, is sent again. Offsets past the
   safe limit (CO_SOFT_MIN) are kept only through the extreme program.
 
   A boot-loop guard, as ZenSMU's: a sentinel in the user's data folder is
@@ -486,6 +486,9 @@ def summary_text(boot: BootProfileStatus, igpu=None, zensmu_on: bool | None = No
     return "At boot: " + " \u00b7 ".join(bits) + (f"\n{co_note[:1].upper()}{co_note[1:]}" if co_note else "")
 
 
+RESUME_LOCK_WAIT_MS = 10_000
+
+
 def _boot_smu():
     """The app's own SMU driver as the app builds it (trust mode from the
     user's settings), or None when per-core CO cannot go through it here."""
@@ -501,8 +504,8 @@ def apply_co(mode: str, boot: BootProfileStatus, smu_factory=_boot_smu) -> int:
     At boot the offsets kept in the conf are sent (every SMU command goes
     through the helper's own checks) and the trust-mode shadow records them,
     so the app's periodic re-apply holds the same values. After sleep the
-    shadow (what was in force before sleep) is sent again; outside trust mode
-    the conf's offsets. Guarded like ZenSMU's boot apply: skipped when a
+    shadow (what was in force before sleep) is sent again, without what a
+    crashed tuning run left in it. Guarded like ZenSMU's boot apply: skipped when a
     sentinel from an earlier boot or ZenSMU's tripped guard shows a crash. At
     boot the sentinel is armed before the send and left armed: the settle
     timer removes it (settle), so this unit never waits. 0, else 1."""
@@ -530,7 +533,26 @@ def apply_co(mode: str, boot: BootProfileStatus, smu_factory=_boot_smu) -> int:
         except OSError as e:  # no guard, no undervolt at boot
             log.error("Per-core Curve Optimizer not applied: the boot guard cannot be armed (%s)", e)
             return 1
-    return _send_co(mode, boot, smu)
+    if mode == "apply":
+        return _send_co(mode, boot, smu)
+    return _resume_co(boot, smu)
+
+
+def _resume_co(boot: BootProfileStatus, smu) -> int:
+    """After sleep, with the tuner lock held so no run writes in between. A
+    CPU run that keeps it sets every core again itself; an iGPU run pauses."""
+    from corecycler import service
+    from corecycler.tuner.cores_before import CoresBefore
+
+    lock = service.acquire_tuner_lock(RESUME_LOCK_WAIT_MS)
+    if lock is None:
+        log.info("Curve Optimizer not sent after sleep: a tuning run holds the cores")
+        return 0
+    try:
+        CoresBefore().settle(smu)
+        return _send_co("resume", boot, smu)
+    finally:
+        lock.unlock()
 
 
 def _settle_installed() -> bool:
@@ -562,13 +584,12 @@ def settle() -> int:
 
 
 def _send_co(mode: str, boot: BootProfileStatus, smu) -> int:
-    if mode == "resume" and smu.trust_writes:
-        if not smu.reapply_shadow():
-            log.error("after sleep: the SMU rejected one or more CO offsets")
-            return 1
-        log.info("Curve Optimizer in force before sleep sent again: %s", smu.shadow_offsets())
-        return 0
-    values = dict(boot.core_co or {})
+    values, source = dict(boot.core_co or {}), f"boot profile {boot.name}"
+    if mode == "resume" and (recorded := smu.recorded_co()) is not None:
+        values, source = {c: v for c, v in recorded.items() if v}, "before sleep"  # sleep left the others at 0
+        if not values:
+            log.info("No Curve Optimizer was in force before sleep")
+            return 0
     try:
         failed = set(smu.set_co_offsets(values))
     except ValueError as e:
@@ -580,7 +601,7 @@ def _send_co(mode: str, boot: BootProfileStatus, smu) -> int:
     if failed:
         log.error("The SMU did not take the CO offset of core(s) %s", ", ".join(map(str, sorted(failed))))
         return 1
-    log.info("Curve Optimizer on %d core(s) from boot profile %s", len(written), boot.name)
+    log.info("Curve Optimizer on %d core(s) (%s)", len(written), source)
     return 0
 
 
@@ -589,8 +610,8 @@ def run(argv: list[str], capper=None, boot: BootProfileStatus | None = None, smu
     and its per-core Curve Optimizer (apply_co). ``settle``: end the boot
     CO's settle window (settle).
 
-    At boot the per-core set is the copy kept in the conf at "Use at boot";
-    after sleep it is the set that was in force before sleep (the record).
+    At boot the values are the copy kept in the conf at "Use at boot"; after
+    sleep they are the ones in force before it, whichever profile set them.
     A conf whose per-core line cannot be read leaves per-core limits alone."""
     if argv == ["settle"]:
         return settle()
@@ -617,13 +638,17 @@ def _apply_clock(mode: str, boot: BootProfileStatus, capper=None) -> int:
         if note:
             log.info("%s", note)
     rc = 0
-    if boot.cpu_mhz is not None:
-        reason = capper.set_ceiling(boot.cpu_mhz * 1000)
+    khz = boot.cpu_mhz * 1000 if boot.cpu_mhz is not None else None
+    if mode == "resume":  # a profile applied since the boot may have changed or removed it
+        khz = capper.ceiling_khz()
+    if khz is not None:
+        came = "before sleep" if mode == "resume" else f"boot profile {boot.name}"
+        reason = capper.set_ceiling(khz)
         if reason:
-            log.error("CPU clock limit %d MHz not applied: %s", boot.cpu_mhz, reason)
+            log.error("CPU clock limit %d MHz not applied: %s", khz // 1000, reason)
             rc = 1
         else:
-            log.info("CPU clock limit %d MHz from boot profile %s", boot.cpu_mhz, boot.name)
+            log.info("CPU clock limit %d MHz (%s)", khz // 1000, came)
     if mode == "resume":
         cores, source = core_limits.current(capper), "before sleep"
     elif boot.core_invalid:

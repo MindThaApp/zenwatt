@@ -111,7 +111,11 @@ unsupported ones stay greyed out with a note.
 - **Profiles**: every power, PBO and clock setting lives in a profile (see
   [Profiles](#profiles-power--clocks-tab)): apply it now, try editor values without saving, or
   use it at boot. "Use at boot" writes `/etc/zensmu/active.toml` and ZenWatt's systemd units so
-  the profile, its CPU clock limit and its iGPU startup cap apply at boot and after sleep; the
+  the profile, its CPU clock limit and its iGPU startup cap apply at boot. After sleep,
+  ZenWatt sets the CPU clock limits from before the sleep again when that profile has clock limits or
+  Curve Optimizer values, and the per-core Curve Optimizer too when that profile has it, also when you
+  applied another profile since the start. Values from a tuning run that crashed, or that were proven
+  under a session's own limits, are left out. OS power mode and Cores are only set by Apply. The
   iGPU re-check timer puts the cap back every N minutes when something reset it (0 turns it off).
   The enforced cap follows the profile applied last (Apply, Save & apply, auto-switch) until the
   next reboot: a profile's iGPU cap becomes the target, "Automatic" resets it to automatic and
@@ -279,6 +283,11 @@ is back at its own value. While a session is paused they stay set; Resume and th
 back. Limits over 100 W ask for the administrator password. A finished session keeps them,
 because its values were proven with them, and the log names the earlier values. Sleep or a restart
 resets them; resuming the session sets them again.
+
+If ZenWatt closes unexpectedly during CPU tuning, a bar over the pages says at the next start which
+core values are still set. **Put back** sets the values from before the tuning, then its earlier Fmax
+and power limits. The bar does not appear after a restart, after sleep, or when you changed the values
+yourself.
 
 ### Editing resume values
 

@@ -9,6 +9,33 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Fixed (2026-12-26 after a crash and after sleep)
+
+- When ZenWatt closed unexpectedly during CPU tuning, it now says at the next
+  start which core values are still set. **Put back** sets the values from before
+  the tuning again. Nothing is changed without that button, and it is not offered
+  after a restart, after sleep, or when you changed the values yourself.
+- Waking from sleep keeps the CPU clock limit and Curve Optimizer values you
+  applied last, where the startup profile used to replace them. Values from a
+  tuning run that crashed, or proven under a session's own limits, are not set again.
+- A Curve Optimizer value that could not be confirmed is put back when you stop.
+- When a tuning run does not start, other runs are no longer blocked until
+  ZenWatt closes.
+- Use at boot no longer promises the OS power mode, and says that Cores and the
+  OS power mode are only set by Apply.
+- Values set before the PC slept are marked as maybe reset. Curve Shaper and the
+  manual iGPU Curve Optimizer say that sleep and a restart reset them.
+
+### Fixed (2026-12-26 iGPU tuning tests the right card)
+
+- On a PC with a separate graphics card, the iGPU test load now runs on the
+  processor's own graphics. Before, it could run on the separate card, so iGPU
+  values could pass without being tested. Repeat iGPU tuning done on such a PC.
+- During the test ZenWatt checks that the load keeps the iGPU busy. If it does
+  not, the test stops and the value gets no result.
+- Errors of the separate card no longer fail an iGPU value.
+- Clear limits in a profile also removes limits of cores this PC does not have.
+
 ### Fixed (2026-12-26 nothing stays set without saying so)
 
 - Uninstalling, or removing hardware access, now says what stays set. If ZenSMU

@@ -559,9 +559,9 @@ def _follow_shadow(smu, s: Step) -> None:
     if smu is None or not hasattr(smu, "remember_co"):
         return
     if s.co_all is not None:
-        smu.remember_co(dict.fromkeys(smu.known_core_ids, s.co_all))
+        smu.remember_co(dict.fromkeys(smu.known_core_ids, s.co_all), smu.known_core_ids)
     elif s.co_cores is not None:
-        smu.remember_co({**smu.shadow_offsets(), **dict(s.co_cores)})
+        smu.remember_co({**smu.shadow_offsets(), **dict(s.co_cores)}, dict(s.co_cores))
 
 
 def _guard_refused(text: str) -> bool:
@@ -794,6 +794,13 @@ def apply(
             report.message = f"{s.label} failed: {text}. " + notes
             return report
         report.done.append(s.label)
+    chosen = {c for s in steps if s.co_cores is not None for c in dict(s.co_cores)}
+    if smu is not None and any(s.co_all is not None for s in steps):
+        chosen |= set(smu.known_core_ids)
+    if chosen:  # the user's choice now, no longer what a tuning run left
+        from corecycler.tuner.cores_before import CoresBefore
+
+        CoresBefore().end(chosen)
     report.message = f"Applied {profile.name}"
     return report
 

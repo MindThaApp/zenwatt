@@ -854,6 +854,15 @@ def test_fill_after_clear_uses_the_profile_baseline(panel, tmp_path):
     assert "nothing filled" in panel._status.text()  # Fmax 3900 already below the proven 4000
 
 
+def test_clear_also_drops_limits_of_cores_that_have_no_box(panel, tmp_path):
+    store.create(tmp_path / "profiles", wl.WorkloadProfile("Mine", core_max_mhz={1: 3500, 99: 3600}))
+    panel.reload("Mine")
+    panel._clear_core_limits()
+    assert panel._from_editor().core_max_mhz is None
+    panel._core_edits[1] = 3900  # a limit set after Clear counts
+    assert panel._from_editor().core_max_mhz == {1: 3900}
+
+
 def test_the_boxes_start_at_the_real_floor(tmp_path):
     from PySide6.QtWidgets import QApplication
 

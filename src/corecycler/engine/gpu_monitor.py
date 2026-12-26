@@ -67,8 +67,15 @@ def compile_patterns(patterns: Iterable[tuple[str, str]] | None = None) -> list[
     return [(label, re.compile(rx, re.I)) for label, rx in (DEFAULT_PATTERNS if patterns is None else patterns)]
 
 
-def match_line(line: str, patterns: list[tuple[str, re.Pattern]] | None = None) -> str | None:
-    """The label of the first pattern the line matches, else None."""
+_FROM_CARD = re.compile(r"\bamdgpu ([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])", re.I)
+
+
+def match_line(line: str, patterns: list[tuple[str, re.Pattern]] | None = None, card: str | None = None) -> str | None:
+    """The label of the first pattern the line matches, else None. ``card``: the
+    PCI address watched; a line that names another card is that one's trouble."""
+    named = _FROM_CARD.search(line)
+    if card and named and named.group(1).lower() != card.lower():
+        return None
     for label, rx in patterns if patterns is not None else compile_patterns():
         if rx.search(line):
             return label
@@ -185,6 +192,7 @@ def scan_since(
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
     after: float | None = None,
+    card: str | None = None,
 ) -> GpuWarning | None | bool:
     """The first amdgpu failure line in this boot's kernel log since a time.
 
@@ -198,7 +206,7 @@ def scan_since(
     if lines is None:
         return False
     for line in lines:
-        label = match_line(line, compiled)
+        label = match_line(line, compiled, card)
         if label:
             return GpuWarning(KERNEL, label, line.strip())
     return None
@@ -285,7 +293,9 @@ class GpuMonitor:
         temp_limit_c: float = DEFAULT_TEMP_LIMIT_C,
         patterns: Iterable[tuple[str, str]] | None = None,
         poll_s: float = 1.0,
+        card: str | None = None,
     ) -> None:
+        self._card = card
         self._on_warning = on_warning
         self._source = source
         self._temp = temp_reader
@@ -327,7 +337,7 @@ class GpuMonitor:
             for line in self._source.lines():
                 if self._stop.is_set():
                     return
-                label = match_line(line, self._patterns)
+                label = match_line(line, self._patterns, self._card)
                 if label:
                     self.fire(GpuWarning(KERNEL, label, line.strip()))
                     return

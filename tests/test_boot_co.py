@@ -576,6 +576,7 @@ def test_use_at_boot_clears_a_tripped_guard(tmp_path, as_user, guard):  # noqa: 
 
 def test_resume_without_trust_mode_sends_the_boot_offsets_again():
     smu = MagicMock(trust_writes=False)
+    smu.recorded_co.return_value = None  # nothing recorded this boot
     smu.set_co_offsets.return_value = []
     smu.shadow_offsets.return_value = {}
     assert boot_profile.apply_co("resume", BOOT, lambda: smu) == 0

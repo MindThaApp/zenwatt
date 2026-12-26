@@ -206,7 +206,7 @@ def run_steps_batched(
 # --- use at boot ----------------------------------------------------------------
 
 
-def _sets_cpu_co(toml: Path) -> bool:
+def sets_cpu_co(toml: Path) -> bool:
     """True when the profile TOML sets a CPU Curve Optimizer (all-core or per-core)."""
     try:
         data = tomllib.loads(toml.read_text(encoding="utf-8"))
@@ -414,7 +414,7 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
             pythonpath=spec.pythonpath,
             owner=spec.owner,
             core_mhz=dict(extras.core_max_mhz),
-            has_co=_sets_cpu_co(toml),
+            has_co=sets_cpu_co(toml),
             **(
                 {"core_co": co, "co_range": tuple(smu.commands.co_range), "extreme": co_past_safe(co) is not None}
                 if co
