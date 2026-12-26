@@ -247,6 +247,10 @@ grants and why; **Set up** asks for the administrator password once (pkexec), **
 stays read-only. The same from a terminal: `corecycler access`, `corecycler access setup`,
 `corecycler access remove`.
 
+**Going back to an older ZenWatt:** choose **Remove setup** (or run `corecycler access remove`) *before* you
+switch, then set up again in the older one. Versions before 2026-12-26 offer their own older helper as an
+update, which undoes later protections and can leave boot services behind.
+
 The setup installs:
 
 | What | Where |
@@ -364,7 +368,8 @@ Running as root is supported: all persistent state (the history database at
 `~/.config/corecycler/`) always resolves to the INVOKING user, so root and
 non-root runs share one database, and files a root run creates are handed back
 to the user. History that an older version wrote to `/root` is adopted into
-the user database once at startup (the source is renamed `*.adopted`). The
+the user database once at startup under `sudo` (the source is renamed `*.adopted`;
+if it does not work, a note says why and the source stays where it is). The
 graphical session handshake (Wayland socket / X11 authority) and the desktop's
 appearance are derived from the invoking user's session automatically -- the
 appearance read-only, so nothing is written into their configuration; when no

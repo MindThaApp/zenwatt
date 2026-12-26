@@ -210,6 +210,20 @@ def test_manual_igpu_co_refuses_while_tuning_and_applies_otherwise(monkeypatch):
     assert zen.values == [-5] and tab.last_igpu_co == -5
 
 
+def test_another_helper_version_offers_the_way_out(monkeypatch):
+    from corecycler import service_install
+
+    offered = []
+    too_old = (False, service_install.HELPER_TOO_OLD)
+    monkeypatch.setattr(service_install.TunerService, "start", lambda self, spec=None: too_old)
+    monkeypatch.setattr(service_install, "current_spec", lambda: None)
+    monkeypatch.setattr(it.access_dialog, "offer_update", lambda parent, title, text, reason: offered.append(text))
+    tab, _, _ = _tab(service=True)
+    tab.start()
+    assert len(offered) == 1 and service_install.HELPER_TOO_OLD in offered[0]
+    assert svc.take_request() is None
+
+
 def test_start_hands_over_to_the_service(monkeypatch):
     from corecycler import service_install
 

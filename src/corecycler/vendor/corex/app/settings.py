@@ -38,6 +38,8 @@ class Settings:
     history_days: int = 30
     alerts: dict[str, dict] = field(default_factory=dict)         # reading id -> {"above": x, "below": y}
 
+    cards_not_moved: bool = False                                 # card_ids: old names left; new ones are the later choice
+
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
         path = path or config_dir() / "settings.json"

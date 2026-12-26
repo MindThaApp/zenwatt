@@ -126,6 +126,18 @@ class TestOption:
         assert warned == ["no root"]
         assert load_settings().auto_resume_service is False
 
+    def test_another_helper_version_offers_the_way_out(self, db, monkeypatch):
+        tab = _tab(db)
+        offered = []
+        monkeypatch.setattr(tt.access_dialog, "offer_update", lambda parent, title, text, reason: offered.append(text))
+        monkeypatch.setattr(tt.QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+        for name in ("enable", "start"):
+            monkeypatch.setattr(FakeService, name, lambda self, spec: (False, tt.HELPER_TOO_OLD))
+        tab._auto_resume_check.setChecked(True)
+        assert not tab._auto_resume_check.isChecked() and load_settings().auto_resume_service is False
+        assert tab._start_via_service("start", config="{}") is False
+        assert len(offered) == 2 and all(tt.HELPER_TOO_OLD in text for text in offered)
+
     def test_disable_refused_while_the_service_tunes(self, db, monkeypatch):
         save_settings(AppSettings(auto_resume_service=True))
         tab = _tab(db)

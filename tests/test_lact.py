@@ -23,15 +23,15 @@ IGPU, CARD = "igpu", "card"
 CONFIG = {
     "fan_control_enabled": True,
     "fan_control_settings": {"mode": "curve", "curve": {"60": 0.2, "80": 0.31, "100": 1.0}, "interval_ms": 500},
-    "gpu_clock_offsets": {"0": -174},
-    "voltage_offset": -29,
+    "gpu_clock_offsets": {"0": -100},
+    "voltage_offset": -30,
     "pmfw_options": {"zero_rpm": False},
 }
 STATS = {
-    "fan": {"pwm_max": 255, "pwm_min": 51, "speed_current": 1833},
+    "fan": {"pwm_max": 255, "pwm_min": 51, "speed_current": 1500},
     "power": {"average": 20.0, "cap_current": 300.0, "cap_min": 210.0, "cap_max": 330.0},
     "temps": {"edge": {"current": 36.0}},
-    "vram": {"total": 34208743424, "used": 1073741824},
+    "vram": {"total": 17179869184, "used": 1073741824},
     "busy_percent": 0,
 }
 CLOCKS = {
@@ -40,8 +40,8 @@ CLOCKS = {
         "value": {
             "kind": "rdna",
             "data": {
-                "sclk_offset": -174,
-                "voltage_offset": -29,
+                "sclk_offset": -100,
+                "voltage_offset": -30,
                 "current_mclk_range": {"min": 97, "max": 1259},
                 "od_range": {
                     "sclk_offset": {"min": -500, "max": 1000},
@@ -152,14 +152,14 @@ def test_shows_the_dedicated_card_with_its_limits(tab):
     assert tab.gpu_combo.currentText().startswith("RX 9070")
     assert [_value(tab, k) for k in ("power_cap", "voltage_offset", "core_offset", "max_memory_clock")] == [
         300,
-        -29,
-        -174,
+        -30,
+        -100,
         1259,
     ]
     assert tab._rows["power_cap"][1].minimum() == 210 and tab._rows["power_cap"][1].maximum() == 330
     assert tab.fan_mode.currentText() == "Curve"
     assert {t: s.value() for t, s in tab._curve.items()} == {60: 20, 80: 31, 100: 100}
-    assert tab._live["VRAM"].text() == "1.0 of 31.9 GB"
+    assert tab._live["VRAM"].text() == "1.0 of 16.0 GB"
 
 
 def test_looking_never_writes(tab, daemon):
@@ -184,7 +184,7 @@ def test_revert_puts_the_old_settings_back(tab, daemon):
     tab.apply()
     _wait(lambda: tab._countdown.isActive())
     tab.revert_btn.click()
-    _wait(lambda: daemon.pending is None and not tab._reading and _value(tab, "voltage_offset") == -29)
+    _wait(lambda: daemon.pending is None and not tab._reading and _value(tab, "voltage_offset") == -30)
     assert daemon.config == CONFIG
 
 
@@ -299,7 +299,7 @@ def test_a_card_that_comes_back_shows_its_own_values(tab, daemon):
     daemon.gone = set()
     _read_again(tab)
     assert tab.gpu_combo.currentText().startswith("RX 9070") and tab.message.isHidden()
-    assert _value(tab, "voltage_offset") == -29 and not tab.settings_box.isHidden()
+    assert _value(tab, "voltage_offset") == -30 and not tab.settings_box.isHidden()
     assert "dropped" in tab.status.text()  # still said: the user may not have been looking
 
 
@@ -409,7 +409,7 @@ def test_the_status_does_not_promise_a_dropped_change(tab):
     ("device", "label"),
     [
         (
-            {"id": "1002:7550-1DA2:E490-0000:05:00.0", "name": "RX 9070", "device_type": "Dedicated"},
+            {"id": "1002:7550-1002:0000-0000:05:00.0", "name": "RX 9070", "device_type": "Dedicated"},
             "RX 9070 (separate card, 05:00.0)",
         ),
         (

@@ -799,14 +799,14 @@ def test_read_only_status_offers_the_access_setup(window, monkeypatch):
         msr_readable=False,
     )
     monkeypatch.setattr(acc, "detect", lambda: acc.AccessState(is_root=False, **base))
-    window._refresh_access_status()
+    window.refresh_access_status()
     assert window._access_label.text().strip() == "Read-only mode"
     assert window._access_btn.isVisibleTo(window) and window._access_btn.text() == "Set up hardware access"
     with patch.object(ad.AccessSetupDialog, "exec", return_value=0) as ex:
         window._access_btn.click()
     ex.assert_called_once()
     monkeypatch.setattr(acc, "detect", lambda: acc.AccessState(is_root=True, **base))
-    window._refresh_access_status()
+    window.refresh_access_status()
     assert not window._access_btn.isVisibleTo(window)
 
 
@@ -845,6 +845,20 @@ class TestAccessBanner:
         assert win._access_banner_btn.text() == "Update hardware access"
         assert win._access_banner_btn.toolTip()
 
+    def test_a_newer_helper_is_not_called_an_update(self, monkeypatch, tmp_path, db):
+        win = self._win(monkeypatch, tmp_path, db, self._state(helper_current=False, installed_version=99))
+        assert not win._access_banner.isHidden()
+        assert "newer than this ZenWatt" in win._access_banner_text.text()
+        assert win._access_banner_btn.text() == "Hardware access"
+        assert "Installs" not in win._access_banner_btn.toolTip()
+
+    def test_a_history_not_taken_over_is_said(self, monkeypatch, tmp_path, db):
+        def adopt(_db):
+            raise OSError("no room left")
+
+        win = _build(monkeypatch, tmp_path, db=db, adopt=adopt)
+        assert "was not taken over: no room left" in win.start_notes.text.text()
+
     def test_shown_for_missing_helper(self, monkeypatch, tmp_path, db):
         win = self._win(
             monkeypatch,
@@ -867,7 +881,7 @@ class TestAccessBanner:
         def fake_dialog():
             calls.append(1)
             win._state["st"] = self._state()
-            win._refresh_access_status()
+            win.refresh_access_status()
 
         monkeypatch.setattr(win, "_open_access_dialog", fake_dialog)
         win._access_banner_btn.clicked.disconnect()
@@ -890,7 +904,7 @@ class TestAccessBanner:
         win = self._win(monkeypatch, tmp_path, db, self._state(helper_current=False))
         win._access_banner_close.click()
         assert win._access_banner.isHidden()
-        win._refresh_access_status()
+        win.refresh_access_status()
         assert win._access_banner.isHidden()
 
 

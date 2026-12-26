@@ -19,7 +19,9 @@ from PySide6.QtWidgets import QApplication
 
 from corecycler.access import zenwatt_helper as h
 from corecycler.gui.hw_monitor_tab import MonitorController
+from corecycler.monitor import card_ids
 from corecycler.vendor.corex.app.recorder import Recorder
+from corecycler.vendor.corex.app.settings import Settings
 from corecycler.vendor.corex.core.gpu import GpuSource
 from corecycler.vendor.corex.core.hwmon import HwmonPool
 from corecycler.vendor.corex.core.model import Snapshot
@@ -280,6 +282,25 @@ def test_a_history_in_use_is_moved_at_the_next_start(tmp_path, controller):
     record(tmp_path, [(f"gpu/{CARD}/load", NAMES["card1"], 80.0)], 5)  # recorded in the meantime
     controller(roots)
     assert loads(tmp_path, CARD) == [90.0, 80.0]
+
+
+def test_a_choice_made_while_the_history_was_in_use_stays(tmp_path, controller, monkeypatch):
+    monkeypatch.setattr(card_ids, "WAIT_S", 0.0)
+    old_files(tmp_path)
+    roots = pc(tmp_path, (OWN, CARD))
+    other = sqlite3.connect(tmp_path / "h.db", isolation_level=None)
+    other.execute("BEGIN EXCLUSIVE")
+    settings = Settings.load(tmp_path / "settings.json")
+    card_ids.move(settings, tmp_path / "settings.json", tmp_path / "h.db", roots)
+    other.execute("COMMIT")
+    other.close()
+    assert "gpu/card1/load" in settings.alerts  # not moved: which card it was is not known
+    settings.alerts[f"gpu/{CARD}/load"] = {"above": 70}  # chosen under the new name meanwhile
+    settings.save(tmp_path / "settings.json")
+    s = controller(roots).settings
+    assert s.alerts == {f"gpu/{CARD}/load": {"above": 70}}
+    assert s.labels == {f"gpu/{OWN}/load": "Small one"} and not s.cards_not_moved
+    assert not json.loads((tmp_path / "settings.json").read_text())["cards_not_moved"]
 
 
 def test_back_to_the_older_version_and_forward_again(tmp_path, controller):

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -54,10 +55,16 @@ INTRO = (
     "limits ask for the administrator password every time (once per apply); boot services ask once "
     "and keep it for a few minutes."
 )
-UPDATE_INTRO = (
-    "This ZenWatt carries a different version of the hardware access helper than the one installed. "
-    "The installed one keeps working. Install this version only if you trust where this copy of "
-    "ZenWatt came from (a packaged install is the trusted source)."
+CARDS_TAKEN_BACK = 8  # the first helper version that leaves separate graphics cards alone
+UPDATE_LIMITS = (
+    "Most functions keep working. \u201cContinue automatically after a crash\u201d and values per core at boot "
+    "can be refused until the versions match."
+)
+NEWER_INTRO = (
+    "The installed hardware access helper is version {installed}, newer than version {own} of this ZenWatt. "
+    + UPDATE_LIMITS
+    + "\n\nThe best way is to update ZenWatt. To stay with this older one, choose Remove setup and then set up "
+    "hardware access again. That also removes the boot services, so set those again afterwards."
 )
 RESTART_INTRO = (
     "Hardware access is set up, but this login session started before you joined the group "
@@ -69,6 +76,27 @@ RELOGIN_INTRO = (
 )
 DONE_INTRO = "Hardware access is set up. ZenWatt can change hardware settings without a password."
 RELOGIN_NOTE = "Group membership takes effect at your next login. ZenWatt can restart itself now to use it right away."
+
+
+def update_intro(state: access.AccessState) -> str:
+    """What is different, what does not work until then, and whom to trust."""
+    installed, own = state.installed_version, helper.HELPER_VERSION
+    if state.installed_newer:
+        return NEWER_INTRO.format(installed=installed, own=own)
+    if installed == own:
+        what = f"The installed hardware access helper is a different copy of version {own} than this ZenWatt's."
+    else:
+        have = f"version {installed}" if installed else "another version"
+        what = f"This ZenWatt needs version {own} of the hardware access helper, but {have} is installed."
+    if installed and installed < CARDS_TAKEN_BACK:
+        what += (
+            " The installed one also lets your programs change the clocks of separate graphics cards; the update "
+            "takes that back."
+        )
+    return (
+        f"{what} {UPDATE_LIMITS}\n\nInstall this version only if you trust where this copy of ZenWatt came from "
+        "(a packaged install is the trusted source)."
+    )
 
 
 def source_text(sha: str | None = None) -> str:
@@ -134,7 +162,8 @@ class AccessSetupDialog(QDialog):
 
         lay = QVBoxLayout(self)
         if reason:
-            r = QLabel(f"To {reason}, ZenWatt needs hardware access.")
+            needs = "a matching hardware access helper" if state.ready and state.update_available else "hardware access"
+            r = QLabel(f"To {reason}, ZenWatt needs {needs}.")
             r.setWordWrap(True)
             r.setStyleSheet("font-weight: bold;")
             lay.addWidget(r)
@@ -191,7 +220,7 @@ class AccessSetupDialog(QDialog):
     @staticmethod
     def _offers_install(s: access.AccessState) -> bool:
         """Set up when nothing is installed; an update only as an offer (never pushed)."""
-        if s.needs_restart:
+        if s.needs_restart or s.installed_newer:
             return False
         if s.is_root:
             return not s.setup_done
@@ -208,7 +237,7 @@ class AccessSetupDialog(QDialog):
                 "to use them."
             )
         if s.ready and s.update_available:
-            return UPDATE_INTRO
+            return update_intro(s)
         if s.ready:
             return DONE_INTRO
         if s.needs_restart:
@@ -326,8 +355,23 @@ def ensure_access(parent: QWidget | None, reason: str) -> bool:
         if not state.is_root and not state.cpufreq_writable:
             access_setup.repair_perms()
         return True
-    AccessSetupDialog(state, reason, parent).exec()
+    open_dialog(parent, reason, state)
     return access.detect().ready
+
+
+def open_dialog(parent: QWidget | None, reason: str = "", state: access.AccessState | None = None) -> None:
+    """Show the dialog; afterwards the main window's own note about it is brought up to date."""
+    AccessSetupDialog(state or access.detect(), reason, parent).exec()
+    refresh = getattr(parent.window(), "refresh_access_status", None) if parent is not None else None
+    if refresh is not None:
+        refresh()
+
+
+def offer_update(parent: QWidget, title: str, text: str, reason: str) -> None:
+    """Say what the other helper version prevents, and offer the dialog that can solve it."""
+    ask = QMessageBox.question(parent, title, f"{text}\n\nOpen Hardware access now?")
+    if ask == QMessageBox.StandardButton.Yes:
+        open_dialog(parent, reason)
 
 
 def read_only() -> bool:

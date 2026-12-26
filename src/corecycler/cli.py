@@ -153,6 +153,14 @@ def cmd_access(args: list[str]) -> int:
         return 0
     if args == ["setup"] or args == ["remove"]:
         if args[0] == "setup":
+            st = access.detect()
+            if st.installed_newer:
+                print(
+                    f"The installed helper is version {st.installed_version}, newer than this ZenWatt's. "
+                    'Update ZenWatt, or run "access remove" first and then "access setup".',
+                    file=sys.stderr,
+                )
+                return EXIT_REFUSED
             path, sha = setup.source_description()
             print(f"Installing {path}\nChecksum (SHA-256): {sha}")
             if not access.source_protected():

@@ -20,8 +20,8 @@ log = logging.getLogger(__name__)
 _UNIT_DIR = "etc/systemd/system"
 
 HELPER_TOO_OLD = (
-    "The installed hardware access differs from this ZenWatt, so it cannot set up a background service that "
-    "works. Update hardware access first, then try again."
+    "The installed hardware access is another version than this ZenWatt needs, so it cannot set up a background "
+    "service that works. Hardware access shows how to solve this; then try again."
 )
 
 

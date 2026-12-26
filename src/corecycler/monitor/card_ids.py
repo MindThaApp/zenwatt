@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _OLD = re.compile(r"gpu/(card\d+)(?!\d)((?:/\w+)?)")
-WAIT_S = 0.3  # the window is opening: a history in use is for the next start
+WAIT_S = 1.0  # the window is opening: a history in use for longer is for the next start
 
 
 def where(cards: dict[str, tuple[str, str]], rows: list[tuple[str, str]]) -> dict[str, str]:
@@ -71,16 +71,17 @@ def _new_id(m: re.Match, new: dict[str, str], known: set[str]) -> str:
     return card + m[2] if card else m[0]
 
 
-def _moved(value, change):
+def _moved(value, change, new_first: bool = False):
     if isinstance(value, str):
         return _OLD.sub(change, value)
     if isinstance(value, dict):
         # Under both names: the older version was used again since, so its entry is the later choice.
-        entries = sorted(value.items(), key=lambda e: _moved(e[0], change) != e[0])
+        # ``new_first``: no, this version could not move them last time and was used since.
+        entries = sorted(value.items(), key=lambda e: (_moved(e[0], change) != e[0]) != new_first)
         order = {_moved(k, change): None for k in value}
-        return order | {_moved(k, change): _moved(v, change) for k, v in entries}
+        return order | {_moved(k, change): _moved(v, change, new_first) for k, v in entries}
     if isinstance(value, list):
-        got = [_moved(v, change) for v in value]
+        got = [_moved(v, change, new_first) for v in value]
         return got if got == value else [v for n, v in enumerate(got) if v not in got[:n]]
     return value
 
@@ -95,15 +96,19 @@ def move(settings: Settings, settings_path: Path | None, db_path: Path | None, r
                 rows = db.execute("SELECT id, device FROM sensors WHERE id LIKE 'gpu/card%' ORDER BY num").fetchall()
         except sqlite3.OperationalError as e:  # in use, or not readable now: at the next start
             log.warning("graphics cards in the history not looked at: %s", e)
+            if not settings.cards_not_moved and _OLD.search(json.dumps(asdict(settings))):
+                settings.cards_not_moved = True
+                settings.save(settings_path)
             return
         except sqlite3.Error as e:
             log.warning("the history is damaged; its graphics cards are not known: %s", e)
     old = asdict(settings)
-    if not rows and not _OLD.search(json.dumps(old)):
+    if not rows and not settings.cards_not_moved and not _OLD.search(json.dumps(old)):
         return
     new = where(GpuSource(roots).cards(), rows)
     known = {rid for rid, _ in rows}
-    moved = _moved(old, lambda m: _new_id(m, new, known))
+    moved = _moved(old, lambda m: _new_id(m, new, known), settings.cards_not_moved)
+    moved["cards_not_moved"] = False
     if moved != old:
         for key, value in moved.items():
             setattr(settings, key, value)

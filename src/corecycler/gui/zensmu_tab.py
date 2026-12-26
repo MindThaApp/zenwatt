@@ -1242,7 +1242,8 @@ class ZenSmuTab(QWidget):
                 allow_extreme=past is not None,
             )
             if res.failed and res.failed[1] == HELPER_TOO_OLD:
-                self._offer_access_update(HELPER_TOO_OLD)
+                self._say(HELPER_TOO_OLD)
+                access_dialog.offer_update(self, "Use at boot", HELPER_TOO_OLD, "use limits per core at boot")
                 return False
             self._say(res.message())
             self._boot = self._igpu_boot.status()
@@ -1251,15 +1252,6 @@ class ZenSmuTab(QWidget):
             return res.ok
 
         self._guarded(write, new_fmax=new_fmax, new_igpu=extras.igpu_max_mhz if extras else None)
-
-    def _offer_access_update(self, text: str) -> None:
-        """Say why, and offer the hardware access update (its own dialog installs it)."""
-        self._say(text)
-        ask = QMessageBox.question(self, "Use at boot", f"{text}\n\nOpen hardware access to install the update?")
-        if ask == QMessageBox.StandardButton.Yes:
-            from corecycler import access
-
-            access_dialog.AccessSetupDialog(access.detect(), "use per-core limits at boot", self).exec()
 
     def _stop_at_boot(self) -> None:
         if not access_dialog.ensure_access(self, "change boot services"):

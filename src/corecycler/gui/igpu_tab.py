@@ -792,7 +792,7 @@ class IgpuTab(QWidget):
         self.refresh()
 
     def _via_service(self, action: str, **fields) -> None:
-        from corecycler.service_install import TunerService, current_spec
+        from corecycler.service_install import HELPER_TOO_OLD, TunerService, current_spec
 
         if svc.service_running():
             QMessageBox.warning(self, "iGPU tuning", "The background service is already tuning.")
@@ -805,7 +805,11 @@ class IgpuTab(QWidget):
         ok, msg = TunerService().start(current_spec())
         if not ok:
             svc.clear_request()
-            QMessageBox.warning(self, "iGPU tuning", f"The background service did not start: {msg}")
+            text = f"The background service did not start: {msg}"
+            if msg == HELPER_TOO_OLD:
+                access_dialog.offer_update(self, "iGPU tuning", text, "tune in the background")
+            else:
+                QMessageBox.warning(self, "iGPU tuning", text)
             return
         self._append("Handed to the background service")
         self.running_changed.emit(True)

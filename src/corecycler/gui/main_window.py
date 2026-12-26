@@ -61,7 +61,7 @@ from corecycler.gui.widgets.leftover_cores import LeftoverCores
 from corecycler.gui.widgets.start_notes import StartNotes
 from corecycler.gui.zensmu_tab import ZenSmuTab
 from corecycler.history.context import detect_bios_change
-from corecycler.history.db import HistoryDB, adopt_legacy_root_db
+from corecycler.history.db import LEGACY_ROOT_DB, HistoryDB, adopt_legacy_root_db
 from corecycler.history.logger import TestRunLogger
 from corecycler.history.timefmt import format_local
 from corecycler.monitor.frequency import read_core_frequencies
@@ -253,6 +253,7 @@ class MainWindow(QMainWindow):
         # History database
         self._history_db: HistoryDB | None = None
         self._crashed_runs = 0
+        self._not_adopted = ""
         if self._settings.record_history:
             try:
                 self._history_db = HistoryDB()
@@ -262,8 +263,12 @@ class MainWindow(QMainWindow):
                     adopted = adopt_legacy_root_db(self._history_db)
                     if adopted:
                         log.info("Adopted legacy root history: %s", adopted)
-                except Exception:
+                except Exception as e:
                     log.exception("Legacy root history adoption failed — continuing")
+                    self._not_adopted = (
+                        f"The test history of earlier runs as administrator was not taken over: {e}. "
+                        f"It is still in {LEGACY_ROOT_DB}. The next start as administrator tries again."
+                    )
                 recovered = self._history_db.recover_incomplete_runs()
                 self._crashed_runs = len(recovered)
                 if recovered:
@@ -370,6 +375,9 @@ class MainWindow(QMainWindow):
                 if self._crashed_runs == 1
                 else f"{self._crashed_runs} stress tests were cut off. They are listed as crashed on the History tab."
             )
+
+        if self._not_adopted:
+            self.start_notes.add(self._not_adopted)
 
         self._igpu_tab = IgpuTab()
         for line in self._igpu_tab.start_notes:
@@ -778,7 +786,7 @@ class MainWindow(QMainWindow):
         self._access_btn.setFlat(True)
         self._access_btn.clicked.connect(self._open_access_dialog)
         self._status_bar.addPermanentWidget(self._access_btn)
-        self._refresh_access_status()
+        self.refresh_access_status()
 
     def _build_access_banner(self, outer: QVBoxLayout) -> None:
         self._access_banner_dismissed = False
@@ -793,7 +801,6 @@ class MainWindow(QMainWindow):
         self._access_banner_text = QLabel("")
         row.addWidget(self._access_banner_text, stretch=1)
         self._access_banner_btn = QPushButton("Update hardware access")
-        self._access_banner_btn.setToolTip("Installs the matching hardware access helper. Asks for your password once.")
         self._access_banner_btn.clicked.connect(self._open_access_dialog)
         row.addWidget(self._access_banner_btn)
         close = QPushButton("\u00d7")
@@ -810,7 +817,7 @@ class MainWindow(QMainWindow):
         self._access_banner_dismissed = True
         self._access_banner.hide()
 
-    def _refresh_access_status(self) -> None:
+    def refresh_access_status(self) -> None:
         from corecycler import access
 
         st = access.detect()
@@ -819,9 +826,17 @@ class MainWindow(QMainWindow):
         if missing:
             self._access_banner_text.setText("Hardware access isn't set up yet.")
             self._access_banner_btn.setText("Set up hardware access")
+        elif st.installed_newer:
+            self._access_banner_text.setText("The installed hardware access is newer than this ZenWatt.")
+            self._access_banner_btn.setText("Hardware access")
         elif outdated:
             self._access_banner_text.setText("Hardware access needs an update for this version (one password).")
             self._access_banner_btn.setText("Update hardware access")
+        self._access_banner_btn.setToolTip(
+            "Shows what does not work with it, and what to do"
+            if st.installed_newer
+            else "Installs the matching hardware access helper. Asks for your password once."
+        )
         self._access_banner.setVisible((missing or outdated) and not self._access_banner_dismissed)
         if st.ready:
             note = "" if st.msr_readable else "  \u26a0 MSR (clock stretch, per-core power) unavailable"
@@ -837,11 +852,9 @@ class MainWindow(QMainWindow):
         self._access_btn.setToolTip(st.summary)
 
     def _open_access_dialog(self) -> None:
-        from corecycler import access
-        from corecycler.gui.access_dialog import AccessSetupDialog
+        from corecycler.gui import access_dialog
 
-        AccessSetupDialog(access.detect(), "", self).exec()
-        self._refresh_access_status()
+        access_dialog.open_dialog(self)
 
     def _init_trust_mode(self) -> None:
         """Apply the saved trust-CO-writes options to the shared SMU driver."""

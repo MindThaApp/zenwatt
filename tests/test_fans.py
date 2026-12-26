@@ -36,7 +36,7 @@ DEVICES = [
     {
         "uid": BOARD,
         "type": "Hwmon",
-        "name": "it8696",
+        "name": "board",
         "info": {
             "channels": {
                 "fan1": channel(),
@@ -55,12 +55,12 @@ STATUS = [
         "uid": BOARD,
         "status_history": [
             {
-                "temps": [{"name": "temp1", "temp": 34.0}],
-                "channels": [{"name": "fan1", "rpm": 1566, "duty": 26.0}, {"name": "fan2", "rpm": 0}],
+                "temps": [{"name": "temp1", "temp": 35.0}],
+                "channels": [{"name": "fan1", "rpm": 1500, "duty": 30.0}, {"name": "fan2", "rpm": 0}],
             }
         ],
     },
-    {"uid": CPU, "status_history": [{"temps": [{"name": "Tctl", "temp": 81.6}]}]},
+    {"uid": CPU, "status_history": [{"temps": [{"name": "Tctl", "temp": 80.0}]}]},
 ]
 
 
@@ -183,12 +183,12 @@ def by_name(client):
 def test_reading_lists_board_fans_and_temperatures(client):
     fans, temps = client.read()
     assert [(f.name, f.rpm, f.duty, f.controllable) for f in fans] == [
-        ("Fan 1", 1566, 26.0, True),  # a turning fan comes first
+        ("Fan 1", 1500, 30.0, True),  # a turning fan comes first
         ("Rear", 0, None, True),
         ("Fan 3", None, None, False),
     ]
     assert all(f.plan == cc.Plan() for f in fans)
-    assert [(t.label, t.celsius) for t in temps] == [("Ryzen: Tctl", 81.6), ("it8696: temp1", 34.0)]
+    assert [(t.label, t.celsius) for t in temps] == [("Ryzen: Tctl", 80.0), ("board: temp1", 35.0)]
 
 
 def test_fixed_curve_and_automatic_go_there_and_back(client, service):
@@ -360,7 +360,7 @@ def test_a_fan_set_elsewhere_during_the_question_is_left_alone(tab, service, mon
 def test_the_page_shows_fans_and_applies_a_change(tab, service, monkeypatch):
     box = opened(tab)
     fan1 = box["fan1"]
-    assert fan1.title() == "Fan 1" and fan1.now.text() == "1,566 RPM  ·  26%"
+    assert fan1.title() == "Fan 1" and fan1.now.text() == "1,500 RPM  ·  30%"
     assert "nothing connected" in box["fan2"].now.text()
     assert "cannot be controlled" in box["fan3"].now.text() and box["fan3"].mode.isHidden()
     assert not tab.apply_btn.isEnabled() and not tab.auto_btn.isEnabled()
@@ -391,7 +391,7 @@ def test_the_page_shows_fans_and_applies_a_change(tab, service, monkeypatch):
 def test_a_curve_follows_the_cpu_and_full_speed_is_fixed(tab, service):
     fan1 = opened(tab)["fan1"]
     pick(fan1, cc.CURVE)
-    assert fan1.source.currentText() == "Ryzen: Tctl (82 °C)"
+    assert fan1.source.currentText() == "Ryzen: Tctl (80 °C)"
     assert not fan1.points[90].isEnabled() and fan1.points[90].value() == 100
     fan1.points[40].setValue(90)
     tab.apply_btn.click()

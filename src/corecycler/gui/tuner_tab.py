@@ -68,7 +68,7 @@ from corecycler.power.limits_ranges import (
     WATTS_MAX,
     WATTS_MIN,
 )
-from corecycler.service_install import TunerService, current_spec
+from corecycler.service_install import HELPER_TOO_OLD, TunerService, current_spec
 from corecycler.smu.driver import CO_RESETS
 from corecycler.tuner import persistence as tp
 from corecycler.tuner import retest as rt
@@ -2388,12 +2388,14 @@ class TunerTab(QWidget):
         ok, msg = TunerService().start(spec)
         if not ok:
             svc.clear_request()
-            QMessageBox.warning(
-                self,
-                "Background Service",
+            text = (
                 f"The background service did not start: {msg}\n\n"
-                'Untick "Continue automatically after a crash" to tune in this window instead.',
+                'Untick "Continue automatically after a crash" to tune in this window instead.'
             )
+            if msg == HELPER_TOO_OLD:
+                access_dialog.offer_update(self, "Background Service", text, "tune in the background")
+            else:
+                QMessageBox.warning(self, "Background Service", text)
             return False
         import time
 
@@ -2444,7 +2446,11 @@ class TunerTab(QWidget):
         except (OSError, ValueError, KeyError) as e:
             ok, msg = False, str(e)
         if not ok:
-            QMessageBox.warning(self, "Continue automatically after a crash", msg)
+            title = "Continue automatically after a crash"
+            if msg == HELPER_TOO_OLD:
+                access_dialog.offer_update(self, title, msg, "continue after a crash")
+            else:
+                QMessageBox.warning(self, title, msg)
             if checked:
                 self._set_auto_resume_check(False)
                 return

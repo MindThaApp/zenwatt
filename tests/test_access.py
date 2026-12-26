@@ -857,6 +857,12 @@ class TestDetect:
         monkeypatch.setattr(access, "source_protected", lambda: True)
         assert "(helper update available)" in st.summary
 
+    def test_the_installed_version_is_read_from_the_helper_itself(self, tmp_path, monkeypatch):
+        for n, (text, version, newer) in enumerate([(b"5", 5, False), (b"99", 99, True), (b"new", None, False)]):
+            _install_fake_helper(tmp_path / str(n), b"# helper\nHELPER_VERSION = " + text + b"\n")
+            st = self._detect(tmp_path / str(n), monkeypatch, in_process=True)
+            assert (st.installed_version, st.installed_newer) == (version, newer)
+
     def test_a_setup_that_stopped_halfway_is_not_ready(self, tmp_path, monkeypatch):
         _install_fake_helper(tmp_path, b"helper")
         assert self._detect(tmp_path, monkeypatch, in_process=True).ready
@@ -1219,9 +1225,53 @@ class TestDialog:
         ex.assert_not_called()
         dlg = ad.AccessSetupDialog(st, background=False)
         assert dlg.setup_btn.text() == "Install update" and dlg.setup_btn.isVisibleTo(dlg)
-        assert dlg._source.isVisibleTo(dlg) and dlg._intro.text() == ad.UPDATE_INTRO
+        assert dlg._source.isVisibleTo(dlg) and "Continue automatically after a crash" in dlg._intro.text()
         current = ad.AccessSetupDialog(_state(**READY), background=False)
         assert not current.setup_btn.isVisibleTo(current)
+
+    @pytest.mark.parametrize(
+        ("installed", "says", "cards"),
+        [
+            (5, "version 5 is installed", True),
+            (h.HELPER_VERSION, f"a different copy of version {h.HELPER_VERSION}", False),
+            (None, "another version is installed", False),
+        ],
+    )
+    def test_the_update_says_what_is_installed_and_what_can_fail(self, app, installed, says, cards):
+        text = ad.update_intro(_state(**{**READY, "helper_current": False, "installed_version": installed}))
+        assert says in text and "can be refused" in text
+        assert ("separate graphics cards" in text) is cards
+
+    def test_an_older_helper_is_not_offered_over_a_newer_one(self, app):
+        newer = h.HELPER_VERSION + 1
+        st = _state(**{**READY, "helper_current": False, "installed_version": newer})
+        assert st.installed_newer and "newer than this ZenWatt" in st.summary
+        dlg = ad.AccessSetupDialog(st, background=False)
+        assert not dlg.setup_btn.isVisibleTo(dlg) and not dlg._source.isVisibleTo(dlg)
+        assert dlg.remove_btn.isVisibleTo(dlg)
+        assert f"version {newer}, newer than version {h.HELPER_VERSION}" in dlg._intro.text()
+        assert "Remove setup" in dlg._intro.text()
+
+    def test_the_command_does_not_put_an_older_helper_back_either(self, monkeypatch, capsys):
+        from corecycler import cli
+
+        st = _state(**{**READY, "helper_current": False, "installed_version": h.HELPER_VERSION + 1})
+        monkeypatch.setattr(access, "detect", lambda: st)
+        monkeypatch.setattr(setup, "run_setup", MagicMock(side_effect=AssertionError("installed")))
+        assert cli.cmd_access(["setup"]) == cli.EXIT_REFUSED
+        assert "access remove" in capsys.readouterr().err
+
+    def test_the_offer_opens_the_window_and_the_main_note_follows(self, app, monkeypatch):
+        shown = []
+        monkeypatch.setattr(ad.AccessSetupDialog, "exec", lambda self: shown.append(self))
+        monkeypatch.setattr(access, "detect", lambda: _state(**{**READY, "helper_current": False}))
+        win = qt.QWidget()
+        win.refresh_access_status = lambda: shown.append("note")
+        page = qt.QWidget(win)
+        for answer in (qt.QMessageBox.StandardButton.No, qt.QMessageBox.StandardButton.Yes):
+            monkeypatch.setattr(ad.QMessageBox, "question", lambda *a, _r=answer: _r)
+            ad.offer_update(page, "Title", "Why", "do this")
+        assert len(shown) == 2 and shown[1] == "note"
 
     def test_restart_variant(self, app, monkeypatch):
         monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: True)

@@ -25,6 +25,21 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-26 older histories, and hardware access of another version)
+
+- A history that an older version kept under `/root` is taken over again when ZenWatt
+  runs with sudo, now with everything in it: also a session's limits, notes, edited
+  start values and clock stretch references. Cut off halfway, nothing comes in twice.
+  If it does not work, a note says why. A history that an earlier version already took
+  over is still complete in its `.adopted` file.
+- A first start that was cut off no longer leaves a history that cannot be used.
+- Alerts and names set for a graphics card while its older settings could not be moved
+  yet are kept.
+- The hardware access window says which helper version is installed and what does not
+  work with it. Where the background service refuses because of it, the message opens
+  that window.
+- An older ZenWatt no longer offers to put its older helper over a newer one.
+
 ### Fixed (2026-12-26 iGPU tests and the LACT page with two graphics cards)
 
 - An iGPU test load that turns out to run on another graphics card is stopped within

@@ -258,7 +258,7 @@ def clear_co_guard() -> None:
 
 
 HELPER_TOO_OLD = (
-    "Update hardware access to use per-core limits at boot: the installed helper is older than this app. "
+    "Limits per core at boot need the hardware access of this ZenWatt, but another version is installed. "
     "Nothing was changed."
 )
 

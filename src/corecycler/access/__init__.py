@@ -15,6 +15,7 @@ import grp
 import hashlib
 import os
 import pwd
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,6 +94,15 @@ def installed_sha256(root: Path = Path("/")) -> str | None:
     return hashlib.sha256(helper.unbake_role(data)).hexdigest()
 
 
+def installed_version(root: Path = Path("/")) -> int | None:
+    """The version number of the installed helper, read from it without running it."""
+    try:
+        found = re.search(rb"^HELPER_VERSION = (\d+)$", (root / helper.LIB_DIR / "zenwatt-hw").read_bytes(), re.M)
+    except OSError:
+        return None
+    return int(found[1]) if found else None
+
+
 def _writable(paths: list[Path]) -> bool:
     return bool(paths) and all(os.access(p, os.W_OK) for p in paths)
 
@@ -110,6 +120,7 @@ class AccessState:
     smu_present: bool
     cpufreq_writable: bool
     msr_readable: bool
+    installed_version: int | None = None  # of the helper; None: none installed, or it does not say
 
     @property
     def ready(self) -> bool:
@@ -128,8 +139,17 @@ class AccessState:
         return self.helper_installed and not self.helper_current
 
     @property
+    def installed_newer(self) -> bool:
+        """This is an older ZenWatt than the one that set up the access. Its helper is not
+        offered over the newer one: that would undo later protections, and leave boot
+        services behind that only the newer one removes."""
+        return self.update_available and (self.installed_version or 0) > helper.HELPER_VERSION
+
+    @property
     def update_text(self) -> str:
         """Another copy is only called an update where nobody but root could have changed it."""
+        if self.installed_newer:
+            return "the installed helper is newer than this ZenWatt"
         return "helper update available" if source_protected() else "another helper version is installed"
 
     @property
@@ -204,6 +224,7 @@ def detect(
         smu_present=(root / helper.SMU / "smu_args").exists(),
         cpufreq_writable=_writable(cpufreq),
         msr_readable=msr_ok,
+        installed_version=installed_version(root) if inst is not None else None,
     )
 
 
