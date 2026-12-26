@@ -13,8 +13,10 @@ from corecycler.power import boot_profile
 from corecycler.smu.reapply import CoReapplier
 from corecycler.tuner import engine as engine_mod
 from corecycler.tuner import persistence as tp
+from corecycler.tuner.config import TunerConfig
 from corecycler.tuner.cores_before import CoresBefore
 from corecycler.tuner.session_limits import POWER, LimitsBefore
+from corecycler.tuner.state import CoreState, TunerPhase
 from tests.test_after_sleep import BOOT, Remembering, no_guard  # noqa: F401
 from tests.test_cores_before import STARTED_WITH, pc  # noqa: F401
 
@@ -423,6 +425,26 @@ def test_limit_bound_values_restored_after_panic_end_with_the_next_sleep(zensmu,
     _sleep(monkeypatch)
     after = Remembering({0: -29, 1: -29})
     assert boot_profile.apply_co("resume", BOOT, lambda: after) == 0 and after.sent == [{0: 0, 1: 0}]
+
+
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("zensmu", [True, False])
+def test_restore_after_panic_during_a_session_with_its_own_limits(pc, monkeypatch, own, zensmu):  # noqa: F811
+    """Panic ends the run and its record; the restored values still end with the limits."""
+    from corecycler import panic
+
+    cfg = TunerConfig(cores_to_test=[0], **({"session_power_w": [54, 65, 80]} if own else {}))
+    sid = tp.create_session(pc.db, cfg, "", "")
+    done = CoreState(core_id=0, phase=TunerPhase.CONFIRMED, best_offset=-29, current_offset=-29)
+    tp.save_core_state(pc.db, sid, done)
+    plan = panic.plan_restore(pc.db)
+    assert plan.offsets == {0: -29} and plan.bound == ({0} if own else set())
+    zen = SimpleNamespace(run_write=lambda _a: (True, "Done"))
+    smu = None if zensmu else MagicMock(set_co_offset=lambda _c, _v: True, dry_run=False)
+    assert panic._apply_offsets(plan.offsets, smu, zen, plan.bound)[0]
+    _sleep(monkeypatch)
+    after = Remembering({0: -29})
+    assert boot_profile.apply_co("resume", BOOT, lambda: after) == 0 and after.sent == [{0: 0 if own else -29}]
 
 
 def test_agreeing_to_higher_limits_does_not_cover_unreadable_ones(pc, monkeypatch):  # noqa: F811

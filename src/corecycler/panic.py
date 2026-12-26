@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 from corecycler.config.paths import atomic_write, mkdir_for_user
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
 log = logging.getLogger(__name__)
 
@@ -491,6 +491,7 @@ class RestorePlan:
     record_path: Path | None = None
     igpu_co: int | None = None  # proven iGPU Curve Optimizer value; None leaves the iGPU alone
     igpu_source: str = ""
+    bound: set[int] = field(default_factory=set)  # cores proven under a session's own limits, which sleep resets
 
     def lines(self) -> list[str]:
         out = []
@@ -515,6 +516,19 @@ class RestorePlan:
         return out
 
 
+def _own_limits(db, session_id) -> bool:
+    """The session set limits itself. True when that is unknown: its values then last until the PC sleeps."""
+    from corecycler.tuner import persistence as tp
+    from corecycler.tuner.config import TunerConfig
+    from corecycler.tuner.session_limits import chosen_limits
+
+    try:
+        return bool(chosen_limits(TunerConfig.from_json(tp.get_session(db, session_id).config_json)))
+    except Exception as e:
+        log.warning("the limits of session %s are unknown: %s", session_id, e)
+        return True
+
+
 def plan_restore(
     db=None, state: Path | None = None, igpu_state: Path | None = None, results_base: Path | None = None
 ) -> RestorePlan:
@@ -535,6 +549,7 @@ def plan_restore(
     snap_offsets, snap, row = _snapshot_offsets(db) if db is not None else ({}, None, None)
     found = latest_record(state)
     cores: dict[int, dict] = {}
+    source = None
     label = "the newest session"
     if found is not None:
         path, rec = found
@@ -544,7 +559,8 @@ def plan_restore(
             for k, v in (sess.get("cores") or {}).items():
                 if str(k).isdigit() and isinstance(v, dict):
                     cores[int(k)] = v
-            label = f"session {sess.get('id')} (pre-panic record)"
+            source = sess.get("id")
+            label = f"session {source} (pre-panic record)"
         cap = (rec.get("igpu_clock") or {}).get("cap_mhz") if isinstance(rec.get("igpu_clock"), dict) else None
         plan.igpu_clock_mhz = cap if isinstance(cap, int) and not isinstance(cap, bool) else None
         plan.limits = {"fmax_mhz": rec.get("fmax_mhz"), **(rec.get("power") or {})}
@@ -554,7 +570,8 @@ def plan_restore(
         session = tp.get_latest_session(db)
         if session is not None:
             cores = session_values(db, session.id)
-            label = f"session {session.id}"
+            source = session.id
+            label = f"session {source}"
             with contextlib.suppress(ValueError, TypeError):
                 lim = json.loads(session.limits_json) if session.limits_json else {}
                 if isinstance(lim, dict):
@@ -579,6 +596,11 @@ def plan_restore(
             if note:
                 plan.notes.append(f"the tested setup is flagged unproven: {note}")
     plan.offsets = {c: v for c, v in plan.offsets.items() if v != 0}
+    from_snapshot = {c for c in plan.offsets if plan.sources[c].startswith("tested setup")}
+    if plan.offsets.keys() - from_snapshot and _own_limits(db, source):
+        plan.bound |= plan.offsets.keys() - from_snapshot
+    if from_snapshot and _own_limits(db, row["session_id"]):
+        plan.bound |= from_snapshot
     return plan
 
 
@@ -614,7 +636,7 @@ def restore_good(
 
     if plan.offsets:
         try:
-            report.add("Curve Optimizer", *_apply_offsets(plan.offsets, smu, zen))
+            report.add("Curve Optimizer", *_apply_offsets(plan.offsets, smu, zen, plan.bound))
         except Exception as e:
             report.add("Curve Optimizer", False, str(e))
     else:
@@ -636,11 +658,13 @@ def restore_good(
     return report
 
 
-def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
+def _apply_offsets(offsets: dict[int, int], smu, zen, own_limits: Iterable[int] = ()) -> tuple[bool, str]:
+    """``own_limits``: cores whose values were proven under limits that their session set."""
     from corecycler.power import zensmu as zs
-    from corecycler.tuner.cores_before import CoresBefore, users_choice
+    from corecycler.tuner.cores_before import CoresBefore, is_dry, users_choice
 
-    bound = CoresBefore().still_finished(offsets)  # proven only under a session's limits: until the PC sleeps
+    record = CoresBefore()
+    bound = record.still_finished(offsets) | set(own_limits)  # until the PC sleeps
     if smu is not None:
         failed = []
         for core, value in sorted(offsets.items()):
@@ -650,11 +674,15 @@ def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
             except Exception:
                 log.exception("restore: CO write failed on core %d", core)
                 failed.append(core)
-        users_choice(smu, offsets.keys() - set(failed) - bound)
+        done = offsets.keys() - set(failed)
+        users_choice(smu, done - bound)
+        if not is_dry(smu):
+            record.limited({c: offsets[c] for c in done & bound})
         if failed:
             return False, f"cores {failed} were refused; the others are applied"
         return True, f"{len(offsets)} cores set through the SMU driver"
     ok, msg = zen.run_write(zs.co_set_args(per_core=offsets))
     if ok:
         users_choice(None, offsets.keys() - bound)
+        record.limited({c: offsets[c] for c in offsets.keys() & bound})
     return ok, (f"{len(offsets)} cores set with zensmu" if ok else msg)

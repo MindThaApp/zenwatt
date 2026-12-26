@@ -214,6 +214,22 @@ class CoresBefore(BootRecord):
             {**rec, "wrote": wrote, "before": before, "first": first, "finished": sorted(finished & wrote.keys())}
         )
 
+    def limited(self, values: dict[int, int]) -> None:
+        """These values were set again, but proven only under a session's own
+        limits, which sleep resets: after the next sleep the cores go to stock."""
+        if not values:
+            return
+        rec = self.load() or {"boot_id": self._boot_id(), "asleep": self._asleep_s(), "before": {}}
+        self._try_save(
+            {
+                **rec,
+                "wrote": {**self._wrote(rec, all_cores=True), **{c: [v] for c, v in values.items()}},
+                "before": {**_ints(rec["before"]), **dict.fromkeys(values, 0)},
+                "finished": sorted(self._finished(rec) | values.keys()),
+                "first": {c: v for c, v in _ints(rec.get("first")).items() if c not in values},
+            }
+        )
+
     def slept(self) -> bool:
         """There is a record from before the PC slept."""
         rec = self.load()
