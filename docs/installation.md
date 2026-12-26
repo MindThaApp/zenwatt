@@ -21,9 +21,10 @@ The Curve Optimizer and power settings need permission once, and then no `sudo`:
 }
 ```
 
-The module handles the package, kernel modules, udev rules for MSR access, a systemd
+The module handles the package, kernel modules, a udev rule for MSR, a systemd
 oneshot for SMU sysfs permissions, and the `corecycler` group. No manual kernel-module
-setup is needed.
+setup is needed. Reading MSR (clock stretch, per-core power) still needs a run as root: see
+[Device access](#device-access).
 
 Fuller example (AMD Zen 5 desktop, Nuvoton Super I/O, DDR5 temps):
 
@@ -44,7 +45,7 @@ services.corecycler = {
 |---|---|---|---|
 | `enable` | bool | `false` | Enable ZenWatt |
 | `unfreeBackends` | bool | `false` | Include mprime and y-cruncher (unfree). When false, stress-ng and stressapptest are bundled |
-| `ryzenSmu` | bool | `true` | Load [ryzen_smu](https://github.com/amkillam/ryzen_smu) for CO read/write via SMU (Zen 1-5) |
+| `ryzenSmu` | bool | `true` | Load [ryzen_smu](https://github.com/amkillam/ryzen_smu) for SMU access: CO read/write on Zen 3-5 (Zen 1 and 2 have no Curve Optimizer) |
 | `zenpower` | bool | `false` | Load [zenpower5](https://github.com/mattkeenan/zenpower5) instead of k10temp -- temps, SVI2 voltage (Zen 1-4), RAPL power. Blacklists k10temp |
 | `coretemp` | bool | `false` | Load in-tree coretemp for Intel CPU temperatures |
 | `nct6775` | bool | `false` | Load in-tree nct6775 for Nuvoton NCT6775-NCT6799 Super I/O (Vcore, fans, temps): ASUS, MSI, ASRock |
@@ -52,7 +53,7 @@ services.corecycler = {
 | `it87` | bool | `false` | Load out-of-tree [it87](https://github.com/frankcrawford/it87) for ITE Super I/O (Gigabyte) |
 | `cpuid` | bool | `false` | Load in-tree cpuid module for `/dev/cpu/*/cpuid` |
 | `spd5118` | bool | `false` | Load spd5118 + i2c_dev for DDR5 DIMM temperature monitoring |
-| `deviceAccess` | bool | `true` | Grant `deviceAccessUser` access to MSR/SMU sysfs without sudo |
+| `deviceAccess` | bool | `true` | Grant `deviceAccessUser` access to the SMU files without sudo. MSR still needs root |
 | `deviceAccessUser` | string | `""` | Username for device access (required when `deviceAccess` is true) |
 | `autoResume.enable` | bool | `false` | Resume the active tuner session after login, sudo-less via the device-access group |
 | `autoResume.delaySeconds` | int | `120` | Settle time after login before that resume runs |
@@ -225,7 +226,7 @@ model-specific register or the SMU needs permission on those devices:
 | Vcore voltage | Via Super I/O or zenpower | Same | Same | Same |
 | DIMM info (dmidecode) | N/A | N/A | N/A | Full |
 | Curve Optimizer (SMU read/write) | N/A | Full | Full | Full |
-| Power limits, clock limits, boot profile | N/A | Full | N/A | Full |
+| Power limits, clock limits, boot profile | N/A | Full; asks for the administrator password for power limits over 100 W, other values past the safe limits, and the boot profile | N/A | Full |
 | Kernel error detection (MCE) | Kernel journal or `dmesg` | Same | Full | Full |
 
 Three limits worth knowing. The kernel opens `/dev/cpu/*/msr` only for a program with
@@ -344,6 +345,9 @@ echo 'kernel.dmesg_restrict = 0' | sudo tee /etc/sysctl.d/99-corecycler-dmesg.co
 sudo sysctl --system && sudo udevadm control --reload && sudo modprobe msr
 ```
 
+The MSR rule alone does not give clock stretch or per-core power: the kernel still refuses
+those reads to a program that does not run as root.
+
 Then the SMU permissions oneshot, which is under
 [ryzen_smu kernel module](#ryzen_smu-kernel-module) because it has to be ordered after the
 module loads. Log out and back in for the group to take effect.
@@ -388,7 +392,7 @@ None are required for basic stress testing; each unlocks more functionality.
 |---|---|---|---|
 | `msr` | In-tree | `/dev/cpu/N/msr` for APERF/MPERF and per-core RAPL | Clock stretch, per-core power |
 | `ryzen_smu` | Out-of-tree | SMU sysfs for CO read/write, PBO limits, PM table | Curve Optimizer tab, Auto-Tuner |
-| `zenpower` / `zenpower5` | Out-of-tree | Richer AMD hwmon (SVI2/SVI3 voltage, RAPL) than k10temp | Better voltage/power monitoring |
+| `zenpower` / `zenpower5` | Out-of-tree | Richer AMD hwmon than k10temp: package power, and SVI2 voltage on Zen 1-4 (no voltage on Zen 5) | Better voltage/power monitoring |
 | `nct6683` / `nct6775` | In-tree | Nuvoton Super I/O (Vcore via label scan) | Motherboard Vcore on Zen 5 |
 | `it87` | Out-of-tree | ITE Super I/O | Motherboard Vcore on Gigabyte boards |
 | `spd5118` + `i2c_dev` | In-tree | DDR5 DIMM temperature via the SPD hub | Live DIMM temperatures |
@@ -455,8 +459,8 @@ without asking.
 ## ryzen_smu kernel module
 
 Required for the Curve Optimizer tab and Auto-Tuner; not for stress testing. The
-[amkillam fork](https://github.com/amkillam/ryzen_smu) supports Zen 1 through Zen 5. On
-NixOS the module handles it when `ryzenSmu = true` (default). On other distros:
+[amkillam fork](https://github.com/amkillam/ryzen_smu) supports Zen 1 through Zen 5; Curve Optimizer itself needs Zen 3 or
+newer. On NixOS the module handles it when `ryzenSmu = true` (default). On other distros:
 
 ```bash
 git clone https://github.com/amkillam/ryzen_smu.git

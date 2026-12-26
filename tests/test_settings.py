@@ -388,3 +388,8 @@ class TestCorruptSettingsPreserved:
         assert loaded.work_dir == settings_mod.AppSettings().work_dir  # defaults
         assert not bad.exists()  # moved, not deleted
         assert (tmp_path / "settings.json.corrupt").read_text() == "{not valid json"
+
+        bad.write_text("{bad again")
+        settings_mod.load_settings()
+        kept = {p.read_text() for p in tmp_path.iterdir()}
+        assert kept == {"{not valid json", "{bad again"}  # the earlier copy is not replaced

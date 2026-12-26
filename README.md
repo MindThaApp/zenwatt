@@ -26,7 +26,7 @@ A separate Windows app is in [`windows/`](windows/README.md): it reads the BIOS 
 
 This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-corecycler) adds support for AMD Strix Halo mobile APUs (Ryzen AI Max, e.g. the Ryzen AI Max+ 395) and a number of tuning and usability features. It is developed on a Ryzen AI Max+ 395 mini PC.
 
-> **Pre-release:** these additions have been exercised on one Strix Halo machine but have not yet completed a full end-to-end tuning run there. Use the Panic button (everything back to stock) if anything looks wrong, and remember every CO write resets on reboot.
+> **Pre-release:** these additions have been exercised on one Strix Halo machine but have not yet completed a full end-to-end tuning run there. Use the Panic button (everything back to stock) if anything looks wrong, and remember that a CO write lasts until a reboot, unless a profile is used at boot.
 
 - **Trust CO writes:** Strix Halo firmware does not read Curve Optimizer values back, so an opt-in mode keeps a per-boot record of what was written and re-applies it periodically.
 - **Power & Clocks tab:** one list of profiles holding APU power (STAPM, Slow/Fast PPT), time constants, temperatures, PBO limits, Fmax, iGPU clock and cores through [ZenSMU](https://github.com/brauliobo/zensmu), applied now, tried without saving, or used at boot, with the value in force beside every setting. Power boxes above the board's ceiling turn red and show the maximum, learned from ZenSMU clamp reports.
@@ -63,7 +63,7 @@ All-core tests (Prime95 all threads, Cinebench) cannot find this: under all-core
 
 Design principles:
 
-- **Safety first** -- CO writes go only through the SMU and are volatile (reset on reboot); BIOS PBO settings are never touched. The automatic tuner can never settle on a configuration that crashes the machine (see [Safety](#safety)).
+- **Safety first** -- CO writes go only through the SMU and are volatile (a reboot clears them); BIOS PBO settings are never touched. The automatic tuner can never settle on a configuration that crashes the machine (see [Safety](#safety)).
 - **Per-core, full-boost** -- one core under load at a time, the only way to expose per-core CO limits.
 - **Correctness over "did not crash"** -- instability is judged by MCE events and self-checking compute workloads, not merely the absence of a crash.
 - **Capability-driven** -- topology, sensors, and SMU support are probed; nothing is assumed.
@@ -72,10 +72,11 @@ Design principles:
 
 Read this before using the Curve Optimizer features. Full scope in [SECURITY.md](./SECURITY.md).
 
-- **CO writes are volatile** -- they live only in the CPU's runtime SMU state and **always reset on reboot**. There is no path to BIOS/UEFI NVRAM; a reboot fully restores your BIOS settings.
+- **CO writes are volatile** -- they live only in the CPU's runtime SMU state and a reboot clears them. There is no path to BIOS/UEFI NVRAM.
+- **Two things set values again after a reboot, if you turned them on** -- a profile you chose with **Use at boot** (its limits, clocks and CO, also after sleep) and **Continue automatically after a crash** (an unfinished tuning goes on by itself; `autoResume` on NixOS). To get only your BIOS values back, press **Stop at boot** in the Power & Clocks tab, untick that option in the Auto-Tuner, then reboot. ZenSMU, LACT and CoolerControl also set again what you saved in them.
 - **Your BIOS PBO settings are never modified** -- only the runtime SMU state changes, and only when you explicitly write a value.
-- **Stress testing changes nothing** -- it only runs workloads pinned to cores; it writes no CO, voltage, or frequency.
-- **CO is written in only two places** -- the Curve Optimizer tab (per-core, each write behind a confirmation dialog, with dry-run and backup/restore) and the Auto-Tuner. They are mutually exclusive -- the tab is locked while the tuner runs.
+- **A stress test writes no CO and no voltage** -- it runs workloads pinned to cores. If per-core clock limits are in force, it asks to lift them for the run and puts them back afterwards. The Auto-Tuner does change CO, and can lower clock limits during its tests.
+- **What writes CO** -- the Curve Optimizer tab (it asks before each write), the Auto-Tuner, iGPU Tuning, a profile you apply or that Auto-switch applies, the profile used at boot (at start and after sleep), the re-apply that comes with **Trust CO writes**, the check whether an undervolt is applied, the lower values offered when you raise a clock limit, Panic (sets 0), Restore good, putting back values from before a tuning, and the matching commands in a terminal. While a tuning runs, the Curve Optimizer tab is locked and profiles are refused.
 - **The automatic tuner is crash-safe** -- a CO write-ahead journal records every value before it is applied, CO=0 (stock) is the only floor it trusts, and a resume-crash circuit breaker forces all cores to stock and quarantines a profile that keeps crashing -- so no sequence of crashes, reboots, or resumes can loop the machine into re-crashing. See [Crash safety](docs/usage.md#crash-safety).
 - **Thermal protection** -- a configurable temperature limit (default 95C) pauses testing; the tuner fails closed if no temperature sensor is readable.
 
@@ -138,7 +139,7 @@ Add the flake input and enable the NixOS module:
 
   services.corecycler = {
     enable = true;
-    deviceAccessUser = "your-username";  # required -- grants MSR/SMU access without sudo
+    deviceAccessUser = "your-username";  # required -- grants SMU access without sudo
   };
 }
 ```

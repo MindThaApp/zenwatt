@@ -418,6 +418,11 @@ class TestMprimeBackend:
         assert "FATAL ERROR" in (tmp_path / "failed-results.txt").read_text()
         assert (tmp_path / "failed-prime.log").read_text() == "log"
 
+        (tmp_path / "results.txt").write_text("second failure")
+        backend.cleanup(tmp_path, preserve_on_error=True)
+        kept = {p.read_text() for p in tmp_path.glob("failed-results*")}
+        assert kept == {"FATAL ERROR: Rounding was 0.5", "second failure"}
+
     def test_prepare_removes_stale_run_files(self, tmp_path):
         """prepare() must clean leftovers (abort/hard crash skips cleanup) so a
         new run never inherits the previous run's errors or savefile."""

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from corecycler.config import user_db
-from corecycler.config.paths import as_user, fix_sudo_ownership, hand_back_tree, mkdir_for_user, user_home
+from corecycler.config.paths import as_user, fix_sudo_ownership, hand_back_tree, mkdir_for_user, unique_file, user_home
 
 if TYPE_CHECKING:
     from corecycler.tuner.state import CoreState, TunerSession
@@ -52,7 +52,7 @@ def adopt_legacy_root_db(db: HistoryDB, root_db: Path = LEGACY_ROOT_DB) -> dict[
     except OSError:
         return None
     counts = db.merge_from(root_db)
-    root_db.replace(root_db.with_name(root_db.name + ".adopted"))
+    root_db.replace(unique_file(root_db.with_name(root_db.name + ".adopted")))  # an earlier one stays
     for sidecar in ("-wal", "-shm"):
         leftover = root_db.with_name(root_db.name + sidecar)
         if leftover.exists():

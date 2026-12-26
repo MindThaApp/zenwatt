@@ -50,6 +50,16 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - The install steps for Ubuntu and Debian start with installing git, and say when
   to restart and what the script does not install.
 
+- A settings file that cannot be read, the logs of a failed mprime test and an adopted
+  root history are set aside under a new name. Before, an older copy was replaced.
+
+### Documentation (2026-12-26 what is set, and when)
+
+- The README says what writes Curve Optimizer values, what sets values again after a
+  reboot and how to stop that, and that a stress test can lift clock limits for the run.
+- The installation page says what still needs root or a password, that zenpower has no
+  voltage on Zen 5, and that Curve Optimizer needs Zen 3 or newer.
+
 ### Fixed (2026-12-26 your own power limits are never overwritten)
 
 - After a tuning session, Fmax and power limits are only put back when ZenWatt

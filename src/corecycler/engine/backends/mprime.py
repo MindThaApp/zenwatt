@@ -7,7 +7,7 @@ import re
 import textwrap
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import atomic_write, rights_for
+from corecycler.config.paths import atomic_write, rights_for, unique_file
 from corecycler.engine.backends import register_backend
 
 from .base import (
@@ -271,7 +271,7 @@ class MprimeBackend(StressBackend):
                 for f in ("results.txt", "prime.log"):
                     p = work_dir / f
                     if p.exists():
-                        p.replace(work_dir / f"failed-{f}")
+                        p.replace(unique_file(work_dir / f"failed-{f}"))  # an earlier failure stays
             for f in ("prime.txt", "local.txt", "prime.log", "results.txt", "prime.spl"):
                 p = work_dir / f
                 if p.exists():

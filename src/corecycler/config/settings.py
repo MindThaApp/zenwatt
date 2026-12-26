@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from corecycler.engine.backends.base import FFTPreset, StressMode
 
-from .paths import atomic_write, mkdir_for_user, user_home
+from .paths import atomic_write, mkdir_for_user, unique_file, user_home
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -152,7 +152,7 @@ def load_settings() -> AppSettings:
         return AppSettings(**data, profiles=profiles)
     except (json.JSONDecodeError, TypeError, KeyError) as e:
         # Never silently reset: preserve the bad file for diagnosis and say why.
-        corrupt = settings_file.with_suffix(".json.corrupt")
+        corrupt = unique_file(settings_file.with_suffix(".json.corrupt"))  # an earlier one stays
         log.warning("Settings file unreadable (%s) — moved to %s, using defaults", e, corrupt)
         with contextlib.suppress(OSError):
             settings_file.replace(corrupt)
