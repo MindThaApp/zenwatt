@@ -47,8 +47,10 @@ class CoReapplier:
 
     def _send(self) -> bool:
         from corecycler import service
-        from corecycler.tuner.cores_before import CoresBefore
+        from corecycler.tuner.cores_before import CoresBefore, is_dry
 
+        if is_dry(self._smu):  # nothing is sent, so nothing is dealt with either
+            return True
         record = CoresBefore()
         lock = service.acquire_tuner_lock()
         if lock is None:
@@ -62,12 +64,14 @@ class CoReapplier:
                 log.info("CO re-apply left out: an unfinished run may have left untested values")
                 return True
             todo = record.settle(self._smu)
-            zeros = {c: v for c, v in todo.items() if v == 0}  # the re-apply sends no zeros
-            ok = not (zeros and self._smu.set_co_offsets(zeros))
-            ok = self._smu.reapply_shadow() and ok
-            if ok and todo:
+            # What the re-apply would not send: a 0, and any value it does not hold (its file can be missing).
+            held = self._smu.shadow_offsets() if todo else {}
+            missing = {c: v for c, v in todo.items() if v == 0 or held.get(c) != v}
+            failed = self._smu.set_co_offsets(missing) if missing else []
+            ok = self._smu.reapply_shadow(failed) if failed else self._smu.reapply_shadow()
+            if ok and not failed and todo:
                 record.drop()
-            return ok
+            return ok and not failed
         finally:
             lock.unlock()
 

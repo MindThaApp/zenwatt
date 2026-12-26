@@ -654,3 +654,70 @@ def test_one_chosen_power_box_goes_with_the_limits_in_force_at_the_start(now, se
         assert config.session_power_w == sent and not warned
     else:
         assert config is None and tt.LIMIT_MISSING in warned[0]
+
+
+def _real_driver(tmp_path, monkeypatch, chip):
+    """The real driver in trust mode, on a stand-in chip that keeps its values over the sleep."""
+    from corecycler.smu import driver as driver_mod
+    from tests.test_smu_trust_writes import OK, STRIX_HALO
+
+    monkeypatch.setattr(driver_mod, "_read_boot_id", lambda path=None: "boot-A")
+    smu = driver_mod.RyzenSMU(STRIX_HALO, MagicMock(), dry_run=False, trust_writes=True, shadow_path=tmp_path / "co.json")
+    topo = MagicMock()
+    topo.cores = {i: MagicMock(ccd=i // 8) for i in range(4)}
+    monkeypatch.setattr(driver_mod, "encode_co_arg", lambda core, value, *_a, **_k: (core, value))
+    smu._via_helper = lambda: False
+    smu.check_writable = lambda: (True, "OK")
+    smu.check_smn_readable = lambda: (False, "no SMN in tests")
+    smu.set_topology(topo)
+
+    def send(_cmd, args=((None, None),)):
+        core, value = args[0]
+        chip[core] = value
+        return OK
+
+    smu._send_command = smu._send_rsmu_command = send
+    return smu
+
+
+@pytest.mark.parametrize("same_process", [True, False])
+def test_the_timed_re_apply_puts_earlier_values_back_without_the_file_of_written_ones(
+    tmp_path, monkeypatch, same_process
+):
+    """A failed save (full disk) removes that file; a sleep need not reset the chip."""
+    chip = {}
+    smu = _real_driver(tmp_path, monkeypatch, chip)
+    assert smu.set_co_offset(1, -7)
+    record = _run({0: 0, 1: -7}, {1: -29})
+    with monkeypatch.context() as m:
+        m.setattr("corecycler.config.paths.atomic_write", MagicMock(side_effect=OSError("disk full")))
+        assert smu.set_co_offset(1, -29)
+    assert smu.recorded_co() is None and chip[1] == -29
+    _sleep(monkeypatch)
+    if not same_process:
+        smu = _real_driver(tmp_path, monkeypatch, chip)
+    assert CoReapplier(smu, 5).run_once()
+    assert chip[1] == -7 and record.load() is None
+    assert CoReapplier(smu, 5).run_once() and chip[1] == -7  # and it stays
+
+
+def test_a_refused_earlier_value_is_kept_for_the_next_timed_re_apply(tmp_path, monkeypatch):
+    chip = {}
+    smu = _real_driver(tmp_path, monkeypatch, chip)
+    smu._shadow = {1: -29}  # what the failed save left in this program only
+    record = _run({1: -7}, {1: -29})
+    _sleep(monkeypatch)
+    good, smu.set_co_offset = smu.set_co_offset, lambda _c, _v: False
+    assert not CoReapplier(smu, 5).run_once()
+    assert chip == {} and record.load() is not None  # the run's value is not sent either
+    smu.set_co_offset = good
+    assert CoReapplier(smu, 5).run_once() and chip == {1: -7} and record.load() is None
+
+
+def test_a_dry_run_leaves_the_record_for_the_timed_re_apply(tmp_path, monkeypatch):
+    chip = {}
+    smu = _real_driver(tmp_path, monkeypatch, chip)
+    record = _run({1: -7}, {1: -29})
+    _sleep(monkeypatch)
+    smu.dry_run = True
+    assert CoReapplier(smu, 5).run_once() and chip == {} and record.load() is not None
