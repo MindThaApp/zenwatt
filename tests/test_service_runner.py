@@ -47,8 +47,10 @@ def _settings(**kw) -> None:
     save_settings(AppSettings(**{"auto_resume_service": True, **kw}))
 
 
-def _session(db, status="running", limits: dict | None = None) -> int:
-    sid = tp.create_session(db, TunerConfig(cores_to_test=[0]), "", "")
+def _session(db, status="running", limits: dict | None = None, chosen: bool = True) -> int:
+    """``chosen``: the session set these limits itself, instead of only recording the user's."""
+    own = {"session_fmax_mhz": 5000, "session_power_w": [54, 65, 80]} if limits and chosen else {}
+    sid = tp.create_session(db, TunerConfig(cores_to_test=[0], **own), "", "")
     tp.update_session_status(db, sid, status)
     if limits is not None:
         tp.set_session_limits(db, sid, json.dumps(limits))
@@ -253,6 +255,33 @@ class TestLimitsAfterReboot:
         assert any("Re-applied Fmax 5000 MHz" in e["message"] for e in tp.get_events(db, sid))
         # What the restart gave is what goes back later, not the session's own values.
         assert LimitsBefore("cpu").load()["before"] == {"fmax_mhz": 4500.0, **low[1]}
+
+    @pytest.mark.parametrize("approved", [False, True])
+    def test_limits_the_user_lowered_are_not_raised_without_asking(self, db, monkeypatch, approved):
+        _settings()
+        sid = _session(db, limits=LIMITS, chosen=False)
+        zen = FakeZen()
+        low = (5000.0, {"stapm_w": 30.0, "slow_w": 65.0, "fast_w": 80.0})
+        read = lambda: (5000.0, dict(LIMITS)) if zen.writes else low  # noqa: E731
+        if approved:
+            svc.write_request("resume", session_id=sid, limits_approved=True)
+        code, runner, _ = _service(db, monkeypatch=monkeypatch, rebooted=True, zen=zen, read=read)
+        if approved:
+            assert zen.writes and runner.calls[0][1]["limits_approved"] is True
+            return
+        assert code == cli.EXIT_PAUSED and runner.calls == [] and zen.writes == []
+        session = tp.get_session(db, sid)
+        assert "STAPM 30 W instead of 54" in session.service_note
+        assert session.status == "running"  # a later Resume still sees the crash
+
+    def test_limits_that_cannot_be_read_are_not_written(self, db, monkeypatch):
+        _settings()
+        sid = _session(db, limits=LIMITS, chosen=False)
+        zen = FakeZen()
+        nothing = (None, dict.fromkeys(("stapm_w", "slow_w", "fast_w")))
+        code, runner, _ = _service(db, monkeypatch=monkeypatch, rebooted=True, zen=zen, read=lambda: nothing)
+        assert code == cli.EXIT_PAUSED and runner.calls == [] and zen.writes == []
+        assert "cannot be read" in tp.get_session(db, sid).service_note
 
     def test_no_reboot_writes_nothing(self, db, monkeypatch):
         _settings()

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 from corecycler import service as svc
 from corecycler.gui.style import theme
 from corecycler.tuner import persistence as tp
-from corecycler.tuner.cores_before import CoresBefore, values_text
+from corecycler.tuner.cores_before import CoresBefore, is_dry, values_text
 from corecycler.tuner.session_limits import LimitsBefore
 
 TIP = (
@@ -163,7 +163,7 @@ class LeftoverCores(QWidget):
             if not found.live:
                 self._show(found)
                 return
-            if self._smu.dry_run is True:
+            if is_dry(self._smu):
                 self._show(found, "Dry Run is on (Curve Optimizer tab), so nothing was written. ")
                 return
             failed = self._record.put_back(self._smu, found)

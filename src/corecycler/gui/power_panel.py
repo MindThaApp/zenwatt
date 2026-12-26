@@ -38,7 +38,7 @@ MEMORY_SOC_TIP = (
 
 
 class SplitBar(QWidget):
-    """Package power as one bar: CPU cores, GPU and the rest, each with its watts."""
+    """Package power as one bar: CPU cores, built-in GPU and the rest, each with its watts."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -46,7 +46,7 @@ class SplitBar(QWidget):
         self._parts: list[tuple[str, float]] = []
 
     def set_values(self, split: hw_view.SplitView) -> None:
-        self._parts = [("CPU cores", split.cpu_w), ("GPU", split.gpu_w), ("Memory & SoC", split.rest_w)]
+        self._parts = [("CPU cores", split.cpu_w), ("Built-in GPU", split.gpu_w), ("Memory & SoC", split.rest_w)]
         self.update()
 
     @staticmethod
@@ -225,7 +225,7 @@ class PowerPanel(QScrollArea):
         self.split_bar.set_values(split)
         names = (
             f"CPU cores {_w(split.cpu_w)}",
-            f"GPU {_w(split.gpu_w)}",
+            f"Built-in GPU {_w(split.gpu_w)}",
             f"Memory &amp; SoC {_w(split.rest_w)}",
         )
         legend = "&nbsp;&nbsp;&nbsp;".join(

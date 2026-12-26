@@ -343,6 +343,7 @@ class TestSleep:
         monkeypatch.setattr(mod.tp, "get_session", lambda *_a: SimpleNamespace(limits_json="{}", status="running"))
         monkeypatch.setattr(mod.tp, "update_session_status", lambda *_a: None)
         monkeypatch.setattr(mod, "parse_limits", lambda _j: {"fmax_mhz": 5000})
+        eng._read_limits = lambda: (5000.0, {})
         answers = [(False, ["refused"]), (False, ["refused"]), (True, ["back"])]
         monkeypatch.setattr(mod, "reapply_limits", lambda _l: answers.pop(0))
         clock.asleep = 60

@@ -61,21 +61,30 @@ class CoresBefore(BootRecord):
                 out[int(core)] = [v for v in values if type(v) is int]
         return out
 
-    def begin(self, session_id: int, smu, cores: Iterable[int]) -> None:
+    def _live(self, smu, wrote: dict[int, list[int]]) -> dict[int, int | None]:
+        """What the recorded cores hold now. In trust mode without the file of
+        written values (a full disk) that is unknown, not 0."""
+        if getattr(smu, "trust_writes", False) is True and smu.recorded_co() is None:
+            return dict.fromkeys(wrote)
+        return self._read(smu, wrote) if wrote else {}
+
+    def begin(self, session_id: int, smu, cores: Iterable[int]) -> dict[int, int]:
         """Call before a run's first write. What an unfinished run of this boot
-        recorded stays for each core that still holds its value. OSError when it cannot be saved."""
+        recorded stays for each core that still holds its value. Returns values
+        that other cores must get after a sleep: write them, then :meth:`end`
+        those cores. OSError when it cannot be saved."""
         rec = self.load() or {"boot_id": self._boot_id(), "before": {}}
         slept, cores, was = self._slept(rec), set(cores), self._was(rec)
-        self.settle(smu)
+        todo = {c: v for c, v in self.settle(smu).items() if c not in cores}
         # After a sleep the limits are gone that made a finished run's values proven.
         wrote = self._wrote(rec, all_cores=slept)
         every = self._wrote(rec, all_cores=True)
         finished = {} if slept else {c: every[c] for c in self._finished(rec) & every.keys() - cores}
         before = {c: v for c, v in was.items() if c in wrote or c in finished}
-        live = self._read(smu, wrote) if wrote else {}
+        live = self._live(smu, wrote)
         for core, held in list(wrote.items()):
             now = live.get(core)
-            if now is not None and (now not in held or (slept and now == 0)):  # set by somebody else, or by sleep
+            if core not in todo and now is not None and (now not in held or (slept and now == 0)):  # set by somebody else, or by sleep
                 before.pop(core, None)
                 del wrote[core]
         new = self._read(smu, missing) if (missing := [c for c in cores if c not in before]) else {}
@@ -98,17 +107,13 @@ class CoresBefore(BootRecord):
                 "first": first,
             }
         )
+        return todo
 
     def _was(self, rec: dict) -> dict[int, int | None]:
         """What each core goes back to. After a sleep that is the value from before
         any session with limits of its own: those limits are gone."""
         before = _ints(rec["before"])
         return {**before, **_ints(rec.get("first"))} if self._slept(rec) else before
-
-    def covers(self, core: int) -> bool:
-        """What this core held before the run is on record."""
-        rec = self.load()
-        return rec is not None and core in _ints(rec["before"])
 
     def earlier(self, values: dict[int, int]) -> dict[int, int]:
         """For each core whose value is only what an unfinished run left: the value from before that run."""
@@ -206,6 +211,27 @@ class CoresBefore(BootRecord):
         rec = self.load()
         return rec is not None and not self._slept(rec) and bool(self._wrote(rec))
 
+    def pending(self) -> bool:
+        """An unfinished run left untested values that nobody has dealt with, slept since or not."""
+        rec = self.load()
+        if rec is None:
+            return False
+        was = self._was(rec)
+        return any(v != _target(was.get(c)) for c, held in self._wrote(rec).items() for v in held)
+
+    def bound(self) -> set[int]:
+        """Cores of this run whose values from before it were proven under an earlier session's limits only."""
+        rec = self.load()
+        return set() if rec is None else set(_ints(rec.get("first")))
+
+    def still_finished(self, values: dict[int, int]) -> set[int]:
+        """Those of ``values`` that a finished run left set, proven only under its own limits."""
+        rec = self.load()
+        if rec is None:
+            return set()
+        every = self._wrote(rec, all_cores=True)
+        return {c for c, v in values.items() if c in self._finished(rec) and v in every.get(c, [])}
+
     def ours(self) -> bool:
         """The record belongs to a run that is going on in this very process."""
         rec = self.load()
@@ -243,11 +269,11 @@ class CoresBefore(BootRecord):
         if slept and smu.trust_writes is True:
             return None
         wrote = {c: held for c, held in self._wrote(rec).items() if held}  # empty: never known, never written
-        live = self._read(smu, wrote) if wrote else {}
+        live = self._live(smu, wrote)
         before = self._was(rec)
         session = rec.get("session")
         session = session if type(session) is int else 0
-        if any(live.get(c) is None for c in wrote):
+        if any(live.get(c) is None for c in wrote) and self.pending():
             return Leftover(session, {}, before)
         held = {
             c: v
@@ -274,13 +300,18 @@ class CoresBefore(BootRecord):
             if not ok:
                 failed.append(core)
         if not failed:
-            self.end(_ints((self.load() or {}).get("wrote")), back=True)
+            self.end(self._wrote(self.load() or {}), back=True)
         return failed
+
+
+def is_dry(smu) -> bool:
+    """Writes are only logged, not sent."""
+    return getattr(smu, "dry_run", False) is True
 
 
 def users_choice(smu, cores: Iterable[int]) -> None:
     """The user set these cores: no longer what a tuning run left. A dry run sets nothing."""
-    if getattr(smu, "dry_run", False) is not True:
+    if not is_dry(smu):
         CoresBefore().end(cores)
 
 

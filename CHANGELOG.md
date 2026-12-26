@@ -25,8 +25,16 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - Limit boxes you did not change are left out of the session. Before, the value
   they showed could be old, and was set again.
 - Resume asks before it raises limits that are lower now than when the session
-  started. Without the window it pauses and says which ones, except after a
-  restart or sleep, when it sets the session's limits again.
+  started. The background service and the command line never raise them by
+  themselves, also not after a restart or sleep: the session waits and says why.
+  Limits you set for the session itself are set again after a restart or sleep,
+  but not when you lowered them during a pause.
+- Dry Run cannot be switched while the Auto-Tuner runs, and a dry run leaves the
+  record of a crashed run alone.
+- Panic says when stopping the session put the earlier limits back, instead of
+  always saying that they were left as they are.
+- The power split and iGPU tuning say which graphics they mean, and the desktop
+  widget tells two graphics cards apart.
 - When you change one power box, the other two take the limits in force when you
   press Start, not the ones from when the page opened.
 - Closing the window or Panic during iGPU tuning no longer waits for a password.

@@ -961,7 +961,8 @@ def cmd_service(
     mid-run session, headless until it finishes, pauses or quarantines. Before
     an automatic resume it counts against the per-session limit and waits for
     the desktop to settle; after a reboot it puts the session's Fmax and power
-    limits back first, and pauses instead of tuning under different ones.
+    limits back first, and pauses instead of tuning under different ones or
+    raising a limit the session only recorded.
     """
     import time
 
@@ -1067,8 +1068,22 @@ def cmd_service(
 
         limits = svc.parse_limits(session.limits_json)
         if rebooted and limits:
-            from corecycler.tuner.session_limits import LimitsBefore, reapply_recorded
+            from corecycler.tuner import retest as rt
+            from corecycler.tuner.session_limits import (
+                LimitsBefore,
+                chosen_limits,
+                lowered,
+                not_raised,
+                reapply_recorded,
+            )
 
+            if request is None or request.get("limits_approved") is not True:
+                fmax, power = (read_limits or rt.read_limits)()
+                chosen = chosen_limits(TunerConfig.from_json(session.config_json))
+                why = not_raised(*lowered(limits, chosen, {"fmax_mhz": fmax, **power}))
+                if why:
+                    _service_hold(db, sid, why)
+                    return EXIT_PAUSED
             ok, lines = reapply_recorded(
                 limits,
                 LimitsBefore("cpu", read=read_limits, zen=zen),

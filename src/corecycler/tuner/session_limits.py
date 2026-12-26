@@ -246,6 +246,16 @@ class LimitsBefore(BootRecord):
             rec["igpu_at_zero"] = at_zero
             self._try_save(rec)
 
+    def unchanged(self, chosen: Iterable[str], now: dict) -> list[str]:
+        """The session's own limits without those that somebody lowered since it set them."""
+        rec = self.load()
+        was = {} if rec is None or self._slept(rec) else rec.get("session") or {}
+        return [
+            k
+            for k in chosen
+            if _same(k, was.get(k), now.get(k)) is not False or _number(now.get(k)) > _number(was.get(k))
+        ]
+
     def left(self) -> tuple[str, bool]:
         """(the earlier values of what a session left set, whether some of it cannot be checked). Reads only."""
         rec = self.load()
@@ -258,12 +268,12 @@ class LimitsBefore(BootRecord):
             unsure = unsure or what == UNSURE
             if what == OURS:
                 can.update({k: before[k] for k in group})
-        return _limits_text(can), unsure
+        return limits_text(can), unsure
 
     def text(self) -> str:
         """The recorded values in words, '' without a record."""
         rec = self.load()
-        return _limits_text(rec["before"]) if rec else ""
+        return limits_text(rec["before"]) if rec else ""
 
     def put_back(self, *, ask: bool = True) -> tuple[bool, list[str]]:
         """(ok, log lines). Not ok: something of the session's is still in force, and
@@ -305,11 +315,11 @@ class LimitsBefore(BootRecord):
                 continue
             done, msg = self._write(want, ask)  # type: ignore[arg-type]
             if done:
-                lines.append(f"Back to the values from before the session: {_limits_text(want)}")
+                lines.append(f"Back to the values from before the session: {limits_text(want)}")
             else:
                 ok = False
                 lines.append(
-                    f"The session's {what} may still be set: {_limits_text(want)} could not be put back ({msg}). "
+                    f"The session's {what} may still be set: {limits_text(want)} could not be put back ({msg}). "
                     f"Sleep or a restart resets {'them' if power else 'it'}."
                 )
         if ok:
@@ -369,6 +379,21 @@ def lowered(limits: dict, chosen: Iterable[str], now: dict) -> tuple[list[str], 
     return lower, unknown
 
 
+def not_raised(lower: list[str], unknown: list[str]) -> str:
+    """Why a session waits: its limits would replace ones that are lower now, or unreadable. '' when neither."""
+    if lower and not unknown:
+        return (
+            f"Limits are lower now than when this session started: {', '.join(lower)}. A restart or sleep can do that "
+            "too. ZenWatt does not raise them by itself, so the session waits. Resume in the window asks what to do."
+        )
+    if unknown:
+        return (
+            f"{', '.join(unknown)} cannot be read now, so no limit was changed and the session waits. "
+            "Press Resume to try again."
+        )
+    return ""
+
+
 def _same(key: str, a: object, b: object) -> bool | None:
     """Whether two readings are one setting; None when one is missing."""
     x, y = _number(a), _number(b)
@@ -398,7 +423,7 @@ def _standing(group: tuple[str, ...], before: dict, session: dict, now: dict) ->
     return UNSURE if None in same else OURS
 
 
-def _limits_text(limits: dict) -> str:
+def limits_text(limits: dict) -> str:
     parts = []
     if "fmax_mhz" in limits:
         v = _number(limits["fmax_mhz"])

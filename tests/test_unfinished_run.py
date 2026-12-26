@@ -192,6 +192,14 @@ def test_resume_does_not_raise_limits_the_user_lowered(pc, monkeypatch):  # noqa
     assert eng._notice_sleep() and len(calls) == 1
 
 
+def test_a_sleep_during_a_run_raises_no_limit_by_itself(pc, monkeypatch):  # noqa: F811
+    eng, calls = _paused(pc, monkeypatch, _values(88), _values(88))
+    assert eng._notice_sleep() and len(calls) == 1
+    eng._sleep = SimpleNamespace(slept=lambda: True, reset=lambda: setattr(eng._sleep, "slept", lambda: False))
+    eng._read_limits = lambda: _values(45)
+    assert not eng._notice_sleep() and len(calls) == 1 and eng.status == "paused"
+
+
 def test_resume_writes_nothing_while_the_limits_cannot_be_read(pc, monkeypatch):  # noqa: F811
     eng, calls = _paused(pc, monkeypatch, _values(88), (None, dict.fromkeys(POWER)))
     assert not eng._notice_sleep() and calls == [] and "cannot be read" in eng.limits_note
@@ -217,7 +225,9 @@ def test_resume_in_the_window_asks_before_it_raises_limits(pc, monkeypatch, answ
     monkeypatch.setattr(
         QMessageBox, "question", lambda *a, **_k: (asked.append(a[2]), button.Yes if answer == "yes" else button.No)[1]
     )
+    monkeypatch.setattr(tt.rt, "read_limits", lambda: (None, _values(45)[1]))
     tab = SimpleNamespace(_db=pc.db)
+    assert tt.TunerTab._limits_agreed(tab, eng.session_id) is None and not asked  # it waits and says so
     monkeypatch.setattr(tt.rt, "read_limits", lambda: _values(45))
     assert tt.TunerTab._limits_agreed(tab, eng.session_id) is (answer == "yes")
     assert "STAPM 45 W instead of 88" in asked[0]
@@ -238,7 +248,8 @@ def test_values_applied_during_a_pause_do_not_end_the_protection(pc):  # noqa: F
     assert eng._apply_co_isolation(0, -10)
     pc.smu.live = dict.fromkeys(pc.smu.live, -12)
     CoresBefore().end(pc.smu.live)  # Apply All on the Curve Optimizer tab
-    eng._co_applied = dict.fromkeys(eng._co_applied)
+    eng.pause()
+    eng.resume(eng.session_id)
     assert eng._apply_co_isolation(1, -30)
     assert "core 1 at -30" in pc.banner().text.text() and CoresBefore().load()["before"]["1"] == -12
 
@@ -258,6 +269,114 @@ def test_the_timed_re_apply_leaves_out_what_an_earlier_run_left(pc):  # noqa: F8
         assert CoReapplier(smu, 5).run_once() and len(smu.sent) == 1
     finally:
         lock.unlock()
+
+
+@pytest.mark.parametrize("now", [45, 88])
+def test_a_sessions_own_limits_lowered_since_are_not_raised_either(pc, monkeypatch, now):  # noqa: F811
+    eng, calls = _paused(pc, monkeypatch, _values(88), _values(now))
+    eng._config.session_power_w, eng._config.session_fmax_mhz = [88, 88, 88], 5000
+    record = eng._limits_before
+    monkeypatch.setattr(record, "load", lambda: {"before": {}, "session": {"fmax_mhz": 5000.0, **_values(88)[1]}})
+    monkeypatch.setattr(engine_mod.session_limits, "reapply_recorded", lambda *_a: (calls.append(1), (True, []))[1])
+    assert eng._notice_sleep() is (now == 88) and len(calls) == (now == 88)
+
+
+# --- dry run, full disk, several sessions ---------------------------------------------
+
+
+def test_a_dry_run_session_keeps_the_record_of_a_crash(pc):  # noqa: F811
+    pc.crash()
+    live = dict(pc.smu.live)
+    pc.smu.dry_run = True
+    pc.smu.set_co_offset = lambda _c, _v: True
+    eng = pc.engine()
+    eng.start()
+    assert eng._apply_co_isolation(0, -10)
+    eng.abort()
+    assert pc.smu.live == live and "core 1 at -30" in pc.banner().text.text()
+
+
+def test_a_record_that_could_not_be_saved_is_not_made_later_from_tested_values(pc, monkeypatch):  # noqa: F811
+    def full(_s, _rec):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(CoresBefore, "_save", full)
+        eng = pc.engine()
+        eng.start()
+        assert eng._apply_co_isolation(0, -10)
+    eng.pause()
+    eng.resume(eng.session_id)
+    assert eng._apply_co_isolation(0, -11) and CoresBefore().load() is None
+
+
+def test_trust_mode_without_its_file_does_not_take_a_tested_core_for_stock(pc, limits):  # noqa: F811
+    pc.crash()
+    pc.smu.trust_writes = True
+    pc.smu.recorded_co = lambda: None
+    pc.smu.live = dict.fromkeys(pc.smu.live, 0)  # what the driver then says
+    box = pc.banner()
+    assert pc.shown and box.button.isHidden() and "cannot be read" in box.text.text()
+    CoresBefore().begin(9, pc.smu, [0])
+    assert -30 in CoresBefore().load()["wrote"]["1"]
+
+
+def test_put_back_keeps_what_is_known_about_finished_cores(monkeypatch):
+    record = _run(dict.fromkeys(range(4), -7), {0: -29, 1: -29})
+    record.end(range(4), keep=True)
+    live = {0: -29, 1: -29, 2: -7, 3: -7}
+    smu = Remembering(live)
+    smu.get_co_offsets = lambda cores: {c: live[c] for c in cores}
+    smu.set_co_offset = lambda c, v: live.update({c: v}) or True
+    record.begin(2, smu, [2, 3])
+    record.writing(2, -30, -7)
+    live[2] = -30
+    assert record.put_back(smu, record.find(smu)) == [] and live[2] == -7
+    _sleep(monkeypatch)
+    smu.recorded = dict(live)
+    assert boot_profile.apply_co("resume", BOOT, lambda: smu) == 0
+    assert smu.sent == [dict.fromkeys(range(4), -7)]
+
+
+def test_a_second_session_under_the_first_ones_limits_does_not_outlive_them(pc, monkeypatch):  # noqa: F811
+    record = _run(dict.fromkeys(pc.smu.live, -7), dict.fromkeys(pc.smu.live, -29))
+    record.end(pc.smu.live, keep=True)
+    pc.smu.live = dict.fromkeys(pc.smu.live, -29)
+    eng = pc.engine()
+    eng.start()
+    assert eng._apply_co_isolation(1, -33)
+    eng._finalize_session({})
+    pc.asleep = 1e9
+    assert set(CoresBefore().settle(pc.smu).values()) == {-7}
+
+
+def test_restore_good_does_not_make_limit_bound_values_permanent():
+    from corecycler import panic
+
+    record = _run({0: -7, 1: -7}, {0: -29, 1: -29})
+    record.end([0, 1], keep=True)
+    smu = MagicMock(set_co_offset=lambda _c, _v: True, dry_run=False)
+    assert panic._apply_offsets({0: -29, 1: -12}, smu, None)[0]
+    assert record.load()["finished"] == [0]
+
+
+def test_after_a_sleep_a_new_session_also_resets_a_core_it_does_not_tune(pc):  # noqa: F811
+    pc.smu.trust_writes = True
+    eng = pc.crash()
+    assert eng._apply_co(1, -31) and eng._apply_co(1, -32)
+    pc.asleep = 600.0
+    pc.smu.writes.clear()
+    new = pc.engine()
+    new._config.cores_to_test = [0]
+    new.start()
+    assert new._apply_co_isolation(0, -10)
+    assert (1, STARTED_WITH) in pc.smu.writes and pc.smu.live[1] == STARTED_WITH
+
+
+def test_a_crashed_core_still_counts_after_a_sleep(monkeypatch):
+    record = _run({0: -7}, {0: -30})
+    _sleep(monkeypatch)
+    assert record.pending() and not record.in_force()
 
 
 # --- records -------------------------------------------------------------------------
