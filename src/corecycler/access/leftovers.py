@@ -36,7 +36,8 @@ def lines(
     if units:
         out.append(
             "ZenSMU is a separate program and still sets its saved voltage, power and clock settings at every "
-            f"start. ZenWatt's own limits no longer go with them. To stop that: sudo systemctl disable {' '.join(units)}"
+            "start. ZenWatt's own limits no longer go with them. To stop that: "
+            f"sudo systemctl disable {' '.join(units)}"
         )
     if _on("lactd.service", run):
         out.append("LACT still sets the graphics card settings you kept, after every start. Change them in LACT.")

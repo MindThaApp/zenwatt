@@ -30,7 +30,8 @@ class Pc:
         return self.answer
 
     def limits(self, owner="cpu"):
-        return LimitsBefore(owner, self.path, read=lambda: self.now, boot=lambda: self.boot, zen=self, asleep=lambda: self.asleep)
+        fakes = {"read": lambda: self.now, "boot": lambda: self.boot, "asleep": lambda: self.asleep}
+        return LimitsBefore(owner, self.path, zen=self, **fakes)
 
     def session(self, *keys):
         """A session that set its limits; the record is what a new process would find."""
