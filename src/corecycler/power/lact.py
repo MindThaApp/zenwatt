@@ -145,7 +145,7 @@ class LactClient:
         return sorted(self.request("list_devices") or [], key=lambda d: d.get("device_type") != "Dedicated")
 
     def state(self) -> State:
-        system, profiles = self._ask("system_info"), self._ask("list_profiles")
+        system, profiles = self._ask("system_info"), self._ask("list_profiles", include_state=False)
         version, profile = system.get("version"), profiles.get("current_profile")
         return State(
             version=version if isinstance(version, str) else "",
@@ -154,10 +154,10 @@ class LactClient:
             switches=profiles.get("auto_switch") is True,
         )
 
-    def _ask(self, command: str) -> dict:
+    def _ask(self, command: str, **args) -> dict:
         """An answer the page can do without: older versions do not have all of them."""
         try:
-            data = self.request(command)
+            data = self.request(command, **args)
         except LactUnavailable:
             raise
         except LactError:

@@ -1387,3 +1387,32 @@ def test_a_curve_is_not_saved_with_another_function(client, service):
 )
 def test_versions_are_compared_as_numbers(version, age):
     assert service_state.compare(version, (5, 2)) == age
+
+
+def test_a_card_fan_is_no_longer_told_when_the_service_is_gone(tab, client, service):
+    service.card_held = [{"channel_name": "fan1", "speed_fixed": 40}]
+    seen = []
+    tab.card_fans.connect(seen.append)
+    opened(tab)
+    assert seen[-1] == ("Radeon",)
+    service.fail["GET /devices"] = (500, b"")
+    tab.refresh()
+    wait(lambda: seen[-1] == ())
+
+
+def test_no_fans_and_a_token_that_may_only_read_says_there_are_no_fans(tab, service):
+    service.fail |= {"GET /stress-test": (403, b""), "GET /devices": (200, b'{"devices": []}')}
+    tab.show()
+    wait(lambda: "found no case or CPU fans" in tab.message.text())
+
+
+def test_a_lock_that_comes_while_a_name_is_typed_counts(tab, service, monkeypatch):
+    fan1 = opened(tab)["fan1"]
+
+    def typed(*_a, **_k):
+        tab._service = cc.State(safe_mode=True)
+        return "CPU", True
+
+    monkeypatch.setattr(QInputDialog, "getText", typed)
+    tab._rename(fan1.fan)
+    assert not tab._applying and service.writes == []

@@ -42,6 +42,7 @@ ROWS = (
 )
 KEPT = "Settings kept. LACT sets them again after sleep and a restart, also without ZenWatt."
 UNCONFIRMED = "The last change was not confirmed, so check the card's settings when they are shown again."
+OTHER_MAKERS = ("10DE:", "8086:")  # NVIDIA and Intel, which the AMD driver says nothing about
 BUSY_TEXT = "Settings are locked while a test or tuning runs."
 
 
@@ -86,7 +87,6 @@ class LactTab(ServicePage):
         page.addWidget(self.message)
 
         self.command_row = CommandRow()
-        self.command_row.copied.connect(lambda: self.message.setText(f"{self.message.text()}\nCopied."))
         page.addWidget(self.command_row)
         self.notices = Notices()
         page.addWidget(self.notices)
@@ -135,7 +135,11 @@ class LactTab(ServicePage):
         box.addWidget(self.settings_box)
 
         self.fan_box = QGroupBox("Fan")
-        fan = QGridLayout(self.fan_box)
+        fan_column = QVBoxLayout(self.fan_box)
+        self.fan_host = QWidget()  # what can be locked; the text below it can always be copied
+        fan_column.addWidget(self.fan_host)
+        fan = QGridLayout(self.fan_host)
+        fan.setContentsMargins(0, 0, 0, 0)
         self.fan_mode = QComboBox()
         for text, mode in (
             ("Automatic", lact.FAN_AUTO),
@@ -157,7 +161,7 @@ class LactTab(ServicePage):
         fan.addWidget(self._curve_host, 1, 0, 1, 3)
         self.follows = QLabel()
         self.follows.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        fan.addWidget(self.follows, 2, 0, 1, 3)
+        fan_column.addWidget(self.follows)
         fan.setColumnStretch(2, 1)
         box.addWidget(self.fan_box)
 
@@ -245,7 +249,7 @@ class LactTab(ServicePage):
         elif self._changes:
             text += "\nThe changes you had not applied were dropped."
             self._say("The changes you had not applied were dropped.", bad=True)
-        if not self.message.text().startswith(text):  # a poll keeps what was said about copying
+        if text != self.message.text():  # else a poll would drop what the user is selecting
             self.message.setText(text)
         self.message.show()
         self.command_row.show_command(getattr(error, "command", ""))
@@ -282,6 +286,9 @@ class LactTab(ServicePage):
             return
         self._gpu_name = self.gpu_combo.currentText()
         self._show_live(lact.readings(data["stats"]))
+        if self._changes and self._service.locked and not self._applying:  # they would look like the card's own
+            self._changes.clear()
+            self._say("The changes you had not applied were dropped.", bad=True)
         if not self._applying and (not self._changes or self._shown != gpu):
             self._changes.clear()
             self._show_settings(data)
@@ -302,11 +309,11 @@ class LactTab(ServicePage):
             )
         if now.profile:
             lines.append(f"LACT's own profile {now.profile} is active: what you change here goes into that profile.")
-        if not now.overclocking:
+        if not now.overclocking and not self._gpu.upper().startswith(OTHER_MAKERS):
             lines.append("Overclocking support is off, so some settings are missing. You can switch it on in LACT.")
         if self._cooler_cards:
             lines.append(
-                f"CoolerControl also sets the fan of {', '.join(self._cooler_cards)}. "
+                f"When the Fans page last looked, CoolerControl also set the fan of {', '.join(self._cooler_cards)}. "
                 "Set that fan in one place only: there, or on this page."
             )
         lines.append(service_state.FANCONTROL if self._fancontrol else "")
@@ -470,7 +477,7 @@ class LactTab(ServicePage):
         self.undo_btn.setEnabled(bool(self._changes) and not self._applying)
         self.apply_btn.setToolTip(BUSY_TEXT if busy else "")
         self.gpu_combo.setEnabled(not waiting and not self._applying)
-        for box in (self.settings_box, self.fan_box):
+        for box in (self.settings_box, self.fan_host):
             box.setEnabled(shown and not waiting and not self._applying)
 
     def _countdown_active(self) -> bool:

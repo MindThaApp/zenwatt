@@ -108,6 +108,8 @@ class FakeLact:
         elif command in ("system_info", "list_profiles"):
             if command not in self.about:
                 return {"status": "error", "data": {"description": "Failed to deserialize", "source": None}}
+            if command == "list_profiles" and "args" not in message:  # the real one insists
+                return {"status": "error", "data": {"description": "missing field `args`", "source": None}}
             data = self.about[command]
         elif command == "set_gpu_config" and self.waits:
             source = {"description": "There is an unconfirmed configuration change pending", "source": None}
@@ -347,7 +349,7 @@ def test_an_unconfirmed_change_is_not_kept_when_its_card_disappears(tab, daemon)
 def test_nothing_can_be_changed_until_the_chosen_cards_own_values_are_shown(tab, daemon):
     _wait(lambda: not tab._reading)
     tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
-    assert not tab.settings_box.isEnabled() and not tab.fan_box.isEnabled()
+    assert not tab.settings_box.isEnabled() and not tab.fan_host.isEnabled()
     tab._rows["voltage_offset"][1].setValue(-60)
     tab.apply()
     _wait(lambda: not tab._reading and not tab._applying)
@@ -362,7 +364,7 @@ def test_nothing_can_be_changed_until_keep_or_revert_is_answered(tab, daemon, mo
     answer, confirm = threading.Event(), tab._client.confirm
     monkeypatch.setattr(tab._client, "confirm", lambda k: (answer.wait(5), confirm(k)))
     (tab.keep_btn if keep else tab.revert_btn).click()
-    for w in (tab.keep_btn, tab.revert_btn, tab.apply_btn, tab.settings_box, tab.fan_box, tab.gpu_combo):
+    for w in (tab.keep_btn, tab.revert_btn, tab.apply_btn, tab.settings_box, tab.fan_host, tab.gpu_combo):
         assert not w.isEnabled()
     assert "Keeping" in tab.status.text() if keep else "previous settings" in tab.status.text()
     answer.set()
@@ -458,7 +460,7 @@ def _told(tab):
 def _nothing_can_be_changed(tab, daemon):
     tab._rows["power_cap"][1].setValue(250)
     tab.apply()
-    locked = not (tab.settings_box.isEnabled() or tab.fan_box.isEnabled() or tab.apply_btn.isEnabled())
+    locked = not (tab.settings_box.isEnabled() or tab.fan_host.isEnabled() or tab.apply_btn.isEnabled())
     return locked and not tab._applying and "set_gpu_config" not in daemon.sent
 
 
@@ -533,7 +535,7 @@ def test_a_changed_curve_keeps_the_temperature_it_follows(tab, daemon):
 
 def test_a_card_fan_set_in_two_places_is_told(tab, monkeypatch):
     tab.set_cooler_cards(("Radeon",))
-    assert "CoolerControl also sets the fan of Radeon" in tab.notices.text() and not tab.notices.isHidden()
+    assert "CoolerControl also set the fan of Radeon" in tab.notices.text() and not tab.notices.isHidden()
     monkeypatch.setattr(lact.service_state, "fancontrol_runs", lambda: True)
     assert "Radeon" in _told(tab) and "fancontrol" in tab.notices.text()
 
@@ -544,7 +546,49 @@ def test_a_stopped_lact_offers_its_start_command(tab, tmp_path, monkeypatch):
     _read_again(tab)
     assert tab.message.text() == lact.NOT_RUNNING and tab.command_row.command.text() == lact.START_COMMAND
     tab.command_row.copy_btn.click()
-    assert QApplication.clipboard().text() == lact.START_COMMAND and "Copied" in tab.message.text()
+    tab.command_row.copy_btn.click()
+    assert QApplication.clipboard().text() == lact.START_COMMAND and tab.message.text() == lact.NOT_RUNNING
+    assert tab.command_row.copy_btn.text() == "Copied"
     monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
     _read_again(tab)
     assert tab.message.text() == lact.NOT_INSTALLED and tab.command_row.isHidden()
+
+
+def test_an_outage_does_not_repeat_what_was_said_about_the_last_one(tab, daemon, tmp_path):
+    tab._rows["power_cap"][1].setValue(250)
+    for dropped in (True, False):
+        tab._client.path = str(tmp_path / "gone")
+        _read_again(tab)
+        assert ("dropped" in tab.message.text()) is dropped
+        tab._client.path = daemon.path
+        _read_again(tab)
+
+
+def test_a_lock_drops_what_was_not_applied(tab, daemon):
+    tab._rows["power_cap"][1].setValue(250)
+    _about(daemon, switches=True)
+    _read_again(tab)
+    assert _value(tab, "power_cap") == 300 and tab._changes == {} and "dropped" in tab.status.text()
+
+
+def test_a_lock_leaves_the_question_to_keep_a_change(tab, daemon):
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    _wait(lambda: tab._countdown.isActive())
+    _about(daemon, switches=True)
+    _read_again(tab)
+    assert tab.revert_btn.isEnabled() and not tab.revert_btn.isHidden() and "Keep these" in tab.status.text()
+
+
+def test_the_amd_driver_is_not_blamed_for_a_card_of_another_maker(tab, daemon):
+    _about(daemon, overclocking=False)
+    tab._gpu = tab._shown = "10DE:2704-1462:5110-0000:09:00.0"
+    tab._service = tab._client.state()
+    tab._show_service()
+    assert tab.notices.isHidden()
+
+
+def test_the_temperature_of_the_curve_can_be_copied_while_locked(tab, daemon):
+    _about(daemon, switches=True)
+    _read_again(tab)
+    assert tab.follows.isEnabled() and not tab.fan_host.isEnabled()

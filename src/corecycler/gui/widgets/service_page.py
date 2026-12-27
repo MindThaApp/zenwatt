@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 POLL_MS = 2000
 RETRY_MS = 5000
+COPIED_MS = 2000
 
 
 class CommandRow(QWidget):
@@ -35,6 +36,9 @@ class CommandRow(QWidget):
         self.copy_btn.setToolTip("Then paste it into a terminal and press Enter")
         self.copy_btn.setStyleSheet(button_qss(theme.BTN_GREEN))
         self.copy_btn.clicked.connect(self._copy)
+        self._said = QTimer(self)
+        self._said.setSingleShot(True)
+        self._said.timeout.connect(lambda: self.copy_btn.setText("Copy command"))
         row.addWidget(self.command, 1)
         row.addWidget(self.copy_btn)
         self.hide()
@@ -46,6 +50,8 @@ class CommandRow(QWidget):
 
     def _copy(self) -> None:
         QGuiApplication.clipboard().setText(self.command.text())
+        self.copy_btn.setText("Copied")
+        self._said.start(COPIED_MS)
         self.copied.emit()
 
 

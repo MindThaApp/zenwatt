@@ -452,6 +452,7 @@ class FansTab(ServicePage):
             if box.sent is True:  # by the time the fans are back, anything can have changed them
                 box.sent = False
         self.notices.hide()
+        self.card_fans.emit(())
         text = str(error)
         if state == cc.FAILED and isinstance(error, cc.FansError):
             text = f"{text}.\nZenWatt keeps trying.".replace("..", ".")
@@ -469,16 +470,17 @@ class FansTab(ServicePage):
         self, fans: list[cc.Fan], temps: list[cc.Temp], service: cc.State | None = None, fancontrol: bool = False
     ) -> None:
         self._service = service = service or cc.State()
-        self.card_fans.emit(service.card_fans)
         if not fans:
             none = "CoolerControl found no case or CPU fans. The board's fan driver may be missing."
-            self._show_problem(service.locked or none)
+            self._show_problem(cc.SAFE_MODE if service.safe_mode else none)
+            self.card_fans.emit(service.card_fans)
             return
         if self._state:  # what was said about the earlier trouble is over
             self._say("")
         self._state, self._just_said = "", False
         self._poll_every(POLL_MS)
         self.message.hide()
+        self.card_fans.emit(service.card_fans)
         self._show_service(fancontrol)
         self.connect_box.setVisible(self._new_token)
         self.content.show()
@@ -595,7 +597,7 @@ class FansTab(ServicePage):
         if self._applying or self._service.locked:
             return
         name, ok = QInputDialog.getText(self, "Rename fan", "Name (empty brings back the original):", text=fan.name)
-        if ok and name.strip() != fan.name:
+        if ok and name.strip() != fan.name and not self._service.locked:
             self._applying = True
             self._sync_buttons()
             self._run("rename", lambda: self._client.rename(fan, name))
