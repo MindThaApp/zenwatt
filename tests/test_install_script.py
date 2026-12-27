@@ -246,3 +246,43 @@ def test_uninstall_says_that_zensmu_still_sets_its_profile_at_every_start(pc, en
     assert ("sudo systemctl disable zensmu-apply.service" in r.stdout) is enabled
     assert "zensmu-enforce" not in r.stdout and "LACT" not in r.stdout
     assert "disable" not in pc.log.read_text()  # it only says so
+
+
+def test_the_packages_include_the_password_window_for_hardware_access(pc):
+    assert pc.run("deps").returncode == 0
+    assert " pkexec " in next(line for line in pc.log.read_text().splitlines() if line.startswith("apt-get install"))
+
+
+@pytest.mark.parametrize("step", ["smu", "fans"])
+def test_a_step_on_its_own_knows_the_packages_of_a_new_system(pc, step):
+    if step == "fans":
+        _fans_pc(pc, "nothing")
+    assert pc.run(step).returncode == 0
+    calls = [line for line in pc.log.read_text().splitlines() if line.startswith("apt-get")]
+    assert calls[0] == "apt-get update" and calls[1].startswith("apt-get install")
+
+
+@pytest.mark.parametrize("secure_boot", [True, False])
+@pytest.mark.parametrize("fans", ["nothing", "install"])
+def test_the_full_install_ends_with_what_to_do_before_the_restart(pc, secure_boot, fans):
+    """Said in the middle too, but there it scrolls away before the restart it belongs to."""
+    script = pc.app / "install.sh"
+    text = script.read_text().replace("/sys/fs/cgroup", str(pc.system))  # core locking is not set up yet
+    _fans_pc(pc, fans)
+    skip = "install_deps() { :; }\ninstall_app() { :; }\n"
+    script.write_text(text.replace('case "${1:-all}" in', skip + 'case "${1:-all}" in'))
+    pc.tool("modprobe", f"exit {int(secure_boot)}")
+    pc.tool("mokutil", f"echo SecureBoot {'enabled' if secure_boot else 'disabled'}")
+    r = pc.run("all")
+    assert r.returncode == 0, r.stderr
+    end = r.stdout[r.stdout.index("Last steps") :]
+    assert ("mokutil --import" in end) is secure_boot
+    assert ("Restart the PC once" in end) is not secure_boot  # one restart, never two
+    if secure_boot:
+        assert end.index("mokutil --import") < end.index("That one restart")
+        assert "mokutil --import" in pc.run("smu").stderr  # and at once when only this step runs
+
+
+def test_nothing_is_left_to_do_when_everything_works(pc):
+    _fans_pc(pc, "nothing")
+    assert "Last steps" not in pc.run("all").stdout

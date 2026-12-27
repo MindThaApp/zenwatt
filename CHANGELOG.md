@@ -25,6 +25,14 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-27 install guide)
+
+- A full `install.sh` repeats at its end what to do before the restart, with the
+  Secure Boot key first. It also installs `pkexec`, which hardware access needs, and
+  `install.sh smu` and `install.sh fans` work on a system that knows no packages yet.
+- The guide names what a run from source needs, and the graphics load for
+  Ubuntu 24.04, whose vkmark cannot run without a window.
+
 ### Fixed (2026-12-26 older histories, and hardware access of another version)
 
 - A history that an older version kept under `/root` is taken over again when ZenWatt

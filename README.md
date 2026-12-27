@@ -97,9 +97,11 @@ git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 ~/zenwatt/install.sh
 ```
 
-Restart the PC if the script asks for it: until then the per-core tests refuse to start. Then open **ZenWatt**
-from your app menu. The script asks for your password when it needs it, and runs five steps. You can also run
-them one at a time, `deps` first:
+Do what the script lists at its end, in that order: with Secure Boot that can be a signing key to enroll, then a
+restart. Until the restart the per-core tests refuse to start. Then open **ZenWatt** from your app menu.
+
+The script asks for your password when it needs it, and runs five steps. You can also run them one at a time,
+`deps` first:
 
 | Command | Installs |
 |---|---|
@@ -121,7 +123,9 @@ them one at a time, `deps` first:
   need them stop.
 - **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
   Curve Optimizer and power changes.
-- **Secure Boot:** if the kernel refuses to load ryzen_smu, the script prints how to enroll its signing key.
+- **Fans tab:** connect it once with an access token from CoolerControl. See [Fans](docs/installation.md#fans).
+- **Secure Boot:** if the kernel refuses to load ryzen_smu, the script prints how to enroll its signing key. Do that
+  before you restart.
 - **Update:** `git -C ~/zenwatt pull && ~/zenwatt/install.sh app`
 - **Close or quit:** closing the window keeps ZenWatt and its desktop widget running in the top bar. To stop it, choose
   **Quit** from the top bar icon or press Ctrl+Q.

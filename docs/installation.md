@@ -128,14 +128,15 @@ Run `install.sh` as your normal user. It installs the system packages, builds
 loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
 (`install.sh deps` first, then `smu`, `app`, `cores`, `fans`), and `install.sh uninstall` removes hardware access,
 the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
-It also says which settings stay: values in force now last until a restart, and ZenSMU and LACT
-go on setting what you saved in them. To stop ZenSMU at start:
-`sudo systemctl disable zensmu-apply.service`.
+It also says which settings stay: values in force now last until a restart, and ZenSMU, LACT and
+CoolerControl go on setting what you saved in them. To stop ZenSMU at start:
+`sudo systemctl disable zensmu-apply.service zensmu-enforce.service`.
 The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to a full commit id to build another.
 It is downloaded and built in a folder only root can change.
 
 If the script says to restart the PC, do that before the first per-core test. With Secure Boot on,
-the kernel can refuse the ryzen_smu driver; the script then prints how to enroll its signing key.
+the kernel can refuse the ryzen_smu driver; the script then prints how to enroll its signing key, and
+repeats it at the end. Do that before the restart, so one restart is enough.
 The script installs stress-ng and stressapptest. mprime and y-cruncher are separate downloads, so
 pick stress-ng as the backend if you do not have them. If a terminal does not find `zenwatt`, log
 out and back in once.
@@ -182,8 +183,10 @@ Both are optional and installed separately; without them only their own pages st
   `/etc/lact/config.yaml` and restart `lactd`. Settings you keep are saved in LACT, so they return
   after sleep and a restart, also when ZenWatt is closed or removed.
 - **Power & Clocks and iGPU Tuning tabs:** install [ZenSMU](https://github.com/brauliobo/zensmu). For use
-  without `sudo` its `zensmu` command must be in `/usr/bin` or `/usr/local/bin` and owned by root.
-  iGPU Tuning also needs a graphics load: `sudo apt install vkmark` on Ubuntu and Debian.
+  without `sudo` its `zensmu` command must be a real file (no symlink) in `/usr/bin` or `/usr/local/bin`,
+  owned by root and writable only by root.
+  iGPU Tuning also needs a graphics load: `sudo apt install vkmark` on Ubuntu 26.04 and Debian 13, or
+  `sudo apt install glmark2-x11` on Ubuntu 24.04, whose vkmark cannot run without a window.
 
 ### Fedora
 
@@ -204,12 +207,14 @@ python3 -m venv .venv && .venv/bin/pip install PySide6
 ```bash
 git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 cd ~/zenwatt
+./install.sh deps    # Ubuntu and Debian only: python3-venv, the window libraries, stress tests
 python3 -m venv .venv && .venv/bin/pip install PySide6
 .venv/bin/python src/corecycler/main.py
 ```
 
-Install stress backends and kernel modules separately (below). Requires Python 3.12+
-and PySide6 >= 6.7.
+Set up [core locking](#core-locking) before the first stress test. Install kernel modules, and on other
+distros the stress backends, separately (below). Requires Python 3.12+ and PySide6 >= 6.7. The one-time
+hardware access needs `pkexec`, which most desktops have.
 
 ## Device access
 
@@ -234,7 +239,8 @@ Three limits worth knowing. The kernel opens `/dev/cpu/*/msr` only for a program
 so the Memory tab's DIMM details need a root run whatever else you grant. And MCE
 detection reads `dmesg`, or the kernel journal where `kernel.dmesg_restrict` is 1: that
 needs membership of `adm` or `systemd-journal`. With neither, no kernel error can be seen,
-so set the sysctl below. Without access the status bar warns and unavailable data shows "N/A" rather than
+so add yourself to `adm` and log in again, or set the sysctl under
+[Grant it to your user by hand](#grant-it-to-your-user-by-hand-no-sudo). Without access the status bar warns and unavailable data shows "N/A" rather than
 stale values.
 
 ### One-time setup from inside the app (recommended)
@@ -249,7 +255,8 @@ stays read-only. The same from a terminal: `corecycler access`, `corecycler acce
 
 **Going back to an older ZenWatt:** choose **Remove setup** (or run `corecycler access remove`) *before* you
 switch, then set up again in the older one. Versions before 2026-12-26 offer their own older helper as an
-update, which undoes later protections and can leave boot services behind.
+update, which undoes later protections and can leave boot services behind. Remove setup also removes ZenWatt's boot
+services, so turn on what you used at boot again afterwards.
 
 The setup installs:
 

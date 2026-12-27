@@ -26,6 +26,9 @@ SMU_CONF="/etc/modules-load.d/ryzen_smu.conf"
 ADMIN_HELPER="/usr/local/lib/zenwatt/zenwatt-admin"
 CORES_CONF="/etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
 
+RESTART=   # what the full install repeats at its end, where it does not scroll away
+ENROLL=
+
 say() { printf '\n==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() {
@@ -38,7 +41,8 @@ install_deps() {
   command -v apt-get >/dev/null || die "this step needs apt. Install the packages listed in docs/installation.md, then run: ./install.sh app"
   # The libxcb/libxkbcommon packages let Qt draw a normal window with minimise and close.
   sudo apt-get update
-  sudo apt-get install -y python3 python3-venv git stress-ng stressapptest dmidecode \
+  # pkexec asks for the password when ZenWatt sets up hardware access.
+  sudo apt-get install -y python3 python3-venv git pkexec stress-ng stressapptest dmidecode \
     libegl1 libgl1 libdbus-1-3 libfontconfig1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
     libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1
 }
@@ -68,6 +72,13 @@ warn_ref_unused() {
   fi
 }
 
+enroll_steps() {
+  echo "Secure Boot is on, so the signing key of the ryzen_smu driver must be enrolled once. Run the line for"
+  echo "your system, choose a one-time password, restart and pick 'Enroll MOK' in the blue screen:"
+  echo "  Ubuntu: sudo mokutil --import /var/lib/shim-signed/mok/MOK.der"
+  echo "  Debian: sudo mokutil --import /var/lib/dkms/mok.pub"
+}
+
 install_smu() {
   if ! grep -q AuthenticAMD /proc/cpuinfo; then
     say "ryzen_smu skipped: this is not an AMD CPU"
@@ -79,6 +90,7 @@ install_smu() {
     warn_ref_unused
   else
     command -v apt-get >/dev/null || die "this step needs apt. See the ryzen_smu section of docs/installation.md"
+    sudo apt-get update || true # a new system knows no packages yet; the next line says what is missing
     sudo apt-get install -y git dkms build-essential "linux-headers-$(uname -r)"
     if dkms status ryzen_smu 2>/dev/null | grep -q .; then
       # Known to DKMS from an earlier kernel: build it for this one.
@@ -94,10 +106,8 @@ install_smu() {
   if ! sudo modprobe ryzen_smu; then
     warn "the driver is installed but the kernel refused to load it."
     if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -q enabled; then
-      warn "Secure Boot is on, so its signing key must be enrolled once. Run the line for your system,"
-      warn "choose a one-time password, reboot and pick 'Enroll MOK':"
-      warn "  Ubuntu: sudo mokutil --import /var/lib/shim-signed/mok/MOK.der"
-      warn "  Debian: sudo mokutil --import /var/lib/dkms/mok.pub"
+      ENROLL=yes
+      enroll_steps >&2
     fi
     warn "ZenWatt works without it, apart from Curve Optimizer and the Auto-Tuner."
   fi
@@ -149,7 +159,19 @@ install_cores() {
       '[Service]' 'Delegate=cpu cpuset memory pids' | sudo tee "$CORES_CONF" >/dev/null
     sudo systemctl daemon-reload
   fi
+  RESTART=yes
   say "Restart the PC once so the per-core tests can lock to a core."
+}
+
+last_steps() {
+  [ -n "$ENROLL$RESTART" ] || return 0
+  say "Last steps"
+  if [ -z "$ENROLL" ]; then
+    echo "Restart the PC once so the per-core tests can lock to a core."
+    return
+  fi
+  enroll_steps
+  [ -z "$RESTART" ] || echo "That one restart also lets the per-core tests lock to a core."
 }
 
 install_fans() {
@@ -165,6 +187,7 @@ install_fans() {
     local tree=debian known=""
     [ ! -e "$FANS_LIST" ] || known=yes
     if (. /etc/os-release && [[ " ${ID:-} ${ID_LIKE:-} " == *" ubuntu "* ]]); then tree=ubuntu; fi
+    sudo apt-get update || true
     sudo apt-get install -y curl ca-certificates
     if ! curl -fsSL "$FANS_REPO/coolercontrol-archive-keyring.gpg" | sudo tee "$FANS_KEY.new" >/dev/null ||
       [ ! -s "$FANS_KEY.new" ]; then
@@ -234,6 +257,7 @@ all)
   install_cores
   # On its own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
   bash "$APP_DIR/install.sh" fans || warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
+  last_steps
   ;;
 deps) install_deps ;;
 smu) install_smu ;;
