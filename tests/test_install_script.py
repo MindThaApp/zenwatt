@@ -314,7 +314,7 @@ def test_nothing_is_left_to_do_when_everything_works(pc):
 
 
 def _asked_for_nothing(pc) -> bool:
-    return not any(w in pc.log.read_text() for w in ("sudo", "curl", "apt-get", "enable"))
+    return not any(w in pc.log.read_text() for w in ("sudo", "curl", "apt-get", " enable "))
 
 
 @pytest.mark.parametrize("keys", [None, "n\nn\n", "\n\n", "maybe\nyesterday\n", "\x04\x04", "y\x04\x04y\x04\x04"])
@@ -358,7 +358,7 @@ def _card_pc(pc, fault: str = "nothing") -> None:
     script.write_text(text)
     note = f'echo "$(basename "$0") $*" >> {pc.log}\n'
     says = "changed" if fault == "checksum" else "package"
-    save = f'while [ "$1" != -o ]; do shift; done; echo {says} > "$2"'
+    save = f'while [ $# -gt 0 ] && [ "$1" != -o ]; do shift; done; echo {says} > "${{2:-/dev/stdout}}"'
     pc.tool("curl", note + ("exit 22" if fault == "curl" else save))
     lact = pc.system / "usr/bin/lact"
     put = f"mkdir -p {lact.parent}; echo > {lact}; chmod 755 {lact}"
@@ -854,9 +854,9 @@ def test_settings_an_earlier_lact_left_are_told_before_and_after(pc):
     saved = pc.system / "etc/lact/config.yaml"
     saved.parent.mkdir()
     saved.write_text("mine")
-    assert f"{saved} are used again" in pc.run("card", "n\n").stderr and _asked_for_nothing(pc)
+    assert f"saved in {saved} are used again" in pc.run("card", "n\n").stderr and _asked_for_nothing(pc)
     r = pc.run("all", "n\ny\n")
-    assert f"{saved} are used again" in r.stderr and "LACT is running with the settings saved in" in r.stdout
+    assert f"{saved} are used again" in r.stderr and "LACT is running with any settings saved in" in r.stdout
     assert "changes nothing on the card" not in r.stdout and saved.read_text() == "mine"
 
 
@@ -923,3 +923,72 @@ def test_uninstall_does_not_send_apt_after_a_lact_that_apt_did_not_install(pc):
     lact.chmod(0o755)
     r = pc.run("uninstall")
     assert "So is LACT" in r.stdout and "apt remove lact" not in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("step", "keys", "stops"),
+    [
+        ("card yes", None, "apt-get update"),
+        ("card yes", None, "curl"),
+        ("card yes", None, "apt-get install -y /tmp/"),  # the package itself is complete by then
+        ("all", "n\ny\n", "curl"),
+        ("all", "y\ny\n", "apt-get install -y coolercontrol"),
+    ],
+)
+def test_ctrl_c_stops_everything_that_comes_after_it(pc, step, keys, stops):
+    _card_pc(pc)
+    script = pc.app / "install.sh"
+    script.write_text(script.read_text().replace("install_cores() { :; }", "install_cores() { RESTART=yes; }"))
+    for name in ("curl", "apt-get"):
+        tool = pc.bin / name
+        body = tool.read_text().split("\n", 1)[1]
+        # The fans part runs in a shell of its own, which gets the signal too.
+        both = "kill -TERM $PPID; " if "coolercontrol" in stops else ""
+        stop = f'case "{name} $*" in "{stops}"*) echo STOPPED >> {pc.log}; {both}exit 130 ;; esac'
+        tool.write_text(f"#!/bin/bash\n{stop}\n{body}")
+    r = pc.run(step, keys)
+    after = pc.log.read_text().split("STOPPED")[1]
+    assert r.returncode == 130 and "is running" not in r.stdout
+    assert not any(w in after for w in ("curl", "apt-get", " enable "))
+    assert ("Last steps" in r.stdout) is (step == "all")  # what the finished steps still ask for
+
+
+def test_ctrl_c_during_the_system_packages_stops_the_install(pc):
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; [ "$1" != install ] || exit 130')
+    assert pc.run("deps").returncode == 130
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; exit 130')
+    pc.log.write_text("")
+    assert pc.run("smu").returncode == 130 and pc.log.read_text().count("sudo") == 1
+
+
+@pytest.mark.parametrize("name", ["lact", "coolercontrold"])
+def test_a_masked_service_gets_advice_that_works_and_no_question(pc, name):
+    _stopped_coolercontrol(pc)
+    unit = "lactd" if name == "lact" else name
+    if name == "lact":
+        (pc.system / "usr/bin/coolercontrold").rename(pc.system / "usr/bin/lact")
+    pc.tool("systemctl", f'[ "$1" != is-enabled ] || [ "$2" != {unit} ] || echo masked; exit 1')
+    r = pc.run("all", "n\nn\n")
+    assert r.returncode == 0 and f"sudo systemctl unmask {unit} && sudo systemctl enable --now {unit}" in r.stdout
+    assert "Start it" not in r.stderr and _asked_for_nothing(pc)
+
+
+def test_the_question_to_start_coolercontrol_says_for_how_long(pc):
+    _stopped_coolercontrol(pc)
+    assert "Start it now and at every boot" in pc.run("all", "n\nn\n").stderr
+
+
+def test_card_yes_tells_about_saved_settings_before_it_installs(pc):
+    _card_pc(pc, "curl")
+    folder = pc.system / "etc/lact"
+    folder.mkdir()
+    folder.chmod(0)  # they cannot be looked for, so they may be there
+    r = pc.run("card yes")
+    folder.chmod(0o755)
+    assert r.returncode != 0 and "are used again" in r.stderr
+
+
+def test_an_unknown_word_after_card_is_not_ignored(pc):
+    _card_pc(pc)
+    r = pc.run("card yse")
+    assert r.returncode != 0 and "yse" in r.stderr and _asked_for_nothing(pc)

@@ -112,8 +112,8 @@ Read this before using the Curve Optimizer features. Full scope in [SECURITY.md]
 
 Start with the three steps in [Install on Ubuntu or Debian](#install-on-ubuntu-or-debian).
 
-The script asks for your password when it needs it, and runs five steps. You can also run them one at a time,
-`deps` first:
+The script asks for your password when it needs it, and runs the steps below. It asks before
+the last two installs. You can also run them one at a time, `deps` first:
 
 | Command | Installs |
 |---|---|

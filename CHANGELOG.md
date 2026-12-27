@@ -14,7 +14,7 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - Fans tab: speeds of the CPU and case fans, with a fixed speed or a
   temperature curve for each, through the CoolerControl service. Curves reach
   full speed at 90 °C. All fans automatic gives them back to the BIOS.
-- `install.sh fans` installs CoolerControl, and is part of the full install.
+- `install.sh fans` installs CoolerControl. The full install offers it.
 - The page shows a speed or curve as its own only when it is exactly that. Any
   other plan, such as one made in CoolerControl, is shown with its name and stays
   as it is until you choose something else.
@@ -38,6 +38,9 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   and Debian 13, after checking the download. It never replaces a LACT that is there.
 - The full install asks before it adds CoolerControl or LACT, and adds neither
   without a keyboard. `install.sh uninstall` says how to remove LACT.
+- It also asks before it starts a CoolerControl that is stopped, and says when
+  settings an earlier LACT saved in `/etc/lact/config.yaml` are used again.
+- Ctrl+C stops the whole install. Before, it could go on with the next step.
 
 ### Added (2026-12-27 what the services really do)
 

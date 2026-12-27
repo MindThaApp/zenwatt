@@ -126,7 +126,8 @@ git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 Run `install.sh` as your normal user. It installs the system packages, builds
 [ryzen_smu](https://github.com/amkillam/ryzen_smu) through DKMS so kernel updates rebuild it,
 loads it at boot, and adds ZenWatt to the app menu. It first asks whether to add CoolerControl for the
-fans and LACT for the graphics card; without a yes, or without a keyboard, it adds neither. The steps also run one at a time
+fans and LACT for the graphics card; without a yes, or without a keyboard, it adds neither. It also asks before it
+starts a CoolerControl that is installed but stopped. The steps also run one at a time
 (`install.sh deps` first, then `smu`, `app`, `cores`, `fans`, `card`), and `install.sh uninstall` removes hardware access,
 the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
 It also says which settings stay: values in force now last until a restart, and ZenSMU, LACT and

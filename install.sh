@@ -40,6 +40,35 @@ die() {
   exit 1
 }
 
+# asroot COMMAND...: for a command whose failure is dealt with. Ctrl+C (130) is no failure: it stops this script.
+asroot() {
+  local rc=0
+  sudo "$@" || rc=$?
+  [ "$rc" -ne 130 ] || exit 130
+  return "$rc"
+}
+
+# optional_step TEXT STEP...: run a step on its own, so that whatever fails there stops it but not the rest (bash
+# ignores -e left of ||). TEXT is the warning then.
+optional_step() {
+  local rc=0 text="$1"
+  shift
+  bash "$APP_DIR/install.sh" "$@" || rc=$?
+  if [ "$rc" -eq 130 ]; then
+    last_steps # of what was finished before Ctrl+C
+    exit 130
+  fi
+  [ "$rc" -eq 0 ] || warn "$text"
+}
+
+masked() { [ "$(systemctl is-enabled "$1" 2>/dev/null)" = masked ]; }
+
+start_it_yourself() {
+  local first=
+  if masked "$1"; then first="sudo systemctl unmask $1 && "; fi
+  echo "Its service is not running. To start it: ${first}sudo systemctl enable --now $1"
+}
+
 # ask QUESTION: true only after a typed yes. Without a keyboard nobody can answer, so that is a no.
 ask() {
   local answer=
@@ -93,7 +122,7 @@ install_deps() {
   # The libxcb/libxkbcommon packages let Qt draw a normal window with minimise and close.
   sudo apt-get update
   # pkexec asks for the password when ZenWatt sets up hardware access.
-  sudo apt-get install -y python3 python3-venv git pkexec stress-ng stressapptest dmidecode \
+  asroot apt-get install -y python3 python3-venv git pkexec stress-ng stressapptest dmidecode \
     libegl1 libgl1 libdbus-1-3 libfontconfig1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
     libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 || {
     # Also when a package of another program is only half installed. What the next steps need decides.
@@ -165,9 +194,9 @@ install_smu() {
   else
     command -v apt-get >/dev/null || die "this step needs apt. See the ryzen_smu section of docs/installation.md"
     drop_half_source
-    sudo apt-get update || true # a new system knows no packages yet; the next line says what is missing
+    asroot apt-get update || true # a new system knows no packages yet; the next line says what is missing
     # New kernel headers build every driver. One of another program that fails makes apt report an error too.
-    sudo apt-get install -y git dkms build-essential "linux-headers-$(uname -r)" || true
+    asroot apt-get install -y git dkms build-essential "linux-headers-$(uname -r)" || true
     command -v dkms >/dev/null || die "the packages to build the driver could not be installed; see the messages above"
     if dkms status ryzen_smu 2>/dev/null | grep -q .; then
       # Known to DKMS from an earlier kernel: build it for this one.
@@ -395,8 +424,18 @@ lact_there() {
 }
 
 # LACT leaves its settings behind when it is removed, and sets them again as soon as it runs.
+# In a folder that is closed to you they cannot be seen, so they may be there.
+card_saved() {
+  local folder="${CARD_SAVED%/*}"
+  [ -e "$CARD_SAVED" ] || { [ -d "$folder" ] && [ ! -x "$folder" ]; }
+}
+
+tell_card_saved() {
+  if card_saved; then echo "Any settings an earlier LACT saved in $CARD_SAVED are used again." >&2; fi
+}
+
 ask_card() {
-  if [ -e "$CARD_SAVED" ]; then echo "The settings an earlier LACT saved in $CARD_SAVED are used again." >&2; fi
+  tell_card_saved
   ask "Set up LACT for the graphics card?"
 }
 
@@ -419,14 +458,14 @@ get_lact() (
   dir="$(sudo mktemp -d /tmp/zenwatt-lact.XXXXXXXXXX)"
   [[ "$dir" == /tmp/zenwatt-lact.* ]] || die "could not make a download folder"
   trap 'sudo rm -rf -- "$dir"' EXIT
-  sudo curl -fsSL -o "$dir/$file" "$CARD_PAGE/releases/download/v$CARD_VERSION/$file" ||
+  asroot curl -fsSL -o "$dir/$file" "$CARD_PAGE/releases/download/v$CARD_VERSION/$file" ||
     die "LACT could not be downloaded"
   echo "$2  $dir/$file" | sudo sha256sum --check --status ||
     die "the LACT download is not the expected file, so it was not installed"
   sudo chmod 755 "$dir" # apt reads it as a user of its own
   sudo chmod 644 "$dir/$file"
   # apt reports an error too when a package of another program is only half installed.
-  sudo apt-get install -y "$dir/$file" ||
+  asroot apt-get install -y "$dir/$file" ||
     [ "$(dpkg-query -W -f='${Status}' lact 2>/dev/null)" = "install ok installed" ] ||
     die "LACT could not be installed; see the messages above"
 )
@@ -434,10 +473,10 @@ get_lact() (
 # install_card [yes]: with "yes" the question was answered already.
 install_card() {
   local package saved=
+  case "${1:-}" in "" | yes) ;; *) die "unknown word '$1' (use: card, or card yes)" ;; esac
   if lact_there; then
     say "LACT is already installed. It is left as it is."
-    systemctl is-active --quiet lactd ||
-      echo "Its service is not running. To start it: sudo systemctl enable --now lactd"
+    systemctl is-active --quiet lactd || start_it_yourself lactd
     return
   fi
   if ! package="$(card_package)"; then
@@ -450,17 +489,17 @@ install_card() {
     return
   fi
   say "LACT for the graphics card (asks for your password)"
+  [ "${1:-}" != yes ] || tell_card_saved
   drop_half_source
-  if [ -e "$CARD_SAVED" ]; then saved=yes; fi
-  # Ctrl+C (130) stops here. Without curl, the download below says so.
-  sudo apt-get update || [ $? -ne 130 ] || exit 130
-  sudo apt-get install -y curl ca-certificates || [ $? -ne 130 ] || exit 130
+  if card_saved; then saved=yes; fi
+  asroot apt-get update || true
+  asroot apt-get install -y curl ca-certificates || true # without curl, the download below says so
   # shellcheck disable=SC2086 # the name and the checksum
   get_lact $package
   sudo systemctl enable --now lactd
   systemctl is-active --quiet lactd || die "LACT is installed but does not run. See: systemctl status lactd"
   if [ -n "$saved" ]; then
-    say "LACT is running with the settings saved in $CARD_SAVED. See ZenWatt's Graphics card tab."
+    say "LACT is running with any settings saved in $CARD_SAVED. See ZenWatt's Graphics card tab."
   else
     say "LACT is running. It changes nothing on the card until you do, on ZenWatt's Graphics card tab."
   fi
@@ -519,28 +558,29 @@ all)
   if [ ! -x /usr/bin/coolercontrold ]; then
     ask "Set up CoolerControl for the fans?" || fans=
   elif ! systemctl is-active --quiet coolercontrold; then
-    # Stopped by its owner, perhaps, or an install that was cut off.
-    ask "CoolerControl is installed but not running. Start it, with the fan settings saved in it?" || fans=stopped
+    # Stopped by its owner, perhaps, or an install that was cut off. A masked one was stopped on purpose.
+    fans=stopped
+    if ! masked coolercontrold; then
+      echo "CoolerControl is installed but not running. Any fan settings saved in it are used when it starts." >&2
+      if ask "Start it now and at every boot?"; then fans=yes; fi
+    fi
   fi
   if ! lact_there && card_package >/dev/null; then ask_card || card=; fi
   install_deps
   install_smu
   install_app
   install_cores
-  # On their own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
   if [ "$fans" = stopped ]; then
     warn_fans_source_off
     say "CoolerControl is already installed. It is left as it is."
-    echo "Its service is not running. To start it: sudo systemctl enable --now coolercontrold"
+    start_it_yourself coolercontrold
   elif [ -n "$fans" ]; then
-    bash "$APP_DIR/install.sh" fans ||
-      warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
+    optional_step "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab." fans
   else
     say "CoolerControl, for the fans, skipped. To set it up later: $APP_DIR/install.sh fans"
   fi
   if [ -n "$card" ]; then
-    bash "$APP_DIR/install.sh" card yes ||
-      warn "LACT was not set up. ZenWatt works without it, apart from the Graphics card tab."
+    optional_step "LACT was not set up. ZenWatt works without it, apart from the Graphics card tab." card yes
   else
     say "LACT, for the graphics card, skipped. To set it up later: $APP_DIR/install.sh card"
   fi
