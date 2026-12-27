@@ -66,6 +66,7 @@ class FakeLact:
         self.about: dict[str, dict] = {}  # without an entry it answers like a version that does not know the question
         self.stats = copy.deepcopy(STATS)
         self.waits = False
+        self.hiccup: set[str] = set()  # commands that fail for once, though this version has them
         self.written_to: list[str] = []
         self._server = socket.socket(socket.AF_UNIX)
         self._server.bind(self.path)
@@ -86,6 +87,8 @@ class FakeLact:
     def _answer(self, message):
         command, args = message["command"], message.get("args", {})
         self.sent.append(command)
+        if command in self.hiccup:
+            return {"status": "error", "data": {"description": "try again", "source": None}}
         data = None
         if command == "list_devices":
             data = [
@@ -109,7 +112,8 @@ class FakeLact:
             if command not in self.about:
                 return {"status": "error", "data": {"description": "Failed to deserialize", "source": None}}
             if command == "list_profiles" and "args" not in message:  # the real one insists
-                return {"status": "error", "data": {"description": "missing field `args`", "source": None}}
+                source = {"description": "missing field `args`", "source": None}
+                return {"status": "error", "data": {"description": "Failed to deserialize", "source": source}}
             data = self.about[command]
         elif command == "set_gpu_config" and self.waits:
             source = {"description": "There is an unconfirmed configuration change pending", "source": None}
@@ -496,7 +500,13 @@ def test_lact_that_began_to_switch_since_the_last_look_is_not_written_to(tab, da
     _about(daemon, switches=True)
     tab.apply()
     _wait(lambda: not tab._applying)
-    assert "switches its profiles" in tab.status.text() and daemon.written_to == []
+    _wait(lambda: not tab._reading)
+    assert "switches its profiles" in tab.status.text() and "dropped" in tab.status.text()
+    assert daemon.written_to == [] and _value(tab, "power_cap") == 300
+    assert not (tab.settings_box.isEnabled() or tab.fan_host.isEnabled() or tab.apply_btn.isEnabled())
+    tab.refresh()
+    _wait(lambda: not tab._reading)
+    assert "switches its profiles" in tab.status.text()  # the next reading does not replace the reason
 
 
 def test_overclocking_support_that_is_off_is_told(tab, daemon):
@@ -592,3 +602,27 @@ def test_the_temperature_of_the_curve_can_be_copied_while_locked(tab, daemon):
     _about(daemon, switches=True)
     _read_again(tab)
     assert tab.follows.isEnabled() and not tab.fan_host.isEnabled()
+
+
+@pytest.mark.parametrize(
+    ("command", "state"),
+    [("list_profiles", {"switches": True}), ("system_info", {"version": "0.9.4"})],
+)
+def test_one_failed_answer_does_not_unlock(tab, daemon, command, state):
+    _about(daemon, **state)
+    assert _told(tab)
+    daemon.hiccup = {command}
+    assert _told(tab) and _nothing_can_be_changed(tab, daemon)
+    with pytest.raises(lact.LactError):
+        tab._client.apply(CARD, {"power_cap": 250})
+    assert daemon.written_to == []
+    daemon.hiccup = set()
+    _about(daemon)
+    assert _told(tab) == "" and tab.settings_box.isEnabled()
+
+
+def test_a_version_without_the_question_is_not_held_to_an_older_answer(tab, daemon):
+    _about(daemon, switches=True)
+    assert _told(tab)
+    daemon.about = {}
+    assert _told(tab) == "" and tab.settings_box.isEnabled()

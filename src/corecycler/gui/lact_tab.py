@@ -194,7 +194,13 @@ class LactTab(ServicePage):
                 self._show(*card)
         elif what == "apply":
             self._applying = False
-            if error is not None:
+            if isinstance(error, lact.LactLocked):
+                self._service = error.state
+                self._changes.clear()
+                self._shown = ""  # the boxes hold the dropped changes until the next reading
+                self._say(f"Not applied: {error}. The changes were dropped.", bad=True)
+                self.refresh()
+            elif error is not None:
                 self._say(f"Not applied: {error}", bad=True)
             else:
                 self._changes.clear()

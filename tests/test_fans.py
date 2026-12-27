@@ -1416,3 +1416,77 @@ def test_a_lock_that_comes_while_a_name_is_typed_counts(tab, service, monkeypatc
     monkeypatch.setattr(QInputDialog, "getText", typed)
     tab._rename(fan1.fan)
     assert not tab._applying and service.writes == []
+
+
+@pytest.mark.parametrize("path", ["/stress-test", "/handshake", "/health"])
+def test_one_failed_answer_does_not_unlock(tab, client, service, path):
+    if path == "/health":
+        about(service, "5.1.9")
+    else:
+        about(service, handshake={"shake": True, "safe_mode": path == "/handshake"})
+    if path == "/stress-test":
+        service.fail[f"GET {path}"] = (403, b"")
+    assert client.look()[2].locked
+    service.fail[f"GET {path}"] = (500, b"")
+    assert client.look()[2].locked and not editing(tab)
+
+
+def test_a_failed_first_answer_about_the_token_is_asked_again(client, service):
+    service.fail["GET /stress-test"] = (500, b"")
+    client.look()
+    service.fail["GET /stress-test"] = (403, b"")
+    assert client.look()[2].read_only
+
+
+def test_a_token_that_got_write_access_unlocks_by_itself(tab, service):
+    service.fail["GET /stress-test"] = (403, b"")
+    assert not editing(tab)
+    del service.fail["GET /stress-test"]
+    tab.refresh()
+    wait(lambda: not tab._reading)
+    assert editing(tab) and tab.notices.isHidden()
+
+
+@pytest.mark.parametrize("why", ["safe mode", "too old"])
+def test_a_service_that_locked_since_the_last_look_is_not_written_to(tab, service, why):
+    about(service)
+    boxes = opened(tab)
+    for name in ("fan1", "fan2"):
+        pick(boxes[name], cc.FIXED)
+    if why == "safe mode":
+        about(service, handshake={"shake": True, "safe_mode": True})
+    else:
+        about(service, "5.1.9")
+    tab.apply()
+    wait(lambda: not tab._applying and not tab._reading)
+    text = tab.status.text()
+    assert service.writes == [] and "Not applied" in text and "Not tried: Rear" in text
+    assert tab._service.locked and not tab.apply_btn.isEnabled()
+
+
+def test_a_name_is_not_sent_to_a_service_in_safe_mode(client, service):
+    fan = client.look()[0][0]
+    about(service, handshake={"shake": True, "safe_mode": True})
+    with pytest.raises(cc.FansLocked):
+        client.rename(fan, "CPU")
+    assert service.writes == []
+
+
+def test_a_locked_page_says_that_edits_are_not_in_force(tab, service):
+    pick(opened(tab)["fan1"], cc.FIXED)
+    about(service, handshake={"shake": True, "safe_mode": True})
+    tab.refresh()
+    wait(lambda: not tab._reading)
+    assert fans_tab.NOT_IN_FORCE in tab.notices.text() and tab.undo_btn.isEnabled()
+    tab.undo_btn.click()
+    assert fans_tab.NOT_IN_FORCE not in tab.notices.text() and tab._boxes[BOARD, "fan1"].plan() == cc.Plan()
+
+
+def test_no_fans_does_not_first_take_the_card_warning_back(tab, service):
+    service.card_held = [{"channel_name": "fan1", "speed_fixed": 40}]
+    seen = []
+    tab.card_fans.connect(seen.append)
+    devices = json.dumps({"devices": [d for d in DEVICES if d["uid"] != BOARD]}).encode()
+    service.fail["GET /devices"] = (200, devices)
+    tab._show([], [], cc.State(card_fans=("Radeon",)))
+    assert seen == [("Radeon",)]

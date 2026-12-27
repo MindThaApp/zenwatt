@@ -48,6 +48,10 @@ CONNECT_STEPS = (
 
 KEPT = "Applied. CoolerControl keeps this after sleep and a restart, also without ZenWatt."
 KEPT_FOR_NOW = "Applied, until the PC restarts: CoolerControl is set not to set the fans at start."
+NOT_IN_FORCE = (
+    "Some settings below were changed here and are not applied, so the fans do not use them. "
+    "Undo changes shows what they really use."
+)
 NOT_AT_BOOT = "CoolerControl is set not to set the fans when the PC starts, so the BIOS runs them then."
 POWER_LINK = "CoolerControl switches fan settings with the power mode of Linux, which can replace what you set here."
 
@@ -298,6 +302,7 @@ class FansTab(ServicePage):
     def __init__(self, client: cc.CoolerControl | None = None, parent=None):
         super().__init__("fans", parent)
         self._service = cc.State()
+        self._fancontrol = False
         self._client = client or cc.CoolerControl()
         self._reading = False
         self._applying = False
@@ -442,7 +447,7 @@ class FansTab(ServicePage):
             self._run("read", lambda: (*self._client.look(), service_state.fancontrol_runs()))
 
     # -- showing --------------------------------------------------------
-    def _show_problem(self, error) -> None:
+    def _show_problem(self, error, cards: tuple[str, ...] = ()) -> None:
         state = getattr(error, "state", cc.FAILED)
         if state != self._state and not self._just_said:  # that was about something else
             self._say("")
@@ -452,7 +457,7 @@ class FansTab(ServicePage):
             if box.sent is True:  # by the time the fans are back, anything can have changed them
                 box.sent = False
         self.notices.hide()
-        self.card_fans.emit(())
+        self.card_fans.emit(cards)
         text = str(error)
         if state == cc.FAILED and isinstance(error, cc.FansError):
             text = f"{text}.\nZenWatt keeps trying.".replace("..", ".")
@@ -470,10 +475,10 @@ class FansTab(ServicePage):
         self, fans: list[cc.Fan], temps: list[cc.Temp], service: cc.State | None = None, fancontrol: bool = False
     ) -> None:
         self._service = service = service or cc.State()
+        self._fancontrol = fancontrol
         if not fans:
             none = "CoolerControl found no case or CPU fans. The board's fan driver may be missing."
-            self._show_problem(cc.SAFE_MODE if service.safe_mode else none)
-            self.card_fans.emit(service.card_fans)
+            self._show_problem(cc.SAFE_MODE if service.safe_mode else none, service.card_fans)
             return
         if self._state:  # what was said about the earlier trouble is over
             self._say("")
@@ -481,7 +486,7 @@ class FansTab(ServicePage):
         self._poll_every(POLL_MS)
         self.message.hide()
         self.card_fans.emit(service.card_fans)
-        self._show_service(fancontrol)
+        self._show_service()
         self.connect_box.setVisible(self._new_token)
         self.content.show()
         self.open_btn.setVisible(shutil.which("coolercontrol") is not None)
@@ -500,8 +505,10 @@ class FansTab(ServicePage):
             self._boxes[fan.key].show_fan(fan, temps, service.trouble.get(fan.key, ""))
         self._sync_buttons()
 
-    def _show_service(self, fancontrol: bool) -> None:
+    def _show_service(self) -> None:
         now, lines = self._service, [self._service.locked]
+        if now.locked and self._changed():
+            lines.append(NOT_IN_FORCE)
         old = now.age == service_state.OLDER and not now.safe_mode
         if now.age == service_state.NEWER:
             lines.append(
@@ -515,13 +522,15 @@ class FansTab(ServicePage):
                 f"CoolerControl also sets the fan of {', '.join(now.card_fans)}. "
                 "Set that fan in one place only: there, or on the Graphics card page."
             )
-        lines.append(service_state.FANCONTROL if fancontrol else "")
+        lines.append(service_state.FANCONTROL if self._fancontrol else "")
         self.notices.show_lines(lines)
         self.command_row.show_command(cc.UPDATE_COMMAND if old and shutil.which("apt") else "")
 
     # -- changing -------------------------------------------------------
     def _on_edit(self) -> None:
         self._say("")
+        if self._service.locked:
+            self._show_service()
         self._sync_buttons()
 
     def _changed(self) -> list[FanBox]:
@@ -580,7 +589,8 @@ class FansTab(ServicePage):
                         failed.append(f"{fan.name}: {e}.".replace("..", "."))
                         if isinstance(e, cc.FansNotKept):
                             unsure.append((fan, True, ""))
-                    if isinstance(e, cc.FansUnavailable | cc.FansReadOnly):  # the next ones would fail the same way
+                    # the next ones would fail the same way
+                    if isinstance(e, cc.FansUnavailable | cc.FansReadOnly | cc.FansLocked):
                         return done, unsure, failed, [f.name for f, _ in work[i + 1 :]], isinstance(e, cc.FansReadOnly)
                 except Exception as e:  # a fault in ZenWatt: what went before it still counts
                     log.exception("a fan setting could not be applied")

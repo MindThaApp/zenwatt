@@ -35,6 +35,7 @@ NOT_INSTALLED = (
 NOT_RUNNING = "LACT is installed but its service is not running."
 START_COMMAND = "sudo systemctl enable --now lactd"
 TESTED = (0, 10)  # the LACT this was made with
+NOT_KNOWN = "Failed to deserialize"  # how LACT answers a question its version does not have
 WAITING = "LACT waits for an answer in its own window. Answer there, then try again"
 SWITCHES = (
     "LACT switches its profiles by itself, so the settings are locked here: they could land in the wrong profile. "
@@ -48,6 +49,14 @@ NOT_ALLOWED = (
 
 class LactError(Exception):
     """LACT answered with an error."""
+
+
+class LactLocked(LactError):
+    """Nothing was sent: LACT's settings may not be changed now. ``state`` says why."""
+
+    def __init__(self, state: State) -> None:
+        super().__init__(state.locked.rstrip("."))
+        self.state = state
 
 
 class LactUnavailable(LactError):
@@ -104,6 +113,7 @@ def card_label(device: dict) -> str:
 class LactClient:
     def __init__(self, path: str = SOCKET_PATH) -> None:
         self.path = path
+        self._said: dict[str, dict] = {}  # the last answers to _ask()
 
     def request(self, command: str, /, timeout: float = READ_TIMEOUT_S, **args):
         message: dict = {"command": command}
@@ -155,14 +165,18 @@ class LactClient:
         )
 
     def _ask(self, command: str, **args) -> dict:
-        """An answer the page can do without: older versions do not have all of them."""
+        """An answer the page can do without: older versions do not have all of them. When a version that has
+        it fails for once, its last answer stands, so that no lock opens by accident."""
         try:
             data = self.request(command, **args)
         except LactUnavailable:
             raise
-        except LactError:
-            return {}
-        return data if isinstance(data, dict) else {}
+        except LactError as e:
+            if not str(e).startswith(NOT_KNOWN):
+                return self._said.get(command, {})
+            data = None
+        self._said[command] = data if isinstance(data, dict) else {}
+        return self._said[command]
 
     def read(self, gpu: str) -> dict:
         """Live values, limits and LACT's saved settings of one GPU."""
@@ -180,8 +194,9 @@ class LactClient:
 
     def apply(self, gpu: str, changes: dict) -> int:
         """Send *changes* on top of the current config; returns the seconds left to confirm."""
-        if text := self.state().locked:  # it can have changed since the page was read
-            raise LactError(text.rstrip("."))
+        state = self.state()
+        if state.locked:  # it can have changed since the page was read
+            raise LactLocked(state)
         config = merge(self.request("get_gpu_config", id=gpu) or {}, changes)
         return int(self.request("set_gpu_config", timeout=APPLY_TIMEOUT_S, id=gpu, config=config) or 0)
 

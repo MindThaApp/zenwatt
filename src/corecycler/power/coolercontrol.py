@@ -14,6 +14,7 @@ import os
 import shlex
 import shutil
 from dataclasses import dataclass, field, replace
+from http import HTTPStatus
 from pathlib import Path
 from urllib.parse import quote
 
@@ -57,6 +58,7 @@ UNKNOWN = "CoolerControl sent an answer ZenWatt does not understand. Its version
 class FansError(Exception):
     """CoolerControl refused or failed a request."""
 
+    status = 0  # the HTTP status of the answer, if there was one
     unsure = False  # the service may have done what was asked, or part of it, all the same
 
 
@@ -69,6 +71,10 @@ class FansReadOnly(FansError):
 
     def __init__(self) -> None:
         super().__init__(READ_ONLY)
+
+
+class FansLocked(FansError):
+    """Nothing was sent: the service may not be changed now."""
 
 
 class FansUnavailable(FansError):
@@ -237,6 +243,7 @@ class CoolerControl:
         self.token = load_token()
         self._refused = False  # wrong tokens make the service lock out everyone for a while
         self._read_only: bool | None = None  # what this token may do; None: not known yet
+        self._said: dict[str, dict] = {}  # the last answers to _ask()
         self._wrong = ""  # the last new one it refused: never sent a second time
 
     def set_token(self, token: str) -> None:
@@ -292,11 +299,13 @@ class CoolerControl:
             self._read_only = True
             raise FansReadOnly
         if status >= 300:
-            raise FansError(
+            error = FansError(
                 _error_text(raw)
                 or f"CoolerControl answered with error {status} and gave no reason. "
                 "Its log may say more (journalctl -u coolercontrold)"
             )
+            error.status = status
+            raise error
         try:
             return json.loads(raw) if raw.strip() else None
         except ValueError:
@@ -346,11 +355,9 @@ class CoolerControl:
         return fans, temps, self._state(tuple(cards), curves)
 
     def _state(self, cards: tuple[str, ...], curves: dict[tuple[str, str], str | None]) -> State:
-        details = self._ask("/health").get("details")
-        version = details.get("version") if isinstance(details, dict) else None
         return State(
-            version=version if isinstance(version, str) else "",
-            safe_mode=self._ask("/handshake").get("safe_mode") is True,
+            version=self._version(),
+            safe_mode=self._safe_mode(),
             read_only=self._may_only_read(),
             at_boot=self._ask("/settings").get("apply_on_boot") is not False,
             power_link=bool(self._ask("/power-profiles").get("modes")),
@@ -358,19 +365,37 @@ class CoolerControl:
             trouble=_trouble(self._ask("/devices/health"), curves),
         )
 
+    def _version(self) -> str:
+        details = self._ask("/health").get("details")
+        version = details.get("version") if isinstance(details, dict) else None
+        return version if isinstance(version, str) else ""
+
+    def _safe_mode(self) -> bool:
+        return self._ask("/handshake").get("safe_mode") is True
+
+    def _check_lock(self) -> None:
+        """Right before a change: the service can have locked since the page was read."""
+        if text := State(version=self._version(), safe_mode=self._safe_mode()).locked:
+            raise FansLocked(text.rstrip("."))
+
     def _ask(self, path: str) -> dict:
-        """An answer the page can do without: older versions do not have all of them."""
+        """An answer the page can do without: older versions do not have all of them. When a version that has
+        it fails for once, its last answer stands, so that no lock opens by accident."""
         try:
             reply = self.request("GET", path, auth=path != "/handshake")
         except FansUnavailable:
             raise
-        except FansError:
-            return {}
-        return reply if isinstance(reply, dict) else {}
+        except FansError as e:
+            if e.status != HTTPStatus.NOT_FOUND:
+                return self._said.get(path, {})
+            reply = None
+        self._said[path] = reply if isinstance(reply, dict) else {}
+        return self._said[path]
 
     def _may_only_read(self) -> bool:
-        """Known before the first change: this is the one thing to look at that asks for write access."""
-        if self._read_only is None:
+        """Known before the first change: this is the one thing to look at that asks for write access.
+        Asked again while the answer is no, because the same token can get more rights."""
+        if self._read_only is not False:
             try:
                 self.request("GET", "/stress-test")
                 self._read_only = False
@@ -378,9 +403,10 @@ class CoolerControl:
                 if e.state != NO_TOKEN or self._refused:
                     raise
                 self._read_only = True
-            except FansError:  # not in this version; then a refused change tells
-                self._read_only = False
-        return self._read_only
+            except FansError as e:
+                if e.status == HTTPStatus.NOT_FOUND and self._read_only is None:
+                    self._read_only = False  # not in this version; then a refused change tells
+        return self._read_only is True
 
     @staticmethod
     def _settings_path(device: str) -> str:
@@ -399,6 +425,7 @@ class CoolerControl:
         """Drive *fan* as *plan* says, then check that CoolerControl holds it."""
         if text := problem(plan, fan):
             raise FansError(text)
+        self._check_lock()
         base = f"/devices/{quote(fan.device, safe='')}/settings/{quote(fan.channel, safe='')}"
         with _understood():
             if plan.mode == AUTO:
@@ -452,6 +479,7 @@ class CoolerControl:
     def rename(self, fan: Fan, name: str) -> None:
         """Give the fan a name, also in CoolerControl; an empty one brings back the original."""
         path = f"/settings/devices/{quote(fan.device, safe='')}/channels/{quote(fan.channel, safe='')}/overrides"
+        self._check_lock()
         self.request("PUT", path, {"label": name.strip()[:50] or None})
 
 

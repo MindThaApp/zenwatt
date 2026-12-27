@@ -25,6 +25,13 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-27 locks of the Fans and Graphics card pages)
+
+- One failed answer of CoolerControl or LACT no longer opens a locked page.
+- The service is asked again right before a fan change, as it was for the card.
+- A token that gets write access in CoolerControl unlocks the Fans page by itself.
+- A locked page says when edits are not in force, and why a change was not applied.
+
 ### Added (2026-12-27 what the services really do)
 
 - The Fans and Graphics card pages say when CoolerControl or LACT is too old or
