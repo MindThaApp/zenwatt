@@ -63,6 +63,9 @@ class FakeLact:
         self.refuse = False
         self.gone: set[str] = set()  # cards a graphics reset took away
         self.unreadable: set[str] = set()
+        self.about: dict[str, dict] = {}  # without an entry it answers like a version that does not know the question
+        self.stats = copy.deepcopy(STATS)
+        self.waits = False
         self.written_to: list[str] = []
         self._server = socket.socket(socket.AF_UNIX)
         self._server.bind(self.path)
@@ -95,13 +98,20 @@ class FakeLact:
         elif command == "device_stats" and args["id"] in self.unreadable:
             return {"status": "error", "data": {"description": "no answer from the card", "source": None}}
         elif command == "device_stats":
-            data = STATS if args["id"] == CARD else {"fan": {"control_enabled": False}, "power": {"current": 0.1}}
+            data = self.stats if args["id"] == CARD else {"fan": {"control_enabled": False}, "power": {"current": 0.1}}
         elif command == "device_clocks_info":
             if args["id"] == IGPU:
                 return {"status": "error", "data": {"description": "no clocks", "source": None}}
             data = CLOCKS
         elif command == "get_gpu_config":
             data = self.config if args["id"] == CARD else None
+        elif command in ("system_info", "list_profiles"):
+            if command not in self.about:
+                return {"status": "error", "data": {"description": "Failed to deserialize", "source": None}}
+            data = self.about[command]
+        elif command == "set_gpu_config" and self.waits:
+            source = {"description": "There is an unconfirmed configuration change pending", "source": None}
+            return {"status": "error", "data": {"description": "Failed to edit GPU config", "source": source}}
         elif command == "set_gpu_config":
             if self.refuse:
                 source = {"description": "out of range", "source": None}
@@ -259,8 +269,9 @@ def test_the_page_survives_lact_going_away_and_coming_back(tab, daemon, tmp_path
 
 def test_installed_but_stopped_says_how_to_start_it(tmp_path, monkeypatch):
     monkeypatch.setattr(lact.shutil, "which", lambda _n: "/usr/bin/lact")
-    with pytest.raises(lact.LactUnavailable, match="systemctl enable --now lactd"):
+    with pytest.raises(lact.LactUnavailable, match="not running") as e:
         lact.LactClient(str(tmp_path / "none")).devices()
+    assert e.value.command == "sudo systemctl enable --now lactd"
 
 
 def test_switching_the_fan_to_automatic_keeps_the_saved_curve():
@@ -427,3 +438,113 @@ def test_the_page_says_which_card_it_shows(tab):
     assert tab.gpu_combo.currentText() == "RX 9070 (separate card)"
     tab.gpu_combo.setCurrentIndex(tab.gpu_combo.findData(IGPU))
     assert tab.gpu_combo.currentText() == "Integrated (built into the processor)"
+
+
+# --- what LACT says about itself ---------------------------------------------------------
+
+
+def _about(daemon, version="0.10.2", overclocking=True, profile=None, switches=False):
+    daemon.about = {
+        "system_info": {"version": version, "amdgpu_overdrive_enabled": overclocking},
+        "list_profiles": {"profiles": {}, "current_profile": profile, "auto_switch": switches},
+    }
+
+
+def _told(tab):
+    _read_again(tab)
+    return "" if tab.notices.isHidden() else tab.notices.text()
+
+
+def _nothing_can_be_changed(tab, daemon):
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    locked = not (tab.settings_box.isEnabled() or tab.fan_box.isEnabled() or tab.apply_btn.isEnabled())
+    return locked and not tab._applying and "set_gpu_config" not in daemon.sent
+
+
+def test_nothing_is_told_without_reason(tab, daemon):
+    assert _told(tab) == "" and tab.settings_box.isEnabled()  # a version that does not know the questions
+    _about(daemon)
+    assert _told(tab) == "" and tab.settings_box.isEnabled() and tab.command_row.isHidden()
+
+
+def test_a_too_old_lact_is_only_shown(tab, daemon):
+    _about(daemon, "0.9.4")
+    assert "0.9.4 is too old" in _told(tab) and lact.PAGE in tab.notices.text()
+    assert _nothing_can_be_changed(tab, daemon) and tab._live["Load"].text() == "0 %"
+
+
+def test_a_newer_lact_works_and_says_so(tab, daemon):
+    _about(daemon, "0.11.0")
+    assert "0.11.0 is newer" in _told(tab) and tab.settings_box.isEnabled()
+
+
+def test_the_active_profile_of_lact_is_named(tab, daemon):
+    _about(daemon, profile="Quiet")
+    assert "Quiet" in _told(tab) and tab.settings_box.isEnabled()
+
+
+def test_settings_are_locked_while_lact_switches_profiles(tab, daemon):
+    _about(daemon, profile="Quiet", switches=True)
+    assert lact.SWITCHES in _told(tab) and _nothing_can_be_changed(tab, daemon)
+
+
+def test_lact_that_began_to_switch_since_the_last_look_is_not_written_to(tab, daemon):
+    tab._rows["power_cap"][1].setValue(250)
+    _about(daemon, switches=True)
+    tab.apply()
+    _wait(lambda: not tab._applying)
+    assert "switches its profiles" in tab.status.text() and daemon.written_to == []
+
+
+def test_overclocking_support_that_is_off_is_told(tab, daemon):
+    _about(daemon, overclocking=False)
+    assert "Overclocking support is off" in _told(tab) and tab.settings_box.isEnabled()
+
+
+def test_a_question_waiting_in_lacts_own_window_is_told(tab, daemon):
+    daemon.waits = True
+    tab._rows["power_cap"][1].setValue(250)
+    tab.apply()
+    _wait(lambda: not tab._applying)
+    assert tab.status.text() == f"Not applied: {lact.WAITING}" and not tab._countdown.isActive()
+
+
+def test_what_the_fan_curve_follows_is_named(tab, daemon):
+    assert tab.follows.text() == "The curve follows: GPU temperature" and not tab.follows.isHidden()
+    daemon.config["fan_control_settings"]["temperature_key"] = "junction"
+    _read_again(tab)
+    assert tab.follows.text() == "The curve follows: Hotspot"
+    daemon.stats["fan"]["temperature_range"] = [25, 100]  # the firmware runs the curve and takes no sensor
+    _read_again(tab)
+    assert "The card itself chooses" in tab.follows.text()
+    tab.fan_mode.setCurrentIndex(tab.fan_mode.findData(lact.FAN_AUTO))
+    assert tab.follows.isHidden()
+
+
+def test_a_changed_curve_keeps_the_temperature_it_follows(tab, daemon):
+    daemon.config["fan_control_settings"]["temperature_key"] = "junction"
+    _read_again(tab)
+    tab._curve[60].setValue(25)
+    tab.apply()
+    _wait(lambda: not tab._applying)
+    assert daemon.config["fan_control_settings"]["temperature_key"] == "junction"
+
+
+def test_a_card_fan_set_in_two_places_is_told(tab, monkeypatch):
+    tab.set_cooler_cards(("Radeon",))
+    assert "CoolerControl also sets the fan of Radeon" in tab.notices.text() and not tab.notices.isHidden()
+    monkeypatch.setattr(lact.service_state, "fancontrol_runs", lambda: True)
+    assert "Radeon" in _told(tab) and "fancontrol" in tab.notices.text()
+
+
+def test_a_stopped_lact_offers_its_start_command(tab, tmp_path, monkeypatch):
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: "/usr/bin/lact")
+    tab._client.path = str(tmp_path / "gone")
+    _read_again(tab)
+    assert tab.message.text() == lact.NOT_RUNNING and tab.command_row.command.text() == lact.START_COMMAND
+    tab.command_row.copy_btn.click()
+    assert QApplication.clipboard().text() == lact.START_COMMAND and "Copied" in tab.message.text()
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
+    _read_again(tab)
+    assert tab.message.text() == lact.NOT_INSTALLED and tab.command_row.isHidden()

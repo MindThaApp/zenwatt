@@ -173,13 +173,13 @@ keeps it in `~/.config/corecycler/coolercontrol-token`, readable only by you.
 
 If no fans show up, the board's sensor chip needs a driver. Many Gigabyte boards need the
 out-of-tree [it87](https://github.com/frankcrawford/it87) module. Graphics card fans are on the
-LACT tab instead; set each fan in one place only.
+Graphics card tab instead; set each fan in one place only.
 
 ### Graphics card (LACT) and power limits (ZenSMU)
 
 Both are optional and installed separately; without them only their own pages stop.
 
-- **LACT tab:** install [LACT](https://github.com/ilya-zlobintsev/LACT) and start its service. If the
+- **Graphics card tab:** install [LACT](https://github.com/ilya-zlobintsev/LACT) and start its service. If the
   tab says your user may not use it, set `daemon.admin_user` to your user name in
   `/etc/lact/config.yaml` and restart `lactd`. Settings you keep are saved in LACT, so they return
   after sleep and a restart, also when ZenWatt is closed or removed.

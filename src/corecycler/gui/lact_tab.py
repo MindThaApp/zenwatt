@@ -28,8 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from corecycler.gui.style import theme
-from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, ServicePage
-from corecycler.power import lact
+from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, CommandRow, Notices, ServicePage
+from corecycler.power import lact, service_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -58,6 +58,9 @@ class LactTab(ServicePage):
         self._shown = ""  # the card whose settings are in the boxes
         self._changes: dict = {}
         self._seconds_left = 0
+        self._service = lact.State()
+        self._cooler_cards: tuple[str, ...] = ()  # cards whose fan CoolerControl drives, as the Fans page saw it
+        self._fancontrol = False
         self._build()
         self._countdown = QTimer(self)
         self._countdown.setInterval(1000)
@@ -81,6 +84,12 @@ class LactTab(ServicePage):
         self.message.setWordWrap(True)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         page.addWidget(self.message)
+
+        self.command_row = CommandRow()
+        self.command_row.copied.connect(lambda: self.message.setText(f"{self.message.text()}\nCopied."))
+        page.addWidget(self.command_row)
+        self.notices = Notices()
+        page.addWidget(self.notices)
 
         self.content = QWidget()
         page.addWidget(self.content)
@@ -146,6 +155,9 @@ class LactTab(ServicePage):
         self._curve_grid.setContentsMargins(0, 0, 0, 0)
         self._curve: dict[int, QSpinBox] = {}
         fan.addWidget(self._curve_host, 1, 0, 1, 3)
+        self.follows = QLabel()
+        self.follows.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        fan.addWidget(self.follows, 2, 0, 1, 3)
         fan.setColumnStretch(2, 1)
         box.addWidget(self.fan_box)
 
@@ -174,7 +186,8 @@ class LactTab(ServicePage):
             if error is not None:
                 self._show_unavailable(error)
             else:
-                self._show(*result)
+                self._service, self._fancontrol, *card = result
+                self._show(*card)
         elif what == "apply":
             self._applying = False
             if error is not None:
@@ -206,6 +219,9 @@ class LactTab(ServicePage):
         wanted = self._gpu
 
         def read():
+            return self._client.state(), service_state.fancontrol_runs(), *read_card()
+
+        def read_card():
             devices = self._client.devices()
             ids = [d["id"] for d in devices]
             gpu = wanted or (ids[0] if ids else "")
@@ -229,8 +245,11 @@ class LactTab(ServicePage):
         elif self._changes:
             text += "\nThe changes you had not applied were dropped."
             self._say("The changes you had not applied were dropped.", bad=True)
-        self.message.setText(text)
+        if not self.message.text().startswith(text):  # a poll keeps what was said about copying
+            self.message.setText(text)
         self.message.show()
+        self.command_row.show_command(getattr(error, "command", ""))
+        self.notices.hide()
         self.content.hide()
         self._changes.clear()
         self._shown = ""
@@ -238,7 +257,8 @@ class LactTab(ServicePage):
 
     def _show(self, devices: list[dict], gpu: str, data: dict | lact.LactError | None) -> None:
         if not devices:
-            self._show_unavailable("LACT is running but found no GPU.")
+            why = "for example because its driver is not loaded"
+            self._show_unavailable(f"LACT is running but found no graphics card, {why}.")
             return
         if self._gpu and gpu != self._gpu:
             self.refresh()  # another GPU was picked while this answer was on its way
@@ -255,6 +275,8 @@ class LactTab(ServicePage):
             self.gpu_combo.setCurrentIndex(self.gpu_combo.findData(gpu))
         self.open_btn.setVisible(shutil.which("lact") is not None)
         self.live_box.setVisible(readable)
+        self.command_row.hide()
+        self._show_service()
         if not readable:
             self._show_gone(data)
             return
@@ -265,6 +287,30 @@ class LactTab(ServicePage):
             self._show_settings(data)
             self._shown = gpu
         self._sync_buttons()
+
+    def set_cooler_cards(self, names: tuple[str, ...]) -> None:
+        """Cards whose fan CoolerControl drives; the Fans page tells."""
+        self._cooler_cards = names
+        if not self.content.isHidden():
+            self._show_service()
+
+    def _show_service(self) -> None:
+        now, lines = self._service, [self._service.locked]
+        if now.age == service_state.NEWER:
+            lines.append(
+                f"LACT {now.version} is newer than ZenWatt was tested with, so check the values here after a change."
+            )
+        if now.profile:
+            lines.append(f"LACT's own profile {now.profile} is active: what you change here goes into that profile.")
+        if not now.overclocking:
+            lines.append("Overclocking support is off, so some settings are missing. You can switch it on in LACT.")
+        if self._cooler_cards:
+            lines.append(
+                f"CoolerControl also sets the fan of {', '.join(self._cooler_cards)}. "
+                "Set that fan in one place only: there, or on this page."
+            )
+        lines.append(service_state.FANCONTROL if self._fancontrol else "")
+        self.notices.show_lines(lines)
 
     def _show_gone(self, error: lact.LactError | None) -> None:
         """The chosen card is not there, or cannot be read (``error``). Its settings never
@@ -334,12 +380,14 @@ class LactTab(ServicePage):
             with QSignalBlocker(spin):
                 spin.setRange(min(fan["minimum"], value), 100)
                 spin.setValue(value)
+        self.follows.setText(fan["follows"])
         self._show_fan_mode()
 
     def _show_fan_mode(self) -> None:
         mode = self.fan_mode.currentData()
         self.fan_speed.setVisible(mode == lact.FAN_STATIC)
         self._curve_host.setVisible(mode == lact.FAN_CURVE)
+        self.follows.setVisible(mode == lact.FAN_CURVE)
 
     # -- changing -------------------------------------------------------
     def _change(self, key: str, value: int | None) -> None:
@@ -369,7 +417,7 @@ class LactTab(ServicePage):
         self._drop_changes()
 
     def apply(self) -> None:
-        if not self._changes or self._is_busy() or self._shown != self._gpu:
+        if not self._changes or self._is_busy() or self._shown != self._gpu or self._service.locked:
             self._sync_buttons()
             return
         fan = self._changes.get("fan")
@@ -416,7 +464,8 @@ class LactTab(ServicePage):
         self.revert_btn.setEnabled(not self._confirming)
         self.apply_btn.setVisible(not waiting)
         self.undo_btn.setVisible(not waiting)
-        shown = self._shown == self._gpu  # else the boxes hold another card's values, or none
+        # Without this the boxes hold another card's values, or none.
+        shown = self._shown == self._gpu and not self._service.locked
         self.apply_btn.setEnabled(bool(self._changes) and shown and not self._applying and not busy)
         self.undo_btn.setEnabled(bool(self._changes) and not self._applying)
         self.apply_btn.setToolTip(BUSY_TEXT if busy else "")

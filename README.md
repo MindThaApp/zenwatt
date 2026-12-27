@@ -54,7 +54,7 @@ This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-cor
 - **Power & Clocks tab:** one list of profiles holding APU power (STAPM, Slow/Fast PPT), time constants, temperatures, PBO limits, Fmax, iGPU clock and cores through [ZenSMU](https://github.com/brauliobo/zensmu), applied now, tried without saving, or used at boot, with the value in force beside every setting. Power boxes above the board's ceiling turn red and show the maximum, learned from ZenSMU clamp reports.
 - **Auto-switch:** applies a profile per running program.
 - **Auto-Tuner additions:** mixed workloads, clock-speed steps with per-step time and a run-time estimate, per-session power and clock limits, re-test only what changed, resume after abort or crash (also from the History tab), a background service that keeps tuning across a desktop crash, and Panic / Restore last known good buttons.
-- **LACT tab:** live values, power limit, voltage and clock offsets and fan control for the graphics card, through
+- **Graphics card tab:** live values, power limit, voltage and clock offsets and fan control for the graphics card, through
   [LACT](https://github.com/ilya-zlobintsev/LACT) if you have it installed. A change goes back by itself unless you
   click Keep.
 - **Fans tab:** speeds of the CPU and case fans, and a fixed speed or a temperature curve for each, through

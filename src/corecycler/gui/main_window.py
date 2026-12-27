@@ -423,11 +423,12 @@ class MainWindow(QMainWindow):
         )
 
         self._lact_tab = LactTab(is_busy=self._tuning_active)
-        self._tabs.addTab(self._lact_tab, "LACT")
+        self._tabs.addTab(self._lact_tab, "Graphics card")
         self._tabs.setTabToolTip(
-            self._tabs.indexOf(self._lact_tab), "GPU power limit, clocks, voltage and fan, through the LACT service"
+            self._tabs.indexOf(self._lact_tab), "Power limit, clocks, voltage and fan of the graphics card, through LACT"
         )
         self._fans_tab = FansTab()
+        self._fans_tab.card_fans.connect(self._lact_tab.set_cooler_cards)
         self._tabs.addTab(self._fans_tab, "Fans")
         self._tabs.setTabToolTip(
             self._tabs.indexOf(self._fans_tab), "CPU and case fan speeds and curves, through CoolerControl"

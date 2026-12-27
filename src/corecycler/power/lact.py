@@ -15,16 +15,31 @@ import shutil
 import socket
 from dataclasses import dataclass
 
+from corecycler.power import service_state
+
 SOCKET_PATH = "/run/lactd.sock"
 READ_TIMEOUT_S = 5.0
 APPLY_TIMEOUT_S = 20.0
 # lact-schema's default_fan_curve(), shown when the GPU has no curve yet.
 DEFAULT_CURVE = {40: 0.3, 50: 0.35, 60: 0.5, 70: 0.75, 80: 1.0}
 
+TEMPERATURES = {"edge": "GPU temperature", "junction": "Hotspot", "mem": "Memory temperature"}
+
 FAN_AUTO, FAN_STATIC, FAN_CURVE = "auto", "static", "curve"
 
-NOT_INSTALLED = "LACT is not installed. The rest of ZenWatt works without it."
-NOT_RUNNING = "LACT is installed but its service is not running. Start it with: sudo systemctl enable --now lactd"
+PAGE = "https://github.com/ilya-zlobintsev/LACT"
+NOT_INSTALLED = (
+    "LACT is not installed. It controls the graphics card; the rest of ZenWatt works without it.\n"
+    f"Get it from its own page: {PAGE}"
+)
+NOT_RUNNING = "LACT is installed but its service is not running."
+START_COMMAND = "sudo systemctl enable --now lactd"
+TESTED = (0, 10)  # the LACT this was made with
+WAITING = "LACT waits for an answer in its own window. Answer there, then try again"
+SWITCHES = (
+    "LACT switches its profiles by itself, so the settings are locked here: they could land in the wrong profile. "
+    "Switch that off in LACT to change them here."
+)
 NOT_ALLOWED = (
     "Your user may not use the LACT service. Set daemon.admin_user to your user name in /etc/lact/config.yaml, "
     "then restart the lactd service."
@@ -36,7 +51,35 @@ class LactError(Exception):
 
 
 class LactUnavailable(LactError):
-    """LACT cannot be reached; the text says why."""
+    """LACT cannot be reached; the text says why, and ``command`` fixes it when there is one."""
+
+    def __init__(self, text: str, command: str = "") -> None:
+        super().__init__(text)
+        self.command = command
+
+
+@dataclass(frozen=True)
+class State:
+    """What the service says about itself. A field that an older version does not have keeps its harmless value."""
+
+    version: str = ""
+    overclocking: bool = True  # False: the AMD driver was started without support for it
+    profile: str = ""  # LACT's own active profile; empty for its default one
+    switches: bool = False  # LACT changes profiles by itself
+
+    @property
+    def age(self) -> str:
+        return service_state.compare(self.version, TESTED)
+
+    @property
+    def locked(self) -> str:
+        """Why no card can be changed now, or an empty string."""
+        if self.age == service_state.OLDER:
+            return (
+                f"LACT {self.version} is too old for ZenWatt, so its settings are only shown. "
+                f"Get {TESTED[0]}.{TESTED[1]} or newer from its own page: {PAGE}"
+            )
+        return SWITCHES if self.switches else ""
 
 
 @dataclass(frozen=True)
@@ -78,13 +121,15 @@ class LactClient:
                         break
                     raw += chunk
         except (FileNotFoundError, ConnectionRefusedError):
-            raise LactUnavailable(NOT_RUNNING if shutil.which("lact") else NOT_INSTALLED) from None
+            if shutil.which("lact"):
+                raise LactUnavailable(NOT_RUNNING, START_COMMAND) from None
+            raise LactUnavailable(NOT_INSTALLED) from None
         except PermissionError:
             raise LactUnavailable(NOT_ALLOWED) from None
         except OSError as e:
-            raise LactUnavailable(f"The LACT service did not answer: {e}") from e
+            raise LactUnavailable(f"The LACT service did not answer: {e}. ZenWatt keeps trying.") from e
         if not raw:
-            raise LactUnavailable("The LACT service stopped before it answered.")
+            raise LactUnavailable("The LACT service stopped before it answered. ZenWatt keeps trying.")
         try:
             reply = json.loads(raw)
             status, data = reply["status"], reply.get("data")
@@ -98,6 +143,26 @@ class LactClient:
     def devices(self) -> list[dict]:
         """Every GPU LACT manages, dedicated cards first."""
         return sorted(self.request("list_devices") or [], key=lambda d: d.get("device_type") != "Dedicated")
+
+    def state(self) -> State:
+        system, profiles = self._ask("system_info"), self._ask("list_profiles")
+        version, profile = system.get("version"), profiles.get("current_profile")
+        return State(
+            version=version if isinstance(version, str) else "",
+            overclocking=system.get("amdgpu_overdrive_enabled") is not False,
+            profile=profile if isinstance(profile, str) else "",
+            switches=profiles.get("auto_switch") is True,
+        )
+
+    def _ask(self, command: str) -> dict:
+        """An answer the page can do without: older versions do not have all of them."""
+        try:
+            data = self.request(command)
+        except LactUnavailable:
+            raise
+        except LactError:
+            return {}
+        return data if isinstance(data, dict) else {}
 
     def read(self, gpu: str) -> dict:
         """Live values, limits and LACT's saved settings of one GPU."""
@@ -115,6 +180,8 @@ class LactClient:
 
     def apply(self, gpu: str, changes: dict) -> int:
         """Send *changes* on top of the current config; returns the seconds left to confirm."""
+        if text := self.state().locked:  # it can have changed since the page was read
+            raise LactError(text.rstrip("."))
         config = merge(self.request("get_gpu_config", id=gpu) or {}, changes)
         return int(self.request("set_gpu_config", timeout=APPLY_TIMEOUT_S, id=gpu, config=config) or 0)
 
@@ -130,6 +197,8 @@ def _error_text(data) -> str:
         data = data.get("source")
     if isinstance(data, str):
         parts.append(data)
+    if any("unconfirmed configuration change pending" in part for part in parts):
+        return WAITING
     return ": ".join(parts) or "LACT refused this and gave no reason. Its log may say more (journalctl -u lactd)"
 
 
@@ -200,8 +269,17 @@ def settings(data: dict) -> dict[str, Setting]:
     return out
 
 
+def _follows(fan: dict, held: dict) -> str:
+    """Which temperature the card's fan curve follows."""
+    if fan.get("temperature_range"):  # the curve runs in the card's firmware, which takes no sensor
+        return "The card itself chooses which of its temperatures this curve follows."
+    sensor = held.get("temperature_key") or "edge"
+    return f"The curve follows: {TEMPERATURES.get(sensor, sensor)}"
+
+
 def fan_state(data: dict) -> dict | None:
-    """Fan mode, fixed speed and curve in percent, with the lowest speed allowed; None without a controllable fan."""
+    """Fan mode, fixed speed and curve in percent, with the lowest speed allowed, and what the curve follows;
+    None without a controllable fan."""
     fan = data["stats"].get("fan") or {}
     if not fan.get("pwm_max"):
         return None
@@ -214,6 +292,7 @@ def fan_state(data: dict) -> dict | None:
         "mode": mode,
         "speed": round(100 * (0.5 if speed is None else speed)),
         "curve": {t: round(100 * s) for t, s in sorted(curve.items())},
+        "follows": _follows(fan, held),
         "minimum": -(-100 * int(fan.get("pwm_min") or 0) // int(fan["pwm_max"])),
     }
 
@@ -227,8 +306,7 @@ def readings(stats: dict) -> list[tuple[str, str]]:
             out.append((name, f"{value:.{digits}f} {unit}"))
 
     temps = stats.get("temps") or {}
-    names = {"edge": "GPU temperature", "junction": "Hotspot", "mem": "Memory temperature"}
-    for key, name in names.items():
+    for key, name in TEMPERATURES.items():
         add(name, (temps.get(key) or {}).get("current"), "°C")
     power, clocks = stats.get("power") or {}, stats.get("clockspeed") or {}
     draw = power.get("average")

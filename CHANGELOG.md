@@ -25,6 +25,23 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Added (2026-12-27 what the services really do)
+
+- The Fans and Graphics card pages say when CoolerControl or LACT is too old or
+  newer than tested, and lock the settings of one that is too old.
+- Fans: safe mode, a token that may only read, a start of the PC without the fan
+  settings, a link with the power mode, and a controller, sensor or BIOS that
+  keeps a fan from doing what is set.
+- Graphics card: LACT's active profile, and a lock while LACT switches profiles by
+  itself. The fan curve names the temperature it follows.
+- Both pages say when a second program sets the same fan.
+- The LACT tab is called Graphics card.
+
+### Fixed (2026-12-27 curve functions)
+
+- A curve whose function was changed in CoolerControl is shown as changed outside
+  ZenWatt, and none is saved with another function than the default one.
+
 ### Fixed (2026-12-27 running install.sh again)
 
 - After an upgrade of the system, ZenWatt's `.venv` is made again when it belongs to

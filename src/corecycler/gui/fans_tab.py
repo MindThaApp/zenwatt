@@ -13,7 +13,6 @@ import subprocess
 from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QComboBox,
     QGridLayout,
@@ -31,8 +30,9 @@ from PySide6.QtWidgets import (
 
 from corecycler.gui.style import button_qss, theme
 from corecycler.gui.widgets.fit import page_layout
-from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, ServicePage
+from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, CommandRow, Notices, ServicePage
 from corecycler.power import coolercontrol as cc
+from corecycler.power import service_state
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +47,9 @@ CONNECT_STEPS = (
 )
 
 KEPT = "Applied. CoolerControl keeps this after sleep and a restart, also without ZenWatt."
+KEPT_FOR_NOW = "Applied, until the PC restarts: CoolerControl is set not to set the fans at start."
+NOT_AT_BOOT = "CoolerControl is set not to set the fans when the PC starts, so the BIOS runs them then."
+POWER_LINK = "CoolerControl switches fan settings with the power mode of Linux, which can replace what you set here."
 
 
 class FanBox(QGroupBox):
@@ -63,6 +66,7 @@ class FanBox(QGroupBox):
         # After an Apply that went wrong: the plan that may be in use, or True when the fan took another one.
         # A reading that fits is ZenWatt's own work, not a change from outside.
         self.sent: cc.Plan | bool = False
+        self.trouble = ""  # what CoolerControl noticed about this fan
         self._temps: list[cc.Temp] = []
         grid = QGridLayout(self)
         grid.setColumnStretch(3, 1)
@@ -122,8 +126,10 @@ class FanBox(QGroupBox):
         grid.addWidget(self.notice, 3, 0, 1, 5)
         self.show_fan(fan)
 
-    def show_fan(self, fan: cc.Fan, temps: list[cc.Temp] | None = None) -> None:
+    def show_fan(self, fan: cc.Fan, temps: list[cc.Temp] | None = None, trouble: str | None = None) -> None:
         """New live values; the settings follow too unless the user is changing them."""
+        if trouble is not None:
+            self.trouble = trouble
         self.fan = fan
         self.setTitle(fan.name)
         if fan.rpm:
@@ -146,6 +152,11 @@ class FanBox(QGroupBox):
         if not self.edited and not self._typing():
             self._show_plan(fan.plan)
         self._show_mode()
+
+    def set_locked(self, locked: bool) -> None:
+        """Nothing can be changed, and the texts stay readable and can be copied."""
+        for part in (self.mode, self.speed, self.source, self.points_host, self.rename_btn):
+            part.setEnabled(not locked)
 
     def _typing(self) -> bool:
         """A number is half typed, such as the 7 of 75: too low to count as a change yet."""
@@ -205,7 +216,8 @@ class FanBox(QGroupBox):
         self.source.setVisible(self.fan.controllable and mode == cc.CURVE)
         self.points_host.setVisible(self.fan.controllable and mode == cc.CURVE)
         self.mode.setToolTip(self.mode.currentData(Qt.ItemDataRole.ToolTipRole) or "")
-        notice = " ".join(filter(None, (self._meanwhile(), self._notice(mode)))) if self.fan.controllable else ""
+        about = (self._meanwhile(), self._notice(mode)) if self.fan.controllable else ()
+        notice = " ".join(filter(None, (self.trouble, *about)))
         self.notice.setText(notice)
         self.notice.setVisible(bool(notice))
 
@@ -281,8 +293,11 @@ class FanBox(QGroupBox):
 
 
 class FansTab(ServicePage):
+    card_fans = Signal(object)  # names of the graphics cards whose fan CoolerControl drives
+
     def __init__(self, client: cc.CoolerControl | None = None, parent=None):
         super().__init__("fans", parent)
+        self._service = cc.State()
         self._client = client or cc.CoolerControl()
         self._reading = False
         self._applying = False
@@ -302,18 +317,11 @@ class FansTab(ServicePage):
         page.addWidget(self.message)
 
         # What fixes the state named in the message: a command to run, or the token.
-        self.command_row = QWidget()
-        row = QHBoxLayout(self.command_row)
-        row.setContentsMargins(0, 0, 0, 0)
-        self.command = QLineEdit()
-        self.command.setReadOnly(True)
-        self.command.setAccessibleName("Command to run in a terminal")
-        self.copy_btn = QPushButton("Copy command")
-        self.copy_btn.setToolTip("Then paste it into a terminal and press Enter")
-        self.copy_btn.setStyleSheet(button_qss(theme.BTN_GREEN))
-        self.copy_btn.clicked.connect(self._copy_command)
-        row.addWidget(self.command, 1)
-        row.addWidget(self.copy_btn)
+        self.command_row = CommandRow()
+        self.command_row.copied.connect(lambda: self._say("Copied. Paste it into a terminal and press Enter."))
+        self.command, self.copy_btn = self.command_row.command, self.command_row.copy_btn
+        self.notices = Notices()
+        page.addWidget(self.notices)
         page.addWidget(self.command_row)
 
         self.connect_box = QGroupBox("Connect")
@@ -373,7 +381,7 @@ class FansTab(ServicePage):
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         page.insertWidget(1, self.status)
         page.addStretch(1)
-        for part in (self.command_row, self.connect_box, self.content, self.status):
+        for part in (self.connect_box, self.content, self.status):
             part.hide()
 
     # -- worker ---------------------------------------------------------
@@ -409,7 +417,8 @@ class FansTab(ServicePage):
             parts.append(("Not applied: ", " ".join(failed)))
             parts.append(("Not tried: ", ", ".join(rest) + "." if rest else ""))
             wrong = bool(unsure or failed)
-            self._say(" ".join(head + text for head, text in parts if text) if wrong else KEPT, bad=wrong)
+            kept = KEPT if self._service.at_boot else KEPT_FOR_NOW
+            self._say(" ".join(head + text for head, text in parts if text) if wrong else kept, bad=wrong)
             if read_only:
                 self._ask_token(True)
             self._read_after()
@@ -430,7 +439,7 @@ class FansTab(ServicePage):
     def refresh(self) -> None:
         if not self._reading and not self._applying:
             self._reading = True
-            self._run("read", self._client.read)
+            self._run("read", lambda: (*self._client.look(), service_state.fancontrol_runs()))
 
     # -- showing --------------------------------------------------------
     def _show_problem(self, error) -> None:
@@ -442,26 +451,35 @@ class FansTab(ServicePage):
         for box in self._boxes.values():
             if box.sent is True:  # by the time the fans are back, anything can have changed them
                 box.sent = False
-        self.message.setText(str(error))
+        self.notices.hide()
+        text = str(error)
+        if state == cc.FAILED and isinstance(error, cc.FansError):
+            text = f"{text}.\nZenWatt keeps trying.".replace("..", ".")
+        if text != self.message.text():
+            self.message.setText(text)
         self.message.show()
         self.content.hide()
         command = {cc.NOT_INSTALLED: cc.install_command(), cc.NOT_RUNNING: cc.START_COMMAND}.get(self._state, "")
-        self.command.setText(command)
-        self.command_row.setVisible(bool(command))
+        self.command_row.show_command(command)
         self.connect_box.setVisible(self._state == cc.NO_TOKEN)
         self.connect_open_btn.setVisible(shutil.which("coolercontrol") is not None)
         self._poll_every(RETRY_MS)
 
-    def _show(self, fans: list[cc.Fan], temps: list[cc.Temp]) -> None:
+    def _show(
+        self, fans: list[cc.Fan], temps: list[cc.Temp], service: cc.State | None = None, fancontrol: bool = False
+    ) -> None:
+        self._service = service = service or cc.State()
+        self.card_fans.emit(service.card_fans)
         if not fans:
-            self._show_problem("CoolerControl found no case or CPU fans. The board's fan driver may be missing.")
+            none = "CoolerControl found no case or CPU fans. The board's fan driver may be missing."
+            self._show_problem(service.locked or none)
             return
         if self._state:  # what was said about the earlier trouble is over
             self._say("")
         self._state, self._just_said = "", False
         self._poll_every(POLL_MS)
-        for part in (self.message, self.command_row):
-            part.hide()
+        self.message.hide()
+        self._show_service(fancontrol)
         self.connect_box.setVisible(self._new_token)
         self.content.show()
         self.open_btn.setVisible(shutil.which("coolercontrol") is not None)
@@ -477,8 +495,27 @@ class FansTab(ServicePage):
                 self._fans.addWidget(box)
                 self._boxes[fan.key] = box
         for fan in fans:
-            self._boxes[fan.key].show_fan(fan, temps)
+            self._boxes[fan.key].show_fan(fan, temps, service.trouble.get(fan.key, ""))
         self._sync_buttons()
+
+    def _show_service(self, fancontrol: bool) -> None:
+        now, lines = self._service, [self._service.locked]
+        old = now.age == service_state.OLDER and not now.safe_mode
+        if now.age == service_state.NEWER:
+            lines.append(
+                f"CoolerControl {now.version} is newer than ZenWatt was tested with. "
+                "Every change is read back, so the page says when one is not kept."
+            )
+        lines.append("" if now.at_boot else NOT_AT_BOOT)
+        lines.append(POWER_LINK if now.power_link else "")
+        if now.card_fans:
+            lines.append(
+                f"CoolerControl also sets the fan of {', '.join(now.card_fans)}. "
+                "Set that fan in one place only: there, or on the Graphics card page."
+            )
+        lines.append(service_state.FANCONTROL if fancontrol else "")
+        self.notices.show_lines(lines)
+        self.command_row.show_command(cc.UPDATE_COMMAND if old and shutil.which("apt") else "")
 
     # -- changing -------------------------------------------------------
     def _on_edit(self) -> None:
@@ -498,6 +535,8 @@ class FansTab(ServicePage):
         self._apply([(b.fan, b.plan()) for b in boxes], [text for b in boxes if (text := b.problem())])
 
     def _all_auto(self) -> None:
+        if self._service.locked:
+            return
         driven = {k: b for k, b in self._boxes.items() if b.fan.controllable and b.fan.plan.mode != cc.AUTO}
         edited = {k: b for k, b in self._boxes.items() if b.edited}
         if not driven or self._applying or not self._may_reset(list(driven.values()), list(edited.values())):
@@ -519,7 +558,7 @@ class FansTab(ServicePage):
         return QMessageBox.question(self, "All fans automatic", text, yes | no, no) == yes
 
     def _apply(self, work: list[tuple[cc.Fan, cc.Plan]], wrong: list[str]) -> None:
-        if not work or self._applying:
+        if not work or self._applying or self._service.locked:
             return
         if wrong:
             self._say("Not applied: " + " ".join(wrong), bad=True)
@@ -553,7 +592,7 @@ class FansTab(ServicePage):
         self._run("apply", job)
 
     def _rename(self, fan: cc.Fan) -> None:
-        if self._applying:
+        if self._applying or self._service.locked:
             return
         name, ok = QInputDialog.getText(self, "Rename fan", "Name (empty brings back the original):", text=fan.name)
         if ok and name.strip() != fan.name:
@@ -574,12 +613,13 @@ class FansTab(ServicePage):
             return
 
         def job():
-            result = self._client.connect(token)
+            result, runs = self._client.connect(token), service_state.fancontrol_runs()
             try:
                 cc.save_token(token)  # only one that works
             except OSError as e:
-                return result, f"Connected, but the token could not be saved: {e}. ZenWatt will ask for it again."
-            return result, ""
+                unsaved = f"Connected, but the token could not be saved: {e}. ZenWatt will ask for it again."
+                return (*result, runs), unsaved
+            return (*result, runs), ""
 
         self._applying = True
         self._sync_buttons()
@@ -591,18 +631,14 @@ class FansTab(ServicePage):
         self.status.setVisible(bool(text))
 
     def _sync_buttons(self, *_args) -> None:
-        changed, free = bool(self._changed()), not self._applying
-        self.apply_btn.setEnabled(changed and free)
+        changed, free, open_ = bool(self._changed()), not self._applying, not self._service.locked
+        self.apply_btn.setEnabled(changed and free and open_)
         self.undo_btn.setEnabled(changed and free)
         driven = [b for b in self._boxes.values() if b.fan.controllable and b.fan.plan.mode != cc.AUTO]
-        self.auto_btn.setEnabled(free and bool(driven))
+        self.auto_btn.setEnabled(free and open_ and bool(driven))
         self.connect_btn.setEnabled(bool(self.token.text().strip()) and free)
         for box in self._boxes.values():
-            box.setEnabled(free)
-
-    def _copy_command(self) -> None:
-        QGuiApplication.clipboard().setText(self.command.text())
-        self._say("Copied. Paste it into a terminal and press Enter.")
+            box.set_locked(not (free and open_))
 
     def _open(self) -> None:
         try:

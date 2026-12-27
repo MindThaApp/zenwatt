@@ -22,6 +22,7 @@ from corecycler.config import settings
 from corecycler.gui import fans_tab
 from corecycler.gui.fans_tab import FansTab
 from corecycler.power import coolercontrol as cc
+from corecycler.power import service_state
 
 real_load_token = cc.load_token  # before conftest replaces it
 GOOD = "cc_good"
@@ -74,6 +75,9 @@ class Service:
         self.writes: list[tuple[str, str]] = []
         self.logins = 0
         self.fail: dict[str, tuple[int, bytes]] = {}
+        # What it says about itself; without an entry it answers like a version that does not know the question.
+        self.about: dict[str, object] = {"/handshake": {"shake": True, "safe_mode": False}, "/stress-test": {}}
+        self.card_held: list[dict] = []
         self.forgets = False
         outer = self
 
@@ -101,10 +105,14 @@ class Service:
             if part in f"{method} {path}":
                 return reply
         if path == "/handshake":
-            return 200, b'{"shake": true}'
+            return 200, json.dumps(self.about[path]).encode()
         self.logins += 1
         if auth != f"Bearer {GOOD}":
             return 401, b'{"error": "Invalid Credentials"}'
+        if method == "GET" and path in self.about:
+            return 200, json.dumps(self.about[path]).encode()
+        if method == "GET" and path in ("/health", "/settings", "/power-profiles", "/devices/health", "/stress-test"):
+            return 404, b""
         if method != "GET":
             self.writes.append((method, path))
         name = path.split("/settings/")[-1].split("/")[0]
@@ -120,7 +128,8 @@ class Service:
             assert (method == "PUT") == (body["uid"] in self.profiles)
             self.profiles[body["uid"]] = body
         elif path.endswith("/settings"):
-            held = [{"channel_name": n, **s} for n, s in self.settings.items()] if "board%2F1" in path else []
+            held = [{"channel_name": n, **s} for n, s in self.settings.items()]
+            held = held if "board%2F1" in path else self.card_held
             return 200, json.dumps({"settings": held}).encode()
         elif path.endswith("/overrides"):
             self.labels[path.split("/channels/")[1].split("/")[0]] = body["label"]
@@ -211,11 +220,10 @@ def test_fixed_curve_and_automatic_go_there_and_back(client, service):
 
 
 def test_a_curve_always_ends_at_full_speed(client, service):
-    service.functions = [{"uid": "other"}]
     fan = by_name(client)["fan1"]
     client.apply(fan, cc.Plan(cc.CURVE, curve=dict.fromkeys(cc.CURVE_TEMPS, 30), source=(CPU, "Tctl")))
     saved = service.profiles[fan.profile_uid]
-    assert saved["speed_profile"][-1] == [90.0, 100] and saved["function_uid"] == "other"
+    assert saved["speed_profile"][-1] == [90.0, 100] and saved["function_uid"] == "0"
 
 
 def test_another_profile_is_named_and_left_alone(client, service):
@@ -446,7 +454,7 @@ def test_connecting_with_a_wrong_then_a_right_token(tab, client, service):
     tab.token.setText(GOOD)
     tab.connect_btn.click()
     wait(lambda: tab._boxes)
-    assert service.logins == 5  # the wrong one once, then one full reading
+    assert service.logins == 11  # the wrong one once, then one full reading
     assert real_load_token() == GOOD and tab.token.text() == "" and tab.connect_box.isHidden()
 
 
@@ -486,7 +494,7 @@ def test_a_new_fan_appears_and_an_empty_apply_does_nothing(tab, service, monkeyp
 
 
 def test_no_fans_says_so(tab, client, monkeypatch):
-    monkeypatch.setattr(client, "read", lambda: ([], []))
+    monkeypatch.setattr(client, "look", lambda: ([], [], cc.State()))
     tab.show()
     wait(lambda: "found no case or CPU fans" in tab.message.text())
     assert tab.command_row.isHidden() and tab.connect_box.isHidden()
@@ -890,7 +898,7 @@ def test_buttons_wait_for_a_rename_and_skip_fans_only_shown(tab, service, monkey
     monkeypatch.setattr(QInputDialog, "getText", lambda *_a, **_k: ("CPU", True))
     pick(fan1, cc.FIXED)
     fan1.rename_btn.click()
-    assert not tab.apply_btn.isEnabled() and not fan1.isEnabled()
+    assert not tab.apply_btn.isEnabled() and not fan1.mode.isEnabled()
     tab._rename(fan1.fan)  # waits for the first one
     wait(lambda: not tab._applying)
     assert tab.apply_btn.isEnabled()
@@ -1168,3 +1176,214 @@ def test_a_change_made_while_the_service_was_gone_is_told(tab, service):
     service.settings["fan1"] = {"speed_fixed": 90}
     read_again(tab)
     assert "a fixed speed of 90%" in fan1.notice.text() and fan1.edited
+
+
+# -- what the service says about itself ---------------------------------------
+
+HEALTH = {"failsafe": [], "unreachable": [], "missing": [], "stale_source": [], "firmware_overrides": []}
+
+
+def about(service, version="5.2.1", **more):
+    service.about |= {"/health": {"details": {"version": version}}, "/settings": {"apply_on_boot": True}}
+    service.about |= {"/power-profiles": {"available": [], "active": None, "modes": {}}, "/devices/health": HEALTH}
+    service.about |= {"/" + k.replace("_", "-").replace("devices-", "devices/"): v for k, v in more.items()}
+
+
+def editing(tab):
+    fan1 = opened(tab)["fan1"]
+    return fan1.mode.isEnabled() and fan1.rename_btn.isEnabled()
+
+
+def nothing_can_be_changed(tab, service):
+    fan1 = opened(tab)["fan1"]
+    pick(fan1, cc.FIXED)
+    tab.apply()
+    tab._all_auto()
+    tab._rename(fan1.fan)  # would open a window
+    return not tab.apply_btn.isEnabled() and not tab.auto_btn.isEnabled() and not tab._applying and not service.writes
+
+
+def test_an_older_service_without_these_answers_gives_no_warnings(tab, client):
+    assert client.look()[2] == cc.State()
+    assert editing(tab) and tab.notices.isHidden() and tab.command_row.isHidden()
+
+
+def test_a_healthy_service_gives_no_warnings(tab, client, service):
+    about(service)
+    assert client.look()[2] == cc.State("5.2.1")
+    assert editing(tab) and tab.notices.isHidden() and tab.command_row.isHidden()
+
+
+def test_safe_mode_is_told_and_locks(tab, service):
+    about(service, handshake={"shake": True, "safe_mode": True})
+    service.settings = {"fan1": {"speed_fixed": 60}}
+    assert not editing(tab) and nothing_can_be_changed(tab, service)
+    assert "changes nothing until its settings are repaired" in tab.notices.text()
+
+
+def test_safe_mode_without_any_device_is_not_called_a_missing_driver(tab, service, monkeypatch):
+    about(service, handshake={"shake": True, "safe_mode": True})
+    service.fail["GET /devices"] = (200, b'{"devices": []}')
+    tab.show()
+    wait(lambda: "repaired" in tab.message.text())
+    assert "driver" not in tab.message.text()
+
+
+def test_a_too_old_service_is_only_shown(tab, service, monkeypatch):
+    monkeypatch.setattr(fans_tab.shutil, "which", lambda _n: "/usr/bin/it")
+    about(service, "5.1.9")
+    service.settings = {"fan1": {"speed_fixed": 60}}
+    assert not editing(tab) and nothing_can_be_changed(tab, service)
+    assert "5.1.9 is too old" in tab.notices.text() and tab.command.text() == cc.UPDATE_COMMAND
+    assert not tab.command_row.isHidden() and "1,500 RPM" in tab._boxes[BOARD, "fan1"].now.text()
+
+
+def test_a_newer_service_works_and_says_so(tab, service):
+    about(service, "6.0.0")
+    assert editing(tab) and "6.0.0 is newer" in tab.notices.text() and tab.command_row.isHidden()
+
+
+def test_a_token_that_may_only_read_is_known_before_the_first_change(tab, service):
+    about(service)
+    service.fail["GET /stress-test"] = (403, b"")
+    service.settings = {"fan1": {"speed_fixed": 60}}
+    assert not editing(tab) and nothing_can_be_changed(tab, service)
+    assert "may only read" in tab.notices.text() and tab.token_btn.isEnabled()
+    del service.fail["GET /stress-test"]
+    tab.token.setText(GOOD)
+    tab._connect()
+    wait(lambda: not tab._applying and tab.notices.isHidden())
+    assert editing(tab)
+
+
+def test_a_refused_change_locks_when_it_could_not_be_known_before(client, service):
+    del service.about["/stress-test"]
+    fans, _, state = client.look()
+    assert not state.read_only
+    service.fail["PUT"] = (403, b"")
+    with pytest.raises(cc.FansReadOnly):
+        client.apply(fans[0], cc.Plan(cc.FIXED, speed=60))
+    assert client.look()[2].read_only
+
+
+def test_a_restart_without_the_fan_settings_is_told(tab, service):
+    about(service, settings={"apply_on_boot": False})
+    fan1 = opened(tab)["fan1"]
+    assert tab.notices.text() == fans_tab.NOT_AT_BOOT
+    pick(fan1, cc.FIXED)
+    tab.apply()
+    wait(lambda: not tab._applying)
+    assert tab.status.text() == fans_tab.KEPT_FOR_NOW
+
+
+def test_a_link_with_the_power_mode_is_told(tab, service):
+    about(service, power_profiles={"modes": {"balanced": "m1"}, "active": "balanced"})
+    assert editing(tab) and tab.notices.text() == fans_tab.POWER_LINK
+
+
+@pytest.mark.parametrize(
+    ("held", "told"),
+    [
+        ([{"channel_name": "fan1", "speed_fixed": 40}], True),
+        ([{"channel_name": "fan1", "profile_uid": "mine"}], True),
+        ([{"channel_name": "fan1", "profile_uid": "0"}], False),
+        ([{"channel_name": "led", "lighting": {"mode": "fixed"}}], False),
+        ([], False),
+        ([5], None),
+    ],
+)
+def test_a_card_fan_that_coolercontrol_drives_is_told_on_both_pages(tab, service, held, told):
+    about(service)
+    service.card_held = held
+    seen = []
+    tab.card_fans.connect(seen.append)
+    if told is None:  # an odd answer is a plain error, as for the other fans
+        tab.show()
+        wait(lambda: "does not understand" in tab.message.text())
+        return
+    boxes = opened(tab)
+    assert seen[-1] == (("Radeon",) if told else ()) and len(boxes) == 3
+    assert ("Radeon" in tab.notices.text()) is told
+
+
+def test_a_card_whose_fan_cannot_be_read_does_not_hide_the_others(client, service):
+    service.fail[f"GET /devices/{CARD}/settings"] = (500, b"")
+    fans, _, state = client.look()
+    assert len(fans) == 3 and state.card_fans == ()
+
+
+def test_the_fancontrol_service_is_told(tab, monkeypatch, tmp_path):
+    assert not service_state.fancontrol_runs(tmp_path)
+    (tmp_path / "sys/fs/cgroup/system.slice/fancontrol.service").mkdir(parents=True)
+    assert service_state.fancontrol_runs(tmp_path)
+    monkeypatch.setattr(service_state, "fancontrol_runs", lambda: True)
+    assert editing(tab) and tab.notices.text() == service_state.FANCONTROL
+
+
+@pytest.mark.parametrize(
+    ("health", "words"),
+    [
+        ({"unreachable": [{"device_uid": BOARD, "device_name": "board"}]}, "does not answer"),
+        ({"failsafe": [{"device_uid": BOARD, "name": "fan1", "kind": "Channel"}]}, "not real"),
+        ({"failsafe": [{"device_uid": BOARD, "name": "fan1", "kind": "Temp"}]}, ""),
+        (
+            {"firmware_overrides": [{"device_uid": BOARD, "channel_name": "fan1", "verdict": "firmware_override"}]},
+            "BIOS took this fan back",
+        ),
+        ({"firmware_overrides": [{"device_uid": BOARD, "channel_name": "fan1", "verdict": "controllable"}]}, ""),
+        ({"missing": [{"entity_type": "Profile", "entity_uid": "mine"}]}, "temperature of its curve is lost"),
+        ({"stale_source": [{"entity_type": "Profile", "entity_uid": "mine"}]}, "temperature of its curve is lost"),
+        ({"missing": [{"entity_type": "Lcd", "entity_uid": "mine"}]}, ""),
+        ({"missing": [{"entity_type": "Profile", "entity_uid": "0"}]}, ""),
+        ({"missing": None, "unreachable": [3], "failsafe": "x"}, ""),
+    ],
+)
+def test_trouble_with_a_fan_is_told_in_its_own_box(tab, service, health, words):
+    about(service, devices_health={**HEALTH, **health})
+    service.profiles["mine"] = {"uid": "mine", "name": "Quiet", "p_type": "Graph"}
+    service.settings = {"fan1": {"profile_uid": "mine"}}
+    boxes = opened(tab)
+    assert (words in boxes["fan1"].notice.text()) if words else boxes["fan1"].notice.isHidden()
+    if "unreachable" not in health:
+        assert boxes["fan2"].notice.isHidden()
+
+
+def test_trouble_is_told_for_a_fan_that_is_only_shown(tab, service):
+    about(service, devices_health={**HEALTH, "unreachable": [{"device_uid": BOARD}]})
+    fan3 = opened(tab)["fan3"]
+    assert "does not answer" in fan3.notice.text() and not fan3.notice.isHidden()
+
+
+def test_a_curve_whose_function_was_changed_is_not_called_ours(client, service):
+    fan = by_name(client)["fan1"]
+    client.apply(fan, cc.Plan(cc.CURVE, source=(CPU, "Tctl")))
+    service.profiles[fan.profile_uid]["function_uid"] = "slow"
+    plan = by_name(client)["fan1"].plan
+    assert plan.mode == cc.OTHER and plan.changed
+
+
+def test_a_curve_is_not_saved_with_another_function(client, service):
+    service.functions = [{"uid": "slow"}]
+    with pytest.raises(cc.FansError, match="nothing was saved") as e:
+        client.apply(by_name(client)["fan1"], cc.Plan(cc.CURVE, source=(CPU, "Tctl")))
+    assert service.writes == [] and not e.value.unsure
+
+
+@pytest.mark.parametrize(
+    ("version", "age"),
+    [
+        ("5.2.1", "tested"),
+        ("v5.2", "tested"),
+        ("5.2.9-beta", "tested"),
+        ("5.10.0", "newer"),
+        ("6.0.0", "newer"),
+        ("4.9.9", "older"),
+        ("5.1", "older"),
+        ("", "unknown"),
+        ("nightly", "unknown"),
+        (None, "unknown"),
+        (5.2, "unknown"),
+    ],
+)
+def test_versions_are_compared_as_numbers(version, age):
+    assert service_state.compare(version, (5, 2)) == age
