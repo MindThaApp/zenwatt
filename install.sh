@@ -382,7 +382,7 @@ install_fans() {
   sudo systemctl enable --now coolercontrold
   systemctl is-active --quiet coolercontrold || die "CoolerControl is installed but does not run. See: systemctl status coolercontrold"
   if [ -z "$new" ]; then
-    say "CoolerControl is running, with the fan settings saved in it."
+    say "CoolerControl is running, with any fan settings saved in it. ZenWatt's Fans tab connects to it."
     return
   fi
   say "CoolerControl is running. It changes no fan until you set one. Open ZenWatt's Fans tab to connect it."
@@ -390,8 +390,8 @@ install_fans() {
 
 # Also a LACT in a folder of its own, known by its service.
 lact_there() {
-  [ -x /usr/bin/lact ] || [ -x /usr/local/bin/lact ] || [ -e /etc/systemd/system/lactd.service ] ||
-    [ -e /run/lactd.sock ]
+  [ -x /usr/bin/lact ] || [ -x /usr/local/bin/lact ] || [ -f /etc/systemd/system/lactd.service ] ||
+    { [ -e /run/lactd.sock ] && systemctl is-active --quiet lactd; }
 }
 
 # LACT leaves its settings behind when it is removed, and sets them again as soon as it runs.
@@ -519,7 +519,8 @@ all)
   if [ ! -x /usr/bin/coolercontrold ]; then
     ask "Set up CoolerControl for the fans?" || fans=
   elif ! systemctl is-active --quiet coolercontrold; then
-    fans=stopped # by its owner, perhaps: it would set the fans again
+    # Stopped by its owner, perhaps, or an install that was cut off.
+    ask "CoolerControl is installed but not running. Start it, with the fan settings saved in it?" || fans=stopped
   fi
   if ! lact_there && card_package >/dev/null; then ask_card || card=; fi
   install_deps
@@ -528,6 +529,7 @@ all)
   install_cores
   # On their own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
   if [ "$fans" = stopped ]; then
+    warn_fans_source_off
     say "CoolerControl is already installed. It is left as it is."
     echo "Its service is not running. To start it: sudo systemctl enable --now coolercontrold"
   elif [ -n "$fans" ]; then

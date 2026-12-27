@@ -876,15 +876,44 @@ def test_ctrl_c_during_apt_stops_the_card_step(pc):
     assert r.returncode == 130 and pc.log.read_text().count("sudo") == 1
 
 
-def test_the_full_install_does_not_start_a_coolercontrol_that_was_stopped(pc):
-    _fans_pc(pc, "is-active")
+def _stopped_coolercontrol(pc) -> None:
+    """Installed, and not running until it is enabled."""
+    _fans_pc(pc, "nothing")
     daemon = pc.system / "usr/bin/coolercontrold"
     daemon.parent.mkdir()
     daemon.write_text("")
     daemon.chmod(0o755)
-    r = pc.run("all")
+    on = pc.system / "on"
+    look = f'[ "$1" != enable ] || touch {on}; [ "$1" != is-active ] || [ -e {on} ]'
+    pc.tool("systemctl", f'echo "systemctl $*" >> {pc.log}; {look}')
+
+
+@pytest.mark.parametrize("keys", [None, "n\nn\n"])
+def test_the_full_install_does_not_start_a_stopped_coolercontrol_unasked(pc, keys):
+    _stopped_coolercontrol(pc)
+    (pc.system / "etc/apt/sources.list.d/coolercontrol.sources").write_text("Enabled: no\n")
+    r = pc.run("all", keys)
     assert r.returncode == 0 and _asked_for_nothing(pc)
     assert "sudo systemctl enable --now coolercontrold" in r.stdout and "is running" not in r.stdout
+    assert "coolercontrol.sources" in r.stderr  # its package source is off, so it gets no updates
+
+
+def test_a_coolercontrol_install_that_was_cut_off_is_finished_on_a_yes(pc):
+    _stopped_coolercontrol(pc)
+    r = pc.run("all", "y\nn\n")
+    assert r.returncode == 0 and "sudo systemctl enable --now coolercontrold" in pc.log.read_text()
+    assert "CoolerControl is running" in r.stdout and "Fans tab" in r.stdout
+
+
+@pytest.mark.parametrize("trace", ["masked", "socket"])
+def test_what_a_removed_lact_leaves_is_not_taken_for_lact(pc, trace):
+    _stopped_coolercontrol(pc)  # so no service is active
+    if trace == "masked":
+        (pc.system / "etc/systemd/system/lactd.service").symlink_to("/dev/null")
+    else:
+        (pc.system / "run").mkdir()
+        (pc.system / "run/lactd.sock").write_text("")
+    assert "already installed" not in pc.run("card").stdout and "LACT" not in pc.run("uninstall").stdout
 
 
 def test_uninstall_does_not_send_apt_after_a_lact_that_apt_did_not_install(pc):
