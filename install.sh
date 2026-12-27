@@ -25,6 +25,7 @@ FANS_KEY="/usr/share/keyrings/coolercontrol-archive-keyring.gpg"
 FANS_LIST="/etc/apt/sources.list.d/coolercontrol.sources"
 CARD_VERSION="0.10.2"
 CARD_PAGE="https://github.com/ilya-zlobintsev/LACT"
+CARD_SAVED="/etc/lact/config.yaml"
 SMU_CONF="/etc/modules-load.d/ryzen_smu.conf"
 ADMIN_HELPER="/usr/local/lib/zenwatt/zenwatt-admin"
 CORES_CONF="/etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
@@ -43,7 +44,7 @@ die() {
 ask() {
   local answer=
   [ -t 0 ] || return 1
-  read -r -p "$1 [y/N] " answer || echo >&2
+  read -r -p "$1 [y/N] " answer || { echo >&2 && return 1; }
   [[ "${answer,,}" == y || "${answer,,}" == yes ]]
 }
 
@@ -363,6 +364,7 @@ get_coolercontrol() {
 }
 
 install_fans() {
+  local new=
   if [ -x /usr/bin/coolercontrold ]; then
     warn_fans_source_off
     if systemctl is-active --quiet coolercontrold; then
@@ -375,13 +377,28 @@ install_fans() {
     if ! unfinished "$FANS_LIST" "$(fans_source)"; then warn_fans_source_off; fi
     sudo bash -c "$(declare -f unfinished get_coolercontrol); get_coolercontrol \"\$@\"" get_coolercontrol \
       "$FANS_LIST" "$FANS_KEY" "$FANS_REPO/coolercontrol-archive-keyring.gpg" /usr/bin/coolercontrold "$(fans_source)"
+    new=yes
   fi
   sudo systemctl enable --now coolercontrold
   systemctl is-active --quiet coolercontrold || die "CoolerControl is installed but does not run. See: systemctl status coolercontrold"
+  if [ -z "$new" ]; then
+    say "CoolerControl is running, with the fan settings saved in it."
+    return
+  fi
   say "CoolerControl is running. It changes no fan until you set one. Open ZenWatt's Fans tab to connect it."
 }
 
-lact_there() { [ -x /usr/bin/lact ] || [ -x /usr/local/bin/lact ]; }
+# Also a LACT in a folder of its own, known by its service.
+lact_there() {
+  [ -x /usr/bin/lact ] || [ -x /usr/local/bin/lact ] || [ -e /etc/systemd/system/lactd.service ] ||
+    [ -e /run/lactd.sock ]
+}
+
+# LACT leaves its settings behind when it is removed, and sets them again as soon as it runs.
+ask_card() {
+  if [ -e "$CARD_SAVED" ]; then echo "The settings an earlier LACT saved in $CARD_SAVED are used again." >&2; fi
+  ask "Set up LACT for the graphics card?"
+}
 
 # The package of LACT made for this system and its checksum. They are tied to one version of one system.
 card_package() {
@@ -409,12 +426,14 @@ get_lact() (
   sudo chmod 755 "$dir" # apt reads it as a user of its own
   sudo chmod 644 "$dir/$file"
   # apt reports an error too when a package of another program is only half installed.
-  sudo apt-get install -y "$dir/$file" || lact_there || die "LACT could not be installed; see the messages above"
+  sudo apt-get install -y "$dir/$file" ||
+    [ "$(dpkg-query -W -f='${Status}' lact 2>/dev/null)" = "install ok installed" ] ||
+    die "LACT could not be installed; see the messages above"
 )
 
 # install_card [yes]: with "yes" the question was answered already.
 install_card() {
-  local package
+  local package saved=
   if lact_there; then
     say "LACT is already installed. It is left as it is."
     systemctl is-active --quiet lactd ||
@@ -426,19 +445,25 @@ install_card() {
     echo "Its own page says how to install it: $CARD_PAGE"
     return
   fi
-  if [ "${1:-}" != yes ] && ! ask "Set up LACT for the graphics card?"; then
+  if [ "${1:-}" != yes ] && ! ask_card; then
     say "LACT, for the graphics card, skipped. To set it up later: $APP_DIR/install.sh card"
     return
   fi
   say "LACT for the graphics card (asks for your password)"
   drop_half_source
-  sudo apt-get update || true
-  sudo apt-get install -y curl ca-certificates || true # without curl, the download below says so
+  if [ -e "$CARD_SAVED" ]; then saved=yes; fi
+  # Ctrl+C (130) stops here. Without curl, the download below says so.
+  sudo apt-get update || [ $? -ne 130 ] || exit 130
+  sudo apt-get install -y curl ca-certificates || [ $? -ne 130 ] || exit 130
   # shellcheck disable=SC2086 # the name and the checksum
   get_lact $package
   sudo systemctl enable --now lactd
   systemctl is-active --quiet lactd || die "LACT is installed but does not run. See: systemctl status lactd"
-  say "LACT is running. It changes nothing on the card until you do, on ZenWatt's Graphics card tab."
+  if [ -n "$saved" ]; then
+    say "LACT is running with the settings saved in $CARD_SAVED. See ZenWatt's Graphics card tab."
+  else
+    say "LACT is running. It changes nothing on the card until you do, on ZenWatt's Graphics card tab."
+  fi
   echo "It gets no updates with the system. New versions: $CARD_PAGE/releases"
 }
 
@@ -478,8 +503,10 @@ uninstall_app() {
   if [ -x /usr/bin/coolercontrold ]; then
     echo "So is CoolerControl. Set your fans to automatic first, then: sudo apt remove coolercontrol coolercontrold"
   fi
-  if lact_there; then
+  if [ -x /usr/bin/lact ]; then
     echo "So is LACT. Set the graphics card back to its defaults first, then: sudo apt remove lact"
+  elif lact_there; then
+    echo "So is LACT. Set the graphics card back to its defaults first, then remove it the way it was installed."
   fi
 }
 
@@ -489,14 +516,21 @@ case "${1:-all}" in
 all)
   # Asked before the long work, so that nobody has to wait for the questions.
   fans=yes card=yes
-  if [ ! -x /usr/bin/coolercontrold ]; then ask "Set up CoolerControl for the fans?" || fans=; fi
-  if ! lact_there && card_package >/dev/null; then ask "Set up LACT for the graphics card?" || card=; fi
+  if [ ! -x /usr/bin/coolercontrold ]; then
+    ask "Set up CoolerControl for the fans?" || fans=
+  elif ! systemctl is-active --quiet coolercontrold; then
+    fans=stopped # by its owner, perhaps: it would set the fans again
+  fi
+  if ! lact_there && card_package >/dev/null; then ask_card || card=; fi
   install_deps
   install_smu
   install_app
   install_cores
   # On their own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
-  if [ -n "$fans" ]; then
+  if [ "$fans" = stopped ]; then
+    say "CoolerControl is already installed. It is left as it is."
+    echo "Its service is not running. To start it: sudo systemctl enable --now coolercontrold"
+  elif [ -n "$fans" ]; then
     bash "$APP_DIR/install.sh" fans ||
       warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
   else

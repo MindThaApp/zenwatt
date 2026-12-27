@@ -184,7 +184,8 @@ Both are optional; without them only their own pages stop.
   Ubuntu 24.04, Ubuntu 26.04 and Debian 13, after asking. It takes one tested version from LACT's own releases
   and checks the file before installing it. A LACT that is there already stays as it is. On other systems, follow
   LACT's page. LACT gets no updates with the system. The step changes no value of the card and does not
-  switch on overclocking support. If the
+  switch on overclocking support, but settings that an earlier LACT left in `/etc/lact/config.yaml` are used
+  again; the step says so before it asks. If the
   tab says your user may not use it, set `daemon.admin_user` to your user name in
   `/etc/lact/config.yaml` and restart `lactd`. Settings you keep are saved in LACT, so they return
   after sleep and a restart, also when ZenWatt is closed or removed.

@@ -14,7 +14,7 @@ import pytest
 
 SCRIPT = Path(__file__).parents[1] / "install.sh"
 FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrold")
-CARD = ("/usr/bin/lact", "/usr/local/bin/lact", "/etc/os-release")
+CARD = ("/usr/bin/lact", "/usr/local/bin/lact", "/etc/os-release", "/etc/lact/config.yaml", "/run/lactd.sock")
 REPO = "https://github.com/amkillam/ryzen_smu.git"
 pytestmark = pytest.mark.skipif(
     not (SCRIPT.exists() and shutil.which("bash") and shutil.which("git") and shutil.which("make")),
@@ -317,7 +317,7 @@ def _asked_for_nothing(pc) -> bool:
     return not any(w in pc.log.read_text() for w in ("sudo", "curl", "apt-get", "enable"))
 
 
-@pytest.mark.parametrize("keys", [None, "n\nn\n", "\n\n", "maybe\nyesterday\n", "\x04\x04"])
+@pytest.mark.parametrize("keys", [None, "n\nn\n", "\n\n", "maybe\nyesterday\n", "\x04\x04", "y\x04\x04y\x04\x04"])
 def test_without_a_yes_the_full_install_sets_up_neither_service(pc, keys):
     _fans_pc(pc, "nothing")
     r = pc.run("all", keys)
@@ -362,7 +362,10 @@ def _card_pc(pc, fault: str = "nothing") -> None:
     pc.tool("curl", note + ("exit 22" if fault == "curl" else save))
     lact = pc.system / "usr/bin/lact"
     put = f"mkdir -p {lact.parent}; echo > {lact}; chmod 755 {lact}"
-    result = {"install": "exit 100", "other package": f"{put}; exit 100"}.get(fault, put)
+    failed = f"{put}; exit 100"
+    result = {"install": "exit 100", "other package": failed, "half": failed}.get(fault, put)
+    state = {"half": "echo install ok half-configured", "install": "exit 1"}.get(fault, "echo install ok installed")
+    pc.tool("dpkg-query", state)
     look = f'stat -c "%a %n" "$(dirname "$3")" "$3" >> {pc.log}'
     pc.tool("apt-get", note + f'case "$*" in *.deb) {look}; {result} ;; esac')
     pc.tool("systemctl", note + f'[ "$1" != "{fault}" ] || exit 1')
@@ -389,11 +392,13 @@ def test_the_card_step_installs_the_package_of_this_system(pc, name, version, fi
     assert f"LACT/releases/download/v0.10.2/{file}\n" in log and f"/{file}\n" in log
     assert "LACT is running" in r.stdout and "systemctl enable --now lactd" in log
     folder = _package_folder(pc)
+    assert "sudo mktemp -d /tmp/zenwatt-lact." in log and "sudo sha256sum --check" in log  # only root can swap it
+    assert log.startswith("sudo apt-get update\n") and "changes nothing on the card" in r.stdout
     assert "sudo curl" in log and f"755 {folder}\n644 {folder}/{file}\n" in log  # apt reads it as its own user
     assert not Path(folder).exists()
 
 
-@pytest.mark.parametrize("fault", ["curl", "checksum", "install", "enable", "is-active"])
+@pytest.mark.parametrize("fault", ["curl", "checksum", "install", "half", "enable", "is-active"])
 def test_a_failed_card_step_is_never_called_running(pc, fault):
     _card_pc(pc, fault)
     r = pc.run("card yes")
@@ -832,3 +837,60 @@ def test_another_driver_that_does_not_build_does_not_stop_this_one(pc, tmp_path)
     r = pc.run("smu", RYZEN_SMU_REF="0" * 40)
     assert r.returncode == 0, r.stderr
     assert "dkms remove ryzen_smu/0.1.7 --all" in r.stderr
+
+
+def test_the_checksums_are_those_lact_published():
+    rows = re.findall(r'"(\w+ [\d.]+)"\) echo "(\S+) ([0-9a-f]{64})"', SCRIPT.read_text())
+    assert 'CARD_VERSION="0.10.2"' in SCRIPT.read_text()
+    assert rows == [
+        ("ubuntu 24.04", "ubuntu-2404", "ee198a2582b851a746ce872200616dd9467f1b21d15986b86ec9a62f22d02b9d"),
+        ("ubuntu 26.04", "ubuntu-2604", "7a71355c90f19050cb994996e9d771c7d82b2a0345eef1bac3c0524871a7f7e3"),
+        ("debian 13", "debian-13", "899efdf0d0259119cc1f39e99c8427facd8888f8a99af57a1fd600b0d1e2c5a0"),
+    ]
+
+
+def test_settings_an_earlier_lact_left_are_told_before_and_after(pc):
+    _card_pc(pc)
+    saved = pc.system / "etc/lact/config.yaml"
+    saved.parent.mkdir()
+    saved.write_text("mine")
+    assert f"{saved} are used again" in pc.run("card", "n\n").stderr and _asked_for_nothing(pc)
+    r = pc.run("all", "n\ny\n")
+    assert f"{saved} are used again" in r.stderr and "LACT is running with the settings saved in" in r.stdout
+    assert "changes nothing on the card" not in r.stdout and saved.read_text() == "mine"
+
+
+@pytest.mark.parametrize("trace", ["etc/systemd/system/lactd.service", "run/lactd.sock"])
+def test_a_lact_in_another_folder_is_found_by_its_service(pc, trace):
+    _card_pc(pc)
+    (pc.system / trace).parent.mkdir(parents=True, exist_ok=True)
+    (pc.system / trace).write_text("theirs")
+    for step in ("card yes", "all"):
+        assert "LACT is already installed" in pc.run(step).stdout and _asked_for_nothing(pc)
+
+
+def test_ctrl_c_during_apt_stops_the_card_step(pc):
+    _card_pc(pc)
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; kill -INT $$')
+    r = pc.run("card yes")
+    assert r.returncode == 130 and pc.log.read_text().count("sudo") == 1
+
+
+def test_the_full_install_does_not_start_a_coolercontrol_that_was_stopped(pc):
+    _fans_pc(pc, "is-active")
+    daemon = pc.system / "usr/bin/coolercontrold"
+    daemon.parent.mkdir()
+    daemon.write_text("")
+    daemon.chmod(0o755)
+    r = pc.run("all")
+    assert r.returncode == 0 and _asked_for_nothing(pc)
+    assert "sudo systemctl enable --now coolercontrold" in r.stdout and "is running" not in r.stdout
+
+
+def test_uninstall_does_not_send_apt_after_a_lact_that_apt_did_not_install(pc):
+    lact = pc.system / "usr/local/bin/lact"
+    lact.parent.mkdir(parents=True)
+    lact.write_text("")
+    lact.chmod(0o755)
+    r = pc.run("uninstall")
+    assert "So is LACT" in r.stdout and "apt remove lact" not in r.stdout
