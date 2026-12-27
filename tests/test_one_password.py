@@ -58,6 +58,7 @@ def as_user(monkeypatch):
     monkeypatch.setattr(systemd_files, "_helper_can_batch", lambda: True)
     monkeypatch.setattr(systemd_files.SystemdManaged, "helper_too_old", lambda _s: False)
     monkeypatch.setattr(systemd_files.SystemdManaged, "_via_helper", lambda self: not self._dry)
+    monkeypatch.setattr(IgpuBoot, "card_refusal", lambda _s: "")  # else the helper of this PC decides
 
 
 def _installed(root: Path, minutes: int = 5) -> None:
@@ -201,6 +202,7 @@ def test_an_older_helper_gets_the_commands_one_by_one(tmp_path, monkeypatch):
     monkeypatch.setattr(systemd_files.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(systemd_files, "_helper_can_batch", lambda: False)
     monkeypatch.setattr(systemd_files.SystemdManaged, "_via_helper", lambda self: True)
+    monkeypatch.setattr(IgpuBoot, "card_refusal", lambda _s: "")
     run = Pkexec(tmp_path)
     IgpuBoot(tmp_path, run).enable(2700, 5)
     assert len(run.privileged()) > 1 and ["pkexec", ADMIN, "batch"] not in run.calls

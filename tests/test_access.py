@@ -1088,6 +1088,7 @@ class TestRouting:
         from corecycler.power.igpu_boot import IgpuBoot
 
         monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        monkeypatch.setattr(IgpuBoot, "card_refusal", lambda _s: "")  # else the helper of this PC decides
         run = Runner({("pkexec",): (0, "", "")}, default=(1, "", ""))
         ok, msg = IgpuBoot(Path("/"), run=run).enable(2400, 5)
         assert ok, msg
