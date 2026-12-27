@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pty
 import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -27,7 +30,26 @@ def _git(folder: Path, *args: str) -> str:
     return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def _run(argv: list[str], env: dict[str, str], stdin=subprocess.DEVNULL, seconds: float = 60, cpu: int = 60):
+    """Like subprocess.run, whose timeout stops only the first program: a stand-in that hangs would run on for
+    ever. This stops all of them, and should the tests be killed first, no program gets more than *cpu*
+    seconds of processor time."""
+    limits = ["/bin/bash", "-c", f'ulimit -t {cpu}; exec "$@"', "limits"]
+    out = subprocess.PIPE
+    with subprocess.Popen(
+        [*limits, *argv], env=env, stdin=stdin, stdout=out, stderr=out, text=True, start_new_session=True
+    ) as p:
+        try:
+            said, errors = p.communicate(timeout=seconds)
+        except BaseException:
+            os.killpg(p.pid, signal.SIGKILL)  # its own group, and still there: it was not waited for
+            raise
+    return subprocess.CompletedProcess(argv, p.returncode, said, errors)
+
+
 class Pc:
+    limit: float = 60  # seconds for one run
+
     def __init__(self, tmp: Path):
         self.home, self.bin, self.app = tmp / "home", tmp / "bin", tmp / "app"
         self.log, self.system = tmp / "log", tmp / "system"
@@ -80,14 +102,8 @@ class Pc:
         try:
             if keys is not None:
                 os.write(keyboard, keys.encode())
-            return subprocess.run(
-                ["bash", str(self.app / "install.sh"), *step.split()],
-                env={**self.env, **env},
-                stdin=theirs,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            argv = ["bash", str(self.app / "install.sh"), *step.split()]
+            return _run(argv, {**self.env, **env}, theirs, self.limit)
         finally:
             if keys is not None:
                 os.close(keyboard)
@@ -611,15 +627,8 @@ def test_stopping_the_fans_step_leaves_nothing_behind(pc, at, signal):
         at = "apt-get install -y coolercontrol"
     name, _, args = at.partition(" ")
     pc.tool(name, f'if [ -z "{args}" ] || [ "$*" = "{args}" ]; then {stop}; fi')
-    r = subprocess.run(
-        # A test run in the background ignores Ctrl+C, and would hand that on.
-        ["env", "--default-signal", "bash", str(pc.app / "install.sh"), "fans"],
-        env=pc.env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        start_new_session=True,
-    )
+    # A test run in the background ignores Ctrl+C, and would hand that on.
+    r = _run(["env", "--default-signal", "bash", str(pc.app / "install.sh"), "fans"], pc.env)
     assert r.returncode != 0
     left = [f.name for d in ("usr/share/keyrings", "etc/apt/sources.list.d") for f in (pc.system / d).iterdir()]
     assert left == ([Path(KEY).name, Path(SOURCE).name] if program.exists() else [])
@@ -992,3 +1001,33 @@ def test_an_unknown_word_after_card_is_not_ignored(pc):
     _card_pc(pc)
     r = pc.run("card yse")
     assert r.returncode != 0 and "yse" in r.stderr and _asked_for_nothing(pc)
+
+
+def _running(folder: Path) -> list[str]:
+    """Programs with *folder* in their command line."""
+    found = []
+    for line in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            if str(folder).encode() in (text := line.read_bytes()):
+                found.append(text.replace(b"\0", b" ").decode(errors="replace"))
+    return found
+
+
+@pytest.mark.parametrize("keys", [None, "y\nn\n"])
+def test_a_stand_in_that_hangs_does_not_outlive_its_run(pc, tmp_path, keys):
+    _fans_pc(pc, "nothing")
+    pc.tool("curl", f"echo > {tmp_path}/spinning; while :; do :; done")
+    pc.limit = 1
+    with pytest.raises(subprocess.TimeoutExpired):
+        pc.run("all" if keys else "fans", keys)
+    assert (tmp_path / "spinning").exists()
+    deadline = time.monotonic() + 5
+    while _running(tmp_path) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _running(tmp_path) == []
+
+
+def test_a_stand_in_that_hangs_ends_by_itself_when_nothing_stops_it(pc):
+    """As when the tests are killed: only the limit on processor time is left."""
+    r = _run(["/bin/bash", "-c", "/bin/bash -c 'while :; do :; done'; echo ended $?"], pc.env, cpu=1)
+    assert r.stdout in ("ended 137\n", "ended 152\n")  # stopped by that limit
