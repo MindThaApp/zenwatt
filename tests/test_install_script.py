@@ -871,7 +871,7 @@ def test_a_lact_in_another_folder_is_found_by_its_service(pc, trace):
 
 def test_ctrl_c_during_apt_stops_the_card_step(pc):
     _card_pc(pc)
-    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; kill -INT $$')
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; exit 130')  # what a program stopped by Ctrl+C returns
     r = pc.run("card yes")
     assert r.returncode == 130 and pc.log.read_text().count("sudo") == 1
 
