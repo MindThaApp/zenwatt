@@ -178,9 +178,12 @@ def test_a_cut_short_app_install_is_repaired(pc):
     (assets / "icon.svg").write_text("<svg/>")
     venv = pc.app / ".venv/bin"
     venv.mkdir(parents=True)
+    (venv.parent / "pyvenv.cfg").write_text("home = /usr/bin\n")  # the first file that is made
     pc.tool("../app/.venv/bin/python", "exit 1")  # python is there, pip is not
     pc.tool("../app/.venv/bin/corecycler", "echo launcher")
-    pc.tool("python3", f'[ "$1" = -c ] || {{ echo "$*" >> {pc.log}; printf "#!/bin/bash\\n" > {venv}/python; }}')
+    made = f'mkdir -p {venv}; printf "#!/bin/bash\\necho launcher\\n" | tee {venv}/python > {venv}/corecycler'
+    made += f"; chmod 755 {venv}/*"
+    pc.tool("python3", f'[ "$1" = -c ] || {{ echo "$*" >> {pc.log}; {made}; }}')
     r = pc.run("app")
     assert r.returncode == 0, r.stderr
     assert f"-m venv {pc.app}/.venv" in pc.log.read_text()
@@ -286,3 +289,354 @@ def test_the_full_install_ends_with_what_to_do_before_the_restart(pc, secure_boo
 def test_nothing_is_left_to_do_when_everything_works(pc):
     _fans_pc(pc, "nothing")
     assert "Last steps" not in pc.run("all").stdout
+
+
+# --- run again, stopped halfway, after an upgrade of the system ------------------
+
+
+def _app_pc(pc, tmp_path) -> Path:
+    """The app step with a stand-in python3 of version 3.14; returns the .venv folder."""
+    (pc.app / "assets").mkdir()
+    shutil.copy(SCRIPT.parent / "assets/corecycler.desktop", pc.app / "assets")
+    (pc.app / "assets/icon.svg").write_text("<svg/>")
+    made = tmp_path / "made"  # what "python3 -m venv" puts there
+    made.mkdir()
+    (made / "python").write_text('#!/bin/bash\n[ "$1" != -c ] || echo 3.14\n')
+    (made / "corecycler").write_text("#!/bin/bash\necho launcher\n")
+    for f in made.iterdir():
+        f.chmod(0o755)
+    venv = pc.app / ".venv"
+    pc.tool(
+        "python3",
+        f'if [ "$1" = -c ]; then echo 3.14; exit; fi\necho "python3 $*" >> {pc.log}\n'
+        f"mkdir -p {venv}/bin {venv}/lib/python3.14; cp {made}/* {venv}/bin\n"
+        f"echo 'home = /usr/bin' > {venv}/pyvenv.cfg",
+    )
+    return venv
+
+
+def _venv(venv: Path, version: str, works: bool = True) -> None:
+    (venv / "bin").mkdir(parents=True)
+    (venv / f"lib/python{version}").mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    for name, body in (("python", f'[ "$1" != -c ] || echo {version}'), ("corecycler", "echo launcher")):
+        (venv / "bin" / name).write_text(f"#!/bin/bash\n{body if works else 'exit 1'}\n")
+        (venv / "bin" / name).chmod(0o755)
+
+
+@pytest.mark.parametrize("state", ["fits", "older", "gone", "broken", "mixed", "no pip", "no cfg"])
+def test_the_app_folder_is_rebuilt_only_when_its_python_does_not_fit(pc, tmp_path, state):
+    venv = _app_pc(pc, tmp_path)
+    _venv(venv, "3.12" if state in ("older", "gone") else "3.14", works=state != "broken")
+    if state == "gone":  # the upgrade removed the Python it points to
+        (venv / "bin/python").unlink()
+        (venv / "bin/python").symlink_to(tmp_path / "python3.12")
+    if state == "mixed":
+        (venv / "lib/python3.12").mkdir()
+    if state == "no pip":
+        (venv / "bin/python").write_text('#!/bin/bash\n[ "$1" != -m ] || exit 1; echo 3.14\n')
+    r = pc.run("app") if state != "no cfg" else None
+    if r is None:  # then its python is the system's, and pip would work on the system
+        (venv / "pyvenv.cfg").unlink()
+        assert pc.run("app").returncode != 0
+        return
+    assert r.returncode == 0, r.stderr
+    assert ("-m venv" in pc.log.read_text()) is (state != "fits")
+    assert [d.name for d in (venv / "lib").iterdir()] == ["python3.14"]
+
+
+@pytest.mark.parametrize("kind", ["link", "other files"])
+def test_a_folder_that_is_not_zenwatts_own_is_never_cleared(pc, tmp_path, kind):
+    venv = _app_pc(pc, tmp_path)
+    folder = tmp_path / "other" if kind == "link" else venv
+    if kind == "link":
+        _venv(folder, "3.12")
+        venv.symlink_to(folder)
+    else:
+        folder.mkdir()
+    (folder / "photo.jpg").write_text("mine")
+    r = pc.run("app")
+    assert r.returncode != 0 and "photo" not in r.stdout and str(venv) in r.stderr
+    assert (folder / "photo.jpg").read_text() == "mine" and "venv" not in pc.log.read_text()
+
+
+def test_clearing_that_is_stopped_halfway_can_go_on(pc, tmp_path):
+    """The file that says whose folder it is goes last."""
+    venv = _app_pc(pc, tmp_path)
+    _venv(venv, "3.12")
+    (venv / "lib/python3.12/locked").mkdir()
+    (venv / "lib/python3.12/locked/file").write_text("")
+    (venv / "lib/python3.12/locked").chmod(0o555)
+    assert pc.run("app").returncode != 0 and (venv / "pyvenv.cfg").exists()
+    (venv / "lib/python3.12/locked").chmod(0o755)
+    assert pc.run("app").returncode == 0
+    assert [d.name for d in (venv / "lib").iterdir()] == ["python3.14"]
+
+
+def test_an_app_folder_on_another_disk_that_works_is_used(pc, tmp_path):
+    venv = _app_pc(pc, tmp_path)
+    _venv(tmp_path / "other", "3.14")
+    venv.symlink_to(tmp_path / "other")
+    assert pc.run("app").returncode == 0 and "-m venv" not in pc.log.read_text()
+
+
+def test_an_app_folder_stopped_before_its_first_file_is_finished(pc, tmp_path):
+    venv = _app_pc(pc, tmp_path)
+    (venv / "bin").mkdir(parents=True)
+    assert pc.run("app").returncode == 0 and (venv / "pyvenv.cfg").exists()
+
+
+SOURCE = "etc/apt/sources.list.d/coolercontrol.sources"
+KEY = "usr/share/keyrings/coolercontrol-archive-keyring.gpg"
+
+
+def _fans_source(pc) -> str:
+    """What the fans step writes."""
+    _fans_pc(pc, "nothing")
+    assert pc.run("fans").returncode == 0
+    text = (pc.system / SOURCE).read_text()
+    (pc.system / SOURCE).unlink()
+    return text
+
+
+@pytest.mark.parametrize("part", [0, 25, None])
+def test_a_package_source_left_by_a_stopped_run_is_taken_back(pc, part):
+    left = _fans_source(pc)[:part]
+    pc.tool("apt-get", 'if [ "$1" = update ]; then exit 100; fi')
+    (pc.system / SOURCE).write_text(left)
+    assert pc.run("fans").returncode != 0
+    assert not (pc.system / SOURCE).exists() and not (pc.system / KEY).exists()
+
+
+@pytest.mark.parametrize("signal", ["INT", "HUP", "TERM"])
+@pytest.mark.parametrize("at", ["curl", "apt-get install -y coolercontrol", "mv", "installed"])
+def test_stopping_the_fans_step_leaves_nothing_behind(pc, at, signal):
+    _fans_pc(pc, "nothing")
+    group = '-- -"$(ps -o pgid= $$ | tr -d " ")"'
+    # The password cannot be asked again after the terminal closed, and Ctrl+C is often pressed twice.
+    stop = f"touch {pc.home}/gone; kill -{signal} {group}; sleep 5"
+    pc.tool("sudo", f'[ ! -e {pc.home}/gone ] || exit 1; exec "$@"')
+    pc.tool("rm", f'[ ! -e {pc.home}/gone ] || kill -{signal} {group}; exec /usr/bin/rm "$@"')
+    program = pc.system / "usr/bin/coolercontrold"
+    if at == "installed":
+        program.parent.mkdir(parents=True)
+        stop = f"echo > {program}; chmod 755 {program}; {stop}"
+        at = "apt-get install -y coolercontrol"
+    name, _, args = at.partition(" ")
+    pc.tool(name, f'if [ -z "{args}" ] || [ "$*" = "{args}" ]; then {stop}; fi')
+    r = subprocess.run(
+        # A test run in the background ignores Ctrl+C, and would hand that on.
+        ["env", "--default-signal", "bash", str(pc.app / "install.sh"), "fans"],
+        env=pc.env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        start_new_session=True,
+    )
+    assert r.returncode != 0
+    left = [f.name for d in ("usr/share/keyrings", "etc/apt/sources.list.d") for f in (pc.system / d).iterdir()]
+    assert left == ([Path(KEY).name, Path(SOURCE).name] if program.exists() else [])
+
+
+def test_a_half_package_source_does_not_stop_the_first_step(pc):
+    """apt refuses to do anything while one of its source files is broken."""
+    (pc.system / SOURCE).write_text("Types: deb\nURIs: ht")
+    pc.tool("apt-get", f"[ ! -e {pc.system / SOURCE} ] || exit 100")
+    assert pc.run("deps").returncode == 0 and not (pc.system / SOURCE).exists()
+
+
+def test_a_key_this_step_does_not_need_is_not_fetched(pc):
+    (pc.system / SOURCE).write_text("Types: deb\nSigned-By: /my/key.gpg\n")
+    _fans_pc(pc, "install")
+    assert pc.run("fans").returncode != 0
+    assert not (pc.system / KEY).exists() and (pc.system / SOURCE).exists()
+
+
+def test_a_package_source_of_the_user_is_used_as_it_is(pc):
+    text = _fans_source(pc) + "# mine\n"
+    (pc.system / SOURCE).write_text(text)
+    (pc.system / KEY).write_text("my key")
+    assert pc.run("fans").returncode == 0
+    assert (pc.system / SOURCE).read_text() == text and (pc.system / KEY).read_text() == "my key"
+
+
+@pytest.mark.parametrize("where", ["sources.list.d/mine.list", "sources.list", "link"])
+@pytest.mark.parametrize("fault", ["update", "nothing"])
+def test_a_key_another_source_uses_stays(pc, tmp_path, where, fault):
+    _fans_pc(pc, fault)
+    (pc.system / KEY).write_text("theirs")
+    source = tmp_path / "mine.list" if where == "link" else pc.system / "etc/apt" / where
+    source.write_text(f"deb [signed-by={pc.system / KEY}] x y z\n")
+    if where == "link":
+        (pc.system / "etc/apt/sources.list.d/mine.list").symlink_to(source)
+    assert (pc.run("fans").returncode == 0) is (fault == "nothing")
+    assert (pc.system / KEY).read_text() == "theirs" and (pc.system / SOURCE).exists() is (fault == "nothing")
+
+
+@pytest.mark.parametrize("change", ["Enabled: no", "comments", "second", None])
+@pytest.mark.parametrize("state", ["running", "stopped", "not installed"])
+def test_a_package_source_an_upgrade_switched_off_is_told_and_left(pc, change, state):
+    text = _fans_source(pc)
+    if change == "comments":
+        text = "".join(f"# {line}\n" for line in text.splitlines())
+    elif change == "second":  # another entry is off, not the one that counts
+        text += "\nTypes: deb-src\nEnabled: no\n"
+    elif change:
+        text += change + "\n"
+    (pc.system / SOURCE).write_text(text)
+    if state != "not installed":
+        (pc.system / "usr/bin").mkdir(parents=True)
+        (pc.system / "usr/bin/coolercontrold").write_text("")
+        (pc.system / "usr/bin/coolercontrold").chmod(0o755)
+    if state == "stopped":
+        on = pc.home / "on"
+        pc.tool("systemctl", f'case "$1" in is-active) [ -e {on} ];; enable) touch {on};; esac')
+    r = pc.run("fans")
+    assert ("switched off" in r.stderr) is (change in ("Enabled: no", "comments"))
+    assert (pc.system / SOURCE).read_text() == text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+def test_a_file_that_cannot_be_read_is_not_called_changed(pc):
+    conf = _cores_pc(pc)
+    modules = pc.system / "etc/modules-load.d/ryzen_smu.conf"
+    modules.write_text("ryzen_smu\n")
+    pc.built.touch()
+    for f, step in ((conf, "cores"), (modules, "smu")):
+        f.chmod(0)
+        r = pc.run(step)
+        assert r.returncode == 0 and "cannot be read" in r.stderr and "was changed" not in r.stderr
+        f.chmod(0o644)
+
+
+CORES = "etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
+
+
+def _cores_pc(pc) -> Path:
+    script = pc.app / "install.sh"
+    script.write_text(script.read_text().replace("/sys/fs/cgroup", str(pc.system)))  # not set up yet
+    assert pc.run("cores").returncode == 0
+    pc.log.write_text("")
+    return pc.system / CORES
+
+
+@pytest.mark.parametrize("part", [0, 40, 75, None])
+def test_a_half_written_core_locking_file_is_written_again(pc, part):
+    conf = _cores_pc(pc)
+    whole = conf.read_text()
+    conf.write_text(whole[:part] if part is not None else "\0" * 90)  # a power cut can leave zeros
+    r = pc.run("cores")
+    assert r.returncode == 0 and conf.read_text() == whole and "Restart the PC once" in r.stdout
+    assert "daemon-reload" in pc.log.read_text() and [f.name for f in conf.parent.iterdir()] == [conf.name]
+
+
+def test_a_system_file_is_whole_and_readable_or_not_there(pc):
+    conf = _cores_pc(pc)
+    conf.unlink()
+    script = pc.app / "install.sh"
+    script.write_text("umask 077\n" + script.read_text())
+    pc.tool("tee", 'printf "# Lets" > "$1"; exit 1')
+    assert pc.run("cores").returncode != 0 and not conf.exists()
+    (pc.bin / "tee").unlink()
+    assert pc.run("cores").returncode == 0 and conf.stat().st_mode & 0o777 == 0o644
+
+
+def test_core_locking_that_is_written_already_is_left_alone(pc):
+    _cores_pc(pc)
+    assert "Restart the PC once" in pc.run("cores").stdout and "sudo" not in pc.log.read_text()
+
+
+LINES = ("Delegate=yes", "Delegate = Yes", "delegate=yes", "Delegate=pids Yes", "Delegate=pids")
+
+
+@pytest.mark.parametrize("text", [*(f"[Service]\n{line}\n" for line in LINES), "# off\n", "link"])
+def test_a_core_locking_file_the_user_changed_is_never_overwritten(pc, text):
+    conf = _cores_pc(pc)
+    conf.unlink()
+    good = text.lower().replace(" ", "").endswith("delegate=yes\n") and "Delegate" in text
+    if text == "link":
+        conf.symlink_to("/dev/null")
+    else:
+        conf.write_text(text)
+    r = pc.run("cores")
+    assert r.returncode == 0 and "tee" not in pc.log.read_text() and " mv " not in pc.log.read_text()
+    assert conf.is_symlink() if text == "link" else conf.read_text() == text
+    assert ("Restart the PC once" in r.stdout) is good
+    assert ("was changed" in r.stderr) is not good
+
+
+@pytest.mark.parametrize("text", ["# ryzen_smu\nmine\n", "mine\nryzen_smu\r\n", "link"])
+@pytest.mark.parametrize("built", [True, False])
+def test_the_modules_file_of_the_user_is_never_overwritten(pc, tmp_path, built, text):
+    conf = pc.system / "etc/modules-load.d/ryzen_smu.conf"
+    if text == "link":
+        conf.symlink_to("/dev/null")
+    else:
+        conf.write_bytes(text.encode())
+    if built:
+        pc.built.touch()
+    r = pc.run("smu")
+    assert r.returncode == 0
+    assert conf.is_symlink() if text == "link" else conf.read_bytes() == text.encode()
+    assert ("not load at start" in r.stderr) is ("\r" not in text)
+
+
+NOTE = "# ZenWatt installed ryzen_smu "
+
+
+@pytest.mark.parametrize("left", ["", NOTE[:14], NOTE + "11", NOTE + "1" * 40, NOTE + "1" * 40 + "\nryzen"])
+def test_a_half_written_modules_file_is_finished(pc, left):
+    pc.built.touch()
+    conf = pc.system / "etc/modules-load.d/ryzen_smu.conf"
+    conf.write_text(left)
+    assert pc.run("smu").returncode == 0
+    note = NOTE + "1" * 40 + "\n" if "1" * 40 in left else ""  # which version it was, when that is known
+    assert conf.read_text() == note + "ryzen_smu\n"
+
+
+@pytest.mark.parametrize("dkms", [True, False])
+def test_packages_that_end_with_an_error_stop_only_without_dkms(pc, dkms):
+    """Installing the kernel headers builds every driver, so another program's can make apt report an error."""
+    pc.tool("apt-get", '[ "$1" = update ] || exit 100')
+    if not dkms:
+        (pc.bin / "dkms").unlink()
+        for tool in "bash env dirname readlink id grep uname head sed tr cat basename".split():
+            (pc.bin / tool).exists() or (pc.bin / tool).symlink_to(shutil.which(tool))
+        pc.env["PATH"] = str(pc.bin)
+    r = pc.run("smu")
+    assert (r.returncode == 0) is dkms, r.stderr
+    assert dkms or "could not be installed" in r.stderr
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_an_apt_error_of_another_package_stops_only_when_something_is_missing(pc, works):
+    """apt reports an error at every install while a driver of another program is only half installed."""
+    _fans_pc(pc, "nothing")
+    program = pc.system / "usr/bin/coolercontrold"
+    program.parent.mkdir(parents=True)
+    got = f"echo > {program}; chmod 755 {program}" if works else ":"
+    body = f'[ "$1" != update ] || exit 0; [ "$*" != "install -y coolercontrol" ] || {{ {got}; }}; exit 100'
+    pc.tool("apt-get", body)
+    r = pc.run("fans")
+    assert (r.returncode == 0) is works and ("is running" in r.stdout) is works
+    assert (pc.system / SOURCE).exists() is works and ("could not be installed" in r.stderr) is not works
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_the_first_step_goes_on_when_everything_it_needs_is_there(pc, missing):
+    pc.tool("apt-get", '[ "$1" = update ] || exit 100')
+    pc.tool("python3", f"exit {int(missing)}")
+    r = pc.run("deps")
+    assert (r.returncode != 0) is missing and "apt" in r.stderr
+
+
+def test_another_driver_that_does_not_build_does_not_stop_this_one(pc, tmp_path):
+    line = 'echo "ryzen_smu/0.1.7: added"'
+    pc.tool(
+        "dkms",
+        f'if [ "$1" = autoinstall ]; then touch {pc.built}; exit 11; fi\n'
+        f'[ -e {pc.built} ] && echo "ryzen_smu/0.1.7, $(uname -r), x86_64: installed" || {line}',
+    )
+    r = pc.run("smu", RYZEN_SMU_REF="0" * 40)
+    assert r.returncode == 0, r.stderr
+    assert "dkms remove ryzen_smu/0.1.7 --all" in r.stderr

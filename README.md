@@ -127,6 +127,8 @@ The script asks for your password when it needs it, and runs five steps. You can
 - **Secure Boot:** if the kernel refuses to load ryzen_smu, the script prints how to enroll its signing key. Do that
   before you restart.
 - **Update:** `git -C ~/zenwatt pull && ~/zenwatt/install.sh app`
+- **After an upgrade of Ubuntu itself:** run `~/zenwatt/install.sh` again. It repairs what the upgrade broke and says
+  what it switched off.
 - **Close or quit:** closing the window keeps ZenWatt and its desktop widget running in the top bar. To stop it, choose
   **Quit** from the top bar icon or press Ctrl+Q.
 

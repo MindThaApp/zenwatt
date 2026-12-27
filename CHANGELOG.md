@@ -25,6 +25,16 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
 
+### Fixed (2026-12-27 running install.sh again)
+
+- After an upgrade of the system, ZenWatt's `.venv` is made again when it belongs to
+  another Python. A link, or a folder with other files, is never cleared.
+- A run that is stopped halfway leaves no half-written system file, and the next one
+  finishes what an older version left. Files you changed yourself stay as they are,
+  and the script says what that means.
+- It says when an upgrade switched off CoolerControl's package source.
+- Another program's driver that does not build no longer stops ryzen_smu.
+
 ### Fixed (2026-12-27 install guide)
 
 - A full `install.sh` repeats at its end what to do before the restart, with the
