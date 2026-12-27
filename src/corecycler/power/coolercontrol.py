@@ -45,7 +45,7 @@ NOT_ACCEPTED = "CoolerControl did not accept this token. Copy it again, or make 
 TOO_FEW_RIGHTS = "This access token has too few rights. Make one with write access in CoolerControl."
 BAD_TOKEN = "This is not a CoolerControl token: a token has only plain letters, digits and signs, without spaces."
 READ_ONLY = "This access token may only read. Make one with write access in CoolerControl."
-UNKNOWN = "CoolerControl sent an answer ZenWatt does not understand"
+UNKNOWN = "CoolerControl sent an answer ZenWatt does not understand. Its version may not fit this ZenWatt"
 
 
 class FansError(Exception):
@@ -255,7 +255,11 @@ class CoolerControl:
                 raise FansUnavailable(NO_TOKEN, TOO_FEW_RIGHTS)
             raise FansReadOnly
         if status >= 300:
-            raise FansError(_error_text(raw) or f"CoolerControl answered with error {status}")
+            raise FansError(
+                _error_text(raw)
+                or f"CoolerControl answered with error {status} and gave no reason. "
+                "Its log may say more (journalctl -u coolercontrold)"
+            )
         try:
             return json.loads(raw) if raw.strip() else None
         except ValueError:

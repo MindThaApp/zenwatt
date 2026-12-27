@@ -34,6 +34,7 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   and the script says what that means.
 - It says when an upgrade switched off CoolerControl's package source.
 - Another program's driver that does not build no longer stops ryzen_smu.
+- A CoolerControl signing key that was there already is not removed when the step fails.
 
 ### Fixed (2026-12-27 install guide)
 

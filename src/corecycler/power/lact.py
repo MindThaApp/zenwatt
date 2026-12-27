@@ -89,7 +89,8 @@ class LactClient:
             reply = json.loads(raw)
             status, data = reply["status"], reply.get("data")
         except (ValueError, KeyError, TypeError, AttributeError):
-            raise LactError("LACT sent an answer ZenWatt does not understand") from None
+            text = "LACT sent an answer ZenWatt does not understand. Its version may not fit this ZenWatt"
+            raise LactError(text) from None
         if status != "ok":
             raise LactError(_error_text(data))
         return data
@@ -129,7 +130,7 @@ def _error_text(data) -> str:
         data = data.get("source")
     if isinstance(data, str):
         parts.append(data)
-    return ": ".join(parts) or "LACT refused the request"
+    return ": ".join(parts) or "LACT refused this and gave no reason. Its log may say more (journalctl -u lactd)"
 
 
 def merge(config: dict, changes: dict) -> dict:

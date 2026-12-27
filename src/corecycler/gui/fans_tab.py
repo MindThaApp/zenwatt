@@ -237,7 +237,7 @@ class FanBox(QGroupBox):
             if self._has_reading():
                 return ""
             if self.source.currentIndex() >= 0:
-                return "The chosen temperature gives no reading, so the curve cannot work."
+                return "The chosen temperature gives no reading, so the curve cannot work. Choose another one."
             if self.edited or self.fan.plan.mode != cc.CURVE:
                 return "Choose which temperature this curve follows."
             return "The temperature this curve follows is missing. Choose another one and Apply."
@@ -251,7 +251,7 @@ class FanBox(QGroupBox):
         plan = self.plan()
         text = cc.problem(plan, self.fan)
         if not text and plan.mode == cc.CURVE and not self._has_reading():
-            return f"{self.fan.name}: the chosen temperature gives no reading."
+            return f"{self.fan.name}: the chosen temperature gives no reading. Choose another one."
         return text
 
     def _edit(self, *_args) -> None:

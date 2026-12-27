@@ -203,7 +203,7 @@ make_venv() {
   if [ -L "$VENV" ]; then
     # Emptying it would empty the folder it points to.
     die "$VENV is a link to another folder. It does not work with the Python of this system. Remove the link, then run this again"
-  elif [ -f "$VENV/pyvenv.cfg" ]; then
+  elif [ -f "$VENV/pyvenv.cfg" ] && [ ! -L "$VENV/pyvenv.cfg" ]; then
     echo "Making $VENV again for the Python this system has now."
     # pyvenv.cfg says whose folder this is. It stays until it is replaced, so that a run that is stopped here can go on.
     find "$VENV" -mindepth 1 -maxdepth 1 ! -name pyvenv.cfg -exec rm -rf -- {} +
@@ -211,7 +211,7 @@ make_venv() {
   elif [ ! -e "$VENV" ] || { [ -d "$VENV" ] && [ -z "$(find "$VENV" -type f -print -quit)" ]; }; then
     python3 -m venv "$VENV"
   else
-    die "$VENV has files but no pyvenv.cfg, so it may not be ZenWatt's. Move it away, then run this again"
+    die "$VENV has files but no pyvenv.cfg of its own, so it may not be ZenWatt's. Move it away, then run this again"
   fi
 }
 
@@ -306,19 +306,20 @@ warn_fans_source_off() {
 # terminal is closed. Whatever stops it takes back a source and key that brought no CoolerControl.
 get_coolercontrol() {
   set -euo pipefail
-  list="$1" key="$2" key_url="$3" program="$4" text="$5" mine='' fetch='' finished=''
+  list="$1" key="$2" key_url="$3" program="$4" text="$5" mine='' fetch='' theirs='' finished=''
   key_named() { grep -RqsF -- "$key" "${list%/*}" "${list%.d/*}"; }
   take_back() {
     trap '' INT TERM HUP
     rm -f "$key.new" "$list.new"
     [ -z "$finished" ] && [ ! -x "$program" ] || return 0
     [ -z "$mine" ] || rm -f "$list"
-    [ -z "$fetch" ] || key_named || rm -f "$key"
+    [ -z "$fetch" ] || [ -n "$theirs" ] || key_named || rm -f "$key"
   }
   if unfinished "$list" "$text"; then
     mine=yes
+    if [ -e "$key" ] && [ ! -e "$list" ]; then theirs=yes; fi # nothing says that a stopped run left this key
     rm -f "$list" # from a run that was stopped; written again below
-    # A key that no source names is left from that run too. One that another source names is not ours.
+    # A key that no source names is fetched again, for it may be old. One that another source names stays as it is.
     if [ ! -e "$key" ] || ! key_named; then fetch=yes; fi
   elif [ ! -e "$key" ] && key_named; then
     fetch=yes

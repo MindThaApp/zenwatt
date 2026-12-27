@@ -345,7 +345,7 @@ def test_the_app_folder_is_rebuilt_only_when_its_python_does_not_fit(pc, tmp_pat
     assert [d.name for d in (venv / "lib").iterdir()] == ["python3.14"]
 
 
-@pytest.mark.parametrize("kind", ["link", "other files"])
+@pytest.mark.parametrize("kind", ["link", "other files", "linked cfg"])
 def test_a_folder_that_is_not_zenwatts_own_is_never_cleared(pc, tmp_path, kind):
     venv = _app_pc(pc, tmp_path)
     folder = tmp_path / "other" if kind == "link" else venv
@@ -355,6 +355,9 @@ def test_a_folder_that_is_not_zenwatts_own_is_never_cleared(pc, tmp_path, kind):
     else:
         folder.mkdir()
     (folder / "photo.jpg").write_text("mine")
+    if kind == "linked cfg":
+        (tmp_path / "their.cfg").write_text("home = /usr/bin\n")
+        (venv / "pyvenv.cfg").symlink_to(tmp_path / "their.cfg")
     r = pc.run("app")
     assert r.returncode != 0 and "photo" not in r.stdout and str(venv) in r.stderr
     assert (folder / "photo.jpg").read_text() == "mine" and "venv" not in pc.log.read_text()
@@ -450,6 +453,16 @@ def test_a_key_this_step_does_not_need_is_not_fetched(pc):
     _fans_pc(pc, "install")
     assert pc.run("fans").returncode != 0
     assert not (pc.system / KEY).exists() and (pc.system / SOURCE).exists()
+
+
+@pytest.mark.parametrize("fault", ["key", "update", "install"])
+def test_a_key_that_was_there_without_a_source_is_never_removed(pc, fault):
+    """Nothing says that a stopped run left it, so it may be the user's."""
+    _fans_pc(pc, fault)
+    (pc.system / KEY).write_text("mine")
+    assert pc.run("fans").returncode != 0
+    assert (pc.system / KEY).read_text() == ("mine" if fault == "key" else "key\n")
+    assert not (pc.system / SOURCE).exists()
 
 
 def test_a_package_source_of_the_user_is_used_as_it_is(pc):

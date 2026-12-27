@@ -286,9 +286,9 @@ def test_missing_stopped_and_silent_services_are_told_apart(client, monkeypatch)
     [
         ((403, b""), "too few rights"),
         ((500, b'{"error": "disk full"}'), "disk full"),
-        ((502, b"<html>"), "error 502"),
+        ((502, b"<html>"), "error 502 and gave no reason.*journalctl -u coolercontrold"),
         ((200, b"<html>"), "does not understand"),
-        ((200, b"[]"), "does not understand"),
+        ((200, b"[]"), "does not understand.*version"),
     ],
 )
 def test_bad_answers_become_plain_errors(client, service, reply, words):

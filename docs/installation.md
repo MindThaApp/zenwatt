@@ -130,7 +130,8 @@ loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a 
 the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
 It also says which settings stay: values in force now last until a restart, and ZenSMU, LACT and
 CoolerControl go on setting what you saved in them. To stop ZenSMU at start:
-`sudo systemctl disable zensmu-apply.service zensmu-enforce.service`.
+`sudo systemctl disable zensmu-apply.service`, and the same for `zensmu-enforce.service` if you switched
+that on.
 The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to a full commit id to build another.
 It is downloaded and built in a folder only root can change.
 
