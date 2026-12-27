@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import pty
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +14,7 @@ import pytest
 
 SCRIPT = Path(__file__).parents[1] / "install.sh"
 FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrold")
+CARD = ("/usr/bin/lact", "/usr/local/bin/lact", "/etc/os-release")
 REPO = "https://github.com/amkillam/ryzen_smu.git"
 pytestmark = pytest.mark.skipif(
     not (SCRIPT.exists() and shutil.which("bash") and shutil.which("git") and shutil.which("make")),
@@ -31,13 +35,15 @@ class Pc:
             d.mkdir()
         self.log.touch()
         text = SCRIPT.read_text()
-        for real in ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d", *FANS):
+        own = ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d")
+        for real in (*own, *FANS, *CARD):
             text = text.replace(real, str(self.system) + real)
         text = text.replace("/proc/cpuinfo", str(tmp / "cpuinfo"))
         (tmp / "cpuinfo").write_text("AuthenticAMD\n")
         etc = ("etc/modules-load.d", "etc/systemd/system", "etc/sudoers.d", "etc/apt/sources.list.d")
         for d in (*etc, "usr/share/keyrings"):
             (self.system / d).mkdir(parents=True)
+        self.system_is("ubuntu", "26.04")
         (self.app / "install.sh").write_text(text)
         note = f'echo "$(basename "$0") $*" >> {self.log}\n'
         self.tool("sudo", note + 'exec "$@"')
@@ -65,14 +71,27 @@ class Pc:
         (self.bin / name).write_text(f"#!/bin/bash\n{body}\n")
         (self.bin / name).chmod(0o755)
 
-    def run(self, step: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["bash", str(self.app / "install.sh"), step],
-            env={**self.env, **env},
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+    def system_is(self, name: str, version: str) -> None:
+        (self.system / "etc/os-release").write_text(f'ID={name}\nVERSION_ID="{version}"\n')
+
+    def run(self, step: str, keys: str | None = None, **env: str) -> subprocess.CompletedProcess:
+        """*keys* is typed on a keyboard; None: there is no keyboard."""
+        keyboard, theirs = pty.openpty() if keys is not None else (None, subprocess.DEVNULL)
+        try:
+            if keys is not None:
+                os.write(keyboard, keys.encode())
+            return subprocess.run(
+                ["bash", str(self.app / "install.sh"), *step.split()],
+                env={**self.env, **env},
+                stdin=theirs,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        finally:
+            if keys is not None:
+                os.close(keyboard)
+                os.close(theirs)
 
 
 @pytest.fixture
@@ -213,7 +232,7 @@ def test_a_failed_fans_step_is_never_called_running(pc, fault):
     _fans_pc(pc, fault)
     alone = pc.run("fans")
     assert alone.returncode != 0 and "is running" not in alone.stdout
-    every = pc.run("all")  # the other steps are done, so only a warning
+    every = pc.run("all", "y\nn\n")  # the other steps are done, so only a warning
     assert every.returncode == 0 and "is running" not in every.stdout
     assert "CoolerControl was not set up" in every.stderr
     keys, sources = pc.system / "usr/share/keyrings", pc.system / "etc/apt/sources.list.d"
@@ -230,7 +249,7 @@ def test_a_failed_fans_step_keeps_a_package_source_that_was_there(pc):
 
 def test_the_fans_step_says_running_when_it_is(pc):
     _fans_pc(pc, "nothing")
-    r = pc.run("all")
+    r = pc.run("all", "y\nn\n")
     assert r.returncode == 0 and "CoolerControl is running" in r.stdout and "warning" not in r.stderr
     assert (pc.system / "usr/share/keyrings/coolercontrol-archive-keyring.gpg").read_text() == "key\n"
 
@@ -276,7 +295,7 @@ def test_the_full_install_ends_with_what_to_do_before_the_restart(pc, secure_boo
     script.write_text(text.replace('case "${1:-all}" in', skip + 'case "${1:-all}" in'))
     pc.tool("modprobe", f"exit {int(secure_boot)}")
     pc.tool("mokutil", f"echo SecureBoot {'enabled' if secure_boot else 'disabled'}")
-    r = pc.run("all")
+    r = pc.run("all", "y\nn\n")
     assert r.returncode == 0, r.stderr
     end = r.stdout[r.stdout.index("Last steps") :]
     assert ("mokutil --import" in end) is secure_boot
@@ -288,7 +307,167 @@ def test_the_full_install_ends_with_what_to_do_before_the_restart(pc, secure_boo
 
 def test_nothing_is_left_to_do_when_everything_works(pc):
     _fans_pc(pc, "nothing")
-    assert "Last steps" not in pc.run("all").stdout
+    assert "Last steps" not in pc.run("all", "y\nn\n").stdout
+
+
+# --- the two services: always asked ----------------------------------------------
+
+
+def _asked_for_nothing(pc) -> bool:
+    return not any(w in pc.log.read_text() for w in ("sudo", "curl", "apt-get", "enable"))
+
+
+@pytest.mark.parametrize("keys", [None, "n\nn\n", "\n\n", "maybe\nyesterday\n", "\x04\x04"])
+def test_without_a_yes_the_full_install_sets_up_neither_service(pc, keys):
+    _fans_pc(pc, "nothing")
+    r = pc.run("all", keys)
+    assert r.returncode == 0 and "warning" not in r.stderr and _asked_for_nothing(pc)
+    assert "install.sh fans" in r.stdout and "install.sh card" in r.stdout  # how to do it later
+
+
+def test_the_questions_come_before_the_long_work(pc):
+    _fans_pc(pc, "nothing")
+    script = pc.app / "install.sh"
+    script.write_text(script.read_text().replace("install_deps() { :; }", "install_deps() { echo WORK >&2; }"))
+    r = pc.run("all", "n\nn\n")
+    assert r.stderr.index("the fans?") < r.stderr.index("the graphics card?") < r.stderr.index("WORK")
+
+
+def test_a_service_that_is_there_is_not_asked_about(pc):
+    _fans_pc(pc, "nothing")
+    for name in ("coolercontrold", "lact"):
+        (pc.system / "usr/bin").mkdir(exist_ok=True)
+        (pc.system / "usr/bin" / name).write_text("theirs")
+        (pc.system / "usr/bin" / name).chmod(0o755)
+    r = pc.run("all", "")
+    assert r.returncode == 0 and "[y/N]" not in r.stderr and _asked_for_nothing(pc)
+    assert "CoolerControl is already installed" in r.stdout and "LACT is already installed" in r.stdout
+    assert (pc.system / "usr/bin/lact").read_text() == "theirs"
+
+
+# --- LACT, for the graphics card ---------------------------------------------------
+
+
+def _card_pc(pc, fault: str = "nothing") -> None:
+    """The download is a few letters, and the script expects their checksum."""
+    _fans_pc(pc, "nothing")
+    script = pc.app / "install.sh"
+    good = hashlib.sha256(b"package\n").hexdigest()
+    text, found = re.subn(r"\b[0-9a-f]{64}\b", good, script.read_text())
+    assert found == 3
+    script.write_text(text)
+    note = f'echo "$(basename "$0") $*" >> {pc.log}\n'
+    says = "changed" if fault == "checksum" else "package"
+    save = f'while [ "$1" != -o ]; do shift; done; echo {says} > "$2"'
+    pc.tool("curl", note + ("exit 22" if fault == "curl" else save))
+    lact = pc.system / "usr/bin/lact"
+    put = f"mkdir -p {lact.parent}; echo > {lact}; chmod 755 {lact}"
+    result = {"install": "exit 100", "other package": f"{put}; exit 100"}.get(fault, put)
+    look = f'stat -c "%a %n" "$(dirname "$3")" "$3" >> {pc.log}'
+    pc.tool("apt-get", note + f'case "$*" in *.deb) {look}; {result} ;; esac')
+    pc.tool("systemctl", note + f'[ "$1" != "{fault}" ] || exit 1')
+
+
+def _package_folder(pc) -> str:
+    return re.search(r" -o (/tmp/zenwatt-lact\.\w+)/", pc.log.read_text())[1]
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "file"),
+    [
+        ("ubuntu", "24.04", "lact-0.10.2-0.amd64.ubuntu-2404.deb"),
+        ("ubuntu", "26.04", "lact-0.10.2-0.amd64.ubuntu-2604.deb"),
+        ("debian", "13", "lact-0.10.2-0.amd64.debian-13.deb"),
+    ],
+)
+def test_the_card_step_installs_the_package_of_this_system(pc, name, version, file):
+    _card_pc(pc)
+    pc.system_is(name, version)
+    r = pc.run("card", "y\n")
+    log = pc.log.read_text()
+    assert r.returncode == 0, r.stderr
+    assert f"LACT/releases/download/v0.10.2/{file}\n" in log and f"/{file}\n" in log
+    assert "LACT is running" in r.stdout and "systemctl enable --now lactd" in log
+    folder = _package_folder(pc)
+    assert "sudo curl" in log and f"755 {folder}\n644 {folder}/{file}\n" in log  # apt reads it as its own user
+    assert not Path(folder).exists()
+
+
+@pytest.mark.parametrize("fault", ["curl", "checksum", "install", "enable", "is-active"])
+def test_a_failed_card_step_is_never_called_running(pc, fault):
+    _card_pc(pc, fault)
+    r = pc.run("card yes")
+    log = pc.log.read_text()
+    assert r.returncode != 0 and "is running" not in r.stdout
+    assert "error: " in r.stderr or fault == "enable"  # there systemctl itself says why
+    assert not Path(_package_folder(pc)).exists()
+    if fault in ("curl", "checksum"):
+        assert "deb" not in "".join(line for line in log.splitlines() if line.startswith("apt-get"))
+        assert "systemctl" not in log
+    _card_pc(pc, fault)
+    (pc.system / "usr/bin/lact").unlink(missing_ok=True)
+    every = pc.run("all", "n\ny\n")
+    assert every.returncode == 0 and "LACT was not set up" in every.stderr
+
+
+def test_an_apt_error_about_another_package_does_not_stop_the_card_step(pc):
+    _card_pc(pc, "other package")
+    r = pc.run("card yes")
+    assert r.returncode == 0 and "LACT is running" in r.stdout
+
+
+@pytest.mark.parametrize("keys", [None, "n\n", "\n"])
+def test_the_card_step_installs_nothing_without_a_yes(pc, keys):
+    _card_pc(pc)
+    r = pc.run("card", keys)
+    assert r.returncode == 0 and "skipped" in r.stdout and _asked_for_nothing(pc)
+
+
+@pytest.mark.parametrize("where", ["usr/bin/lact", "usr/local/bin/lact"])
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_lact_that_is_there_is_never_replaced(pc, where, runs):
+    _card_pc(pc, "nothing" if runs else "is-active")
+    lact = pc.system / where
+    lact.parent.mkdir(parents=True, exist_ok=True)
+    lact.write_text("theirs")
+    lact.chmod(0o755)
+    r = pc.run("card yes")
+    assert r.returncode == 0 and "already installed" in r.stdout and lact.read_text() == "theirs"
+    assert _asked_for_nothing(pc) and ("systemctl enable --now lactd" in r.stdout) is not runs
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "machine"),
+    [
+        ("ubuntu", "22.04", "amd64"),
+        ("ubuntu", "26.10", "amd64"),
+        ("debian", "12", "amd64"),
+        ("fedora", "44", "amd64"),
+        ("linuxmint", "24.04", "amd64"),
+        ("ubuntu", "26.04", "arm64"),
+    ],
+)
+def test_other_systems_get_the_page_of_lact_and_nothing_else(pc, name, version, machine):
+    _card_pc(pc)
+    pc.system_is(name, version)
+    pc.tool("dpkg", f"echo {machine}")
+    for step, keys in (("card yes", None), ("card", "y\n"), ("all", "n\n")):
+        r = pc.run(step, keys)
+        assert r.returncode == 0 and "https://github.com/ilya-zlobintsev/LACT" in r.stdout
+        assert "graphics card?" not in r.stderr and _asked_for_nothing(pc)
+
+
+def test_uninstall_says_how_to_remove_lact_and_leaves_it(pc):
+    (pc.system / "usr/bin").mkdir()
+    (pc.system / "usr/bin/lact").write_text("")
+    (pc.system / "usr/bin/lact").chmod(0o755)
+    r = pc.run("uninstall")
+    assert "sudo apt remove lact" in r.stdout and "defaults" in r.stdout and _asked_for_nothing(pc)
+
+
+def test_an_unknown_step_names_the_ones_there_are(pc):
+    r = pc.run("crad")
+    assert r.returncode != 0 and " fans, card, uninstall" in r.stderr
 
 
 # --- run again, stopped halfway, after an upgrade of the system ------------------

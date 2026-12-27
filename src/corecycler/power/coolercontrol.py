@@ -11,7 +11,6 @@ import contextlib
 import http.client
 import json
 import os
-import shlex
 import shutil
 from dataclasses import dataclass, field, replace
 from http import HTTPStatus
@@ -159,12 +158,6 @@ class Temp:
     @property
     def key(self) -> tuple[str, str]:
         return self.device, self.name
-
-
-def install_command() -> str:
-    """The installer step that adds CoolerControl, or an empty string outside a source folder."""
-    script = Path(__file__).resolve().parents[3] / "install.sh"
-    return f"{shlex.quote(str(script))} fans" if script.is_file() else ""
 
 
 def token_path() -> Path:

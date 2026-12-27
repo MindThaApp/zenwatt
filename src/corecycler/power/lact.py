@@ -30,7 +30,7 @@ FAN_AUTO, FAN_STATIC, FAN_CURVE = "auto", "static", "curve"
 PAGE = "https://github.com/ilya-zlobintsev/LACT"
 NOT_INSTALLED = (
     "LACT is not installed. It controls the graphics card; the rest of ZenWatt works without it.\n"
-    f"Get it from its own page: {PAGE}"
+    f"On Ubuntu 24.04, Ubuntu 26.04 and Debian 13 ZenWatt's installer can add it. Its own page: {PAGE}"
 )
 NOT_RUNNING = "LACT is installed but its service is not running."
 START_COMMAND = "sudo systemctl enable --now lactd"
@@ -133,7 +133,7 @@ class LactClient:
         except (FileNotFoundError, ConnectionRefusedError):
             if shutil.which("lact"):
                 raise LactUnavailable(NOT_RUNNING, START_COMMAND) from None
-            raise LactUnavailable(NOT_INSTALLED) from None
+            raise LactUnavailable(NOT_INSTALLED, service_state.install_command("card")) from None
         except PermissionError:
             raise LactUnavailable(NOT_ALLOWED) from None
         except OSError as e:

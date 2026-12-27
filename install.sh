@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Install ZenWatt on Ubuntu, Debian and derivatives. Safe to run again: it skips what is done.
 #
-#   ./install.sh            everything below, in order
+#   ./install.sh            everything below, in order; asks before it adds CoolerControl or LACT
 #   ./install.sh deps       system packages, with the stress tests ZenWatt runs
 #   ./install.sh smu        ryzen_smu kernel driver (Curve Optimizer on AMD Ryzen)
 #   ./install.sh app        ZenWatt itself, with its app menu entry
 #   ./install.sh cores      let your login lock a stress test to one core
 #   ./install.sh fans       CoolerControl, for the CPU and case fans
+#   ./install.sh card       LACT, for the graphics card (asks first; "card yes" does not)
 #   ./install.sh uninstall  remove ZenWatt's hardware access, boot services, app menu entry and command
 set -euo pipefail
 
@@ -22,6 +23,8 @@ SMU_REF="${RYZEN_SMU_REF:-d2983668300dd2a598e5a7dc40e71ce0678cc270}"
 FANS_REPO="https://apt.coolercontrol.org"
 FANS_KEY="/usr/share/keyrings/coolercontrol-archive-keyring.gpg"
 FANS_LIST="/etc/apt/sources.list.d/coolercontrol.sources"
+CARD_VERSION="0.10.2"
+CARD_PAGE="https://github.com/ilya-zlobintsev/LACT"
 SMU_CONF="/etc/modules-load.d/ryzen_smu.conf"
 ADMIN_HELPER="/usr/local/lib/zenwatt/zenwatt-admin"
 CORES_CONF="/etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
@@ -34,6 +37,14 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
+}
+
+# ask QUESTION: true only after a typed yes. Without a keyboard nobody can answer, so that is a no.
+ask() {
+  local answer=
+  [ -t 0 ] || return 1
+  read -r -p "$1 [y/N] " answer || echo >&2
+  [[ "${answer,,}" == y || "${answer,,}" == yes ]]
 }
 
 # unfinished FILE TEXT: FILE is not there, or holds TEXT or only the start of it, from a run that was stopped.
@@ -370,6 +381,67 @@ install_fans() {
   say "CoolerControl is running. It changes no fan until you set one. Open ZenWatt's Fans tab to connect it."
 }
 
+lact_there() { [ -x /usr/bin/lact ] || [ -x /usr/local/bin/lact ]; }
+
+# The package of LACT made for this system and its checksum. They are tied to one version of one system.
+card_package() {
+  local system
+  [ "$(dpkg --print-architecture 2>/dev/null)" = amd64 ] || return 1
+  system="$(. /etc/os-release && echo "${ID:-} ${VERSION_ID:-}")" || return 1
+  case "$system" in
+  "ubuntu 24.04") echo "ubuntu-2404 ee198a2582b851a746ce872200616dd9467f1b21d15986b86ec9a62f22d02b9d" ;;
+  "ubuntu 26.04") echo "ubuntu-2604 7a71355c90f19050cb994996e9d771c7d82b2a0345eef1bac3c0524871a7f7e3" ;;
+  "debian 13") echo "debian-13 899efdf0d0259119cc1f39e99c8427facd8888f8a99af57a1fd600b0d1e2c5a0" ;;
+  *) return 1 ;;
+  esac
+}
+
+# Like the driver: in a folder only root can change, so that what was checked is what gets installed.
+get_lact() (
+  file="lact-$CARD_VERSION-0.amd64.$1.deb"
+  dir="$(sudo mktemp -d /tmp/zenwatt-lact.XXXXXXXXXX)"
+  [[ "$dir" == /tmp/zenwatt-lact.* ]] || die "could not make a download folder"
+  trap 'sudo rm -rf -- "$dir"' EXIT
+  sudo curl -fsSL -o "$dir/$file" "$CARD_PAGE/releases/download/v$CARD_VERSION/$file" ||
+    die "LACT could not be downloaded"
+  echo "$2  $dir/$file" | sudo sha256sum --check --status ||
+    die "the LACT download is not the expected file, so it was not installed"
+  sudo chmod 755 "$dir" # apt reads it as a user of its own
+  sudo chmod 644 "$dir/$file"
+  # apt reports an error too when a package of another program is only half installed.
+  sudo apt-get install -y "$dir/$file" || lact_there || die "LACT could not be installed; see the messages above"
+)
+
+# install_card [yes]: with "yes" the question was answered already.
+install_card() {
+  local package
+  if lact_there; then
+    say "LACT is already installed. It is left as it is."
+    systemctl is-active --quiet lactd ||
+      echo "Its service is not running. To start it: sudo systemctl enable --now lactd"
+    return
+  fi
+  if ! package="$(card_package)"; then
+    say "LACT, for the graphics card, has no package for this system that ZenWatt was tested with."
+    echo "Its own page says how to install it: $CARD_PAGE"
+    return
+  fi
+  if [ "${1:-}" != yes ] && ! ask "Set up LACT for the graphics card?"; then
+    say "LACT, for the graphics card, skipped. To set it up later: $APP_DIR/install.sh card"
+    return
+  fi
+  say "LACT for the graphics card (asks for your password)"
+  drop_half_source
+  sudo apt-get update || true
+  sudo apt-get install -y curl ca-certificates || true # without curl, the download below says so
+  # shellcheck disable=SC2086 # the name and the checksum
+  get_lact $package
+  sudo systemctl enable --now lactd
+  systemctl is-active --quiet lactd || die "LACT is installed but does not run. See: systemctl status lactd"
+  say "LACT is running. It changes nothing on the card until you do, on ZenWatt's Graphics card tab."
+  echo "It gets no updates with the system. New versions: $CARD_PAGE/releases"
+}
+
 uninstall_app() {
   local told=
   # First, while its program is still here: root helpers, rules and boot services.
@@ -406,18 +478,36 @@ uninstall_app() {
   if [ -x /usr/bin/coolercontrold ]; then
     echo "So is CoolerControl. Set your fans to automatic first, then: sudo apt remove coolercontrol coolercontrold"
   fi
+  if lact_there; then
+    echo "So is LACT. Set the graphics card back to its defaults first, then: sudo apt remove lact"
+  fi
 }
 
 [ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed"
 
 case "${1:-all}" in
 all)
+  # Asked before the long work, so that nobody has to wait for the questions.
+  fans=yes card=yes
+  if [ ! -x /usr/bin/coolercontrold ]; then ask "Set up CoolerControl for the fans?" || fans=; fi
+  if ! lact_there && card_package >/dev/null; then ask "Set up LACT for the graphics card?" || card=; fi
   install_deps
   install_smu
   install_app
   install_cores
-  # On its own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
-  bash "$APP_DIR/install.sh" fans || warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
+  # On their own, so that any step that fails there stops it but not the rest (bash ignores -e left of ||).
+  if [ -n "$fans" ]; then
+    bash "$APP_DIR/install.sh" fans ||
+      warn "CoolerControl was not set up. ZenWatt works without it, apart from the Fans tab."
+  else
+    say "CoolerControl, for the fans, skipped. To set it up later: $APP_DIR/install.sh fans"
+  fi
+  if [ -n "$card" ]; then
+    bash "$APP_DIR/install.sh" card yes ||
+      warn "LACT was not set up. ZenWatt works without it, apart from the Graphics card tab."
+  else
+    say "LACT, for the graphics card, skipped. To set it up later: $APP_DIR/install.sh card"
+  fi
   last_steps
   ;;
 deps) install_deps ;;
@@ -425,6 +515,7 @@ smu) install_smu ;;
 app) install_app ;;
 cores) install_cores ;;
 fans) install_fans ;;
+card) install_card "${2:-}" ;;
 uninstall) uninstall_app ;;
-*) die "unknown step '$1' (use: deps, smu, app, cores, fans, uninstall, or nothing for everything)" ;;
+*) die "unknown step '$1' (use: deps, smu, app, cores, fans, card, uninstall, or nothing for everything)" ;;
 esac

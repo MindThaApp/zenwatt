@@ -561,7 +561,7 @@ def test_a_stopped_lact_offers_its_start_command(tab, tmp_path, monkeypatch):
     assert tab.command_row.copy_btn.text() == "Copied"
     monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
     _read_again(tab)
-    assert tab.message.text() == lact.NOT_INSTALLED and tab.command_row.isHidden()
+    assert tab.message.text() == lact.NOT_INSTALLED and tab.command_row.command.text().endswith("install.sh card")
 
 
 def test_an_outage_does_not_repeat_what_was_said_about_the_last_one(tab, daemon, tmp_path):

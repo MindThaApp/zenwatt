@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 
 OLDER, TESTED, NEWER, UNKNOWN = "older", "tested", "newer", "unknown"
+
+
+def install_command(step: str) -> str:
+    """The step of install.sh that adds a service, or an empty string outside a source folder."""
+    script = Path(__file__).resolve().parents[3] / "install.sh"
+    return f"{shlex.quote(str(script))} {step}" if script.is_file() else ""
 
 
 def compare(version: object, tested: tuple[int, int]) -> str:

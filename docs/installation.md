@@ -125,8 +125,9 @@ git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
 
 Run `install.sh` as your normal user. It installs the system packages, builds
 [ryzen_smu](https://github.com/amkillam/ryzen_smu) through DKMS so kernel updates rebuild it,
-loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
-(`install.sh deps` first, then `smu`, `app`, `cores`, `fans`), and `install.sh uninstall` removes hardware access,
+loads it at boot, and adds ZenWatt to the app menu. It first asks whether to add CoolerControl for the
+fans and LACT for the graphics card; without a yes, or without a keyboard, it adds neither. The steps also run one at a time
+(`install.sh deps` first, then `smu`, `app`, `cores`, `fans`, `card`), and `install.sh uninstall` removes hardware access,
 the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
 It also says which settings stay: values in force now last until a restart, and ZenSMU, LACT and
 CoolerControl go on setting what you saved in them. To stop ZenSMU at start:
@@ -177,9 +178,13 @@ Graphics card tab instead; set each fan in one place only.
 
 ### Graphics card (LACT) and power limits (ZenSMU)
 
-Both are optional and installed separately; without them only their own pages stop.
+Both are optional; without them only their own pages stop.
 
-- **Graphics card tab:** install [LACT](https://github.com/ilya-zlobintsev/LACT) and start its service. If the
+- **Graphics card tab:** `install.sh card` installs [LACT](https://github.com/ilya-zlobintsev/LACT) on 64-bit
+  Ubuntu 24.04, Ubuntu 26.04 and Debian 13, after asking. It takes one tested version from LACT's own releases
+  and checks the file before installing it. A LACT that is there already stays as it is. On other systems, follow
+  LACT's page. LACT gets no updates with the system. The step changes no value of the card and does not
+  switch on overclocking support. If the
   tab says your user may not use it, set `daemon.admin_user` to your user name in
   `/etc/lact/config.yaml` and restart `lactd`. Settings you keep are saved in LACT, so they return
   after sleep and a restart, also when ZenWatt is closed or removed.

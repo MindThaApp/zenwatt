@@ -32,6 +32,13 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - A token that gets write access in CoolerControl unlocks the Fans page by itself.
 - A locked page says when edits are not in force, and why a change was not applied.
 
+### Added (2026-12-27 installer: LACT, and questions first)
+
+- `install.sh card` installs LACT for the graphics card on Ubuntu 24.04, Ubuntu 26.04
+  and Debian 13, after checking the download. It never replaces a LACT that is there.
+- The full install asks before it adds CoolerControl or LACT, and adds neither
+  without a keyboard. `install.sh uninstall` says how to remove LACT.
+
 ### Added (2026-12-27 what the services really do)
 
 - The Fans and Graphics card pages say when CoolerControl or LACT is too old or

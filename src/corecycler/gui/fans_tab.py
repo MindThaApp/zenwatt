@@ -465,7 +465,7 @@ class FansTab(ServicePage):
             self.message.setText(text)
         self.message.show()
         self.content.hide()
-        command = {cc.NOT_INSTALLED: cc.install_command(), cc.NOT_RUNNING: cc.START_COMMAND}.get(self._state, "")
+        command = {cc.NOT_INSTALLED: service_state.install_command("fans"), cc.NOT_RUNNING: cc.START_COMMAND}.get(self._state, "")
         self.command_row.show_command(command)
         self.connect_box.setVisible(self._state == cc.NO_TOKEN)
         self.connect_open_btn.setVisible(shutil.which("coolercontrol") is not None)

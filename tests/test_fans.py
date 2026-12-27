@@ -317,9 +317,9 @@ def test_the_token_file_is_private_and_replaces_the_old_one(monkeypatch, tmp_pat
 
 
 def test_the_install_command_names_the_real_script(monkeypatch, tmp_path):
-    assert cc.install_command().endswith("install.sh fans")
-    monkeypatch.setattr(cc, "__file__", str(tmp_path / "a" / "b" / "c" / "x.py"))
-    assert cc.install_command() == ""
+    assert service_state.install_command("fans").endswith("install.sh fans")
+    monkeypatch.setattr(service_state, "__file__", str(tmp_path / "a" / "b" / "c" / "x.py"))
+    assert service_state.install_command("fans") == ""
 
 
 # -- page -------------------------------------------------------------------

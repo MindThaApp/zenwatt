@@ -122,6 +122,7 @@ The script asks for your password when it needs it, and runs five steps. You can
 | `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
 | `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
 | `~/zenwatt/install.sh fans` | CoolerControl, for the Fans tab |
+| `~/zenwatt/install.sh card` | LACT, for the Graphics card tab; asks first |
 | `~/zenwatt/install.sh uninstall` | Nothing. Removes hardware access, the boot services, the menu entry and the `zenwatt` command |
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
