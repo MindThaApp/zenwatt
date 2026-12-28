@@ -14,6 +14,28 @@ Not affiliated with or endorsed by AMD. Ryzen is a trademark of Advanced Micro D
 
 Per-core CPU stability testing and AMD PBO Curve Optimizer tuning for Linux -- a graphical tool that stress-tests one core at a time at full single-threaded boost, optionally reads and writes per-core Curve Optimizer offsets via the AMD SMU, and includes an **automatic crash-safe tuner** that searches each core's most aggressive stable undervolt for you. A Linux counterpart to [CoreCycler](https://github.com/sp00n/corecycler) (Windows).
 
+## Install on Ubuntu or Debian
+
+For Ubuntu 24.04, Debian 13 or later. Open a terminal and run these three lines, one at a time, as your normal
+user (no `sudo` in front of the last two). Your password is asked for when it is needed.
+
+```bash
+sudo apt update && sudo apt install -y git
+```
+
+```bash
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+```
+
+```bash
+~/zenwatt/install.sh
+```
+
+Then do what the script lists at its end, if anything, in that order (with Secure Boot that can be a signing key to
+enroll, then a restart). Open **ZenWatt** from your app menu.
+What each step installs, updating and uninstalling: [Installation](#ubuntu-and-debian). NixOS and other distros:
+[further down](#nixos-and-other-distros).
+
 > **Status:** actively developed and tested on an **AMD Ryzen 9 9950X3D** (Zen 5, dual-CCD X3D, AM5). Other AMD Ryzen processors (Zen 2-5) should work but are less thoroughly tested; Intel CPUs are supported for stress testing only (no Curve Optimizer). Found a problem on other hardware? [Open an issue](https://github.com/MindThaApp/zenwatt/issues) with your CPU model.
 
 ## Windows version (beta)
@@ -88,17 +110,7 @@ Read this before using the Curve Optimizer features. Full scope in [SECURITY.md]
 
 ### Ubuntu and Debian
 
-Needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later). Run `install.sh` as your normal
-user, without `sudo`. The first line is there because a new Ubuntu has no `git`:
-
-```bash
-sudo apt update && sudo apt install -y git
-git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
-~/zenwatt/install.sh
-```
-
-Do what the script lists at its end, in that order: with Secure Boot that can be a signing key to enroll, then a
-restart. Until the restart the per-core tests refuse to start. Then open **ZenWatt** from your app menu.
+Start with the three steps in [Install on Ubuntu or Debian](#install-on-ubuntu-or-debian).
 
 The script asks for your password when it needs it, and runs five steps. You can also run them one at a time,
 `deps` first:
