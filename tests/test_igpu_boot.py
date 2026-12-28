@@ -1,6 +1,7 @@
 import os
 import stat
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -380,8 +381,6 @@ def test_follow_does_nothing_without_a_startup_cap(tmp_path):
 
 
 def test_set_target_as_user_uses_the_password_free_helper(monkeypatch):
-    from pathlib import Path
-
     from corecycler import access
 
     monkeypatch.setattr(igpu_boot.os, "geteuid", lambda: 1000)
@@ -396,8 +395,6 @@ def test_set_target_as_user_uses_the_password_free_helper(monkeypatch):
 
 
 def test_set_target_old_helper_asks_for_the_update(monkeypatch):
-    from pathlib import Path
-
     from corecycler import access
 
     monkeypatch.setattr(igpu_boot.os, "geteuid", lambda: 1000)
@@ -413,8 +410,6 @@ def test_set_target_old_helper_asks_for_the_update(monkeypatch):
 
 
 def test_set_target_without_access_runs_nothing(monkeypatch):
-    from pathlib import Path
-
     from corecycler import access
 
     monkeypatch.setattr(igpu_boot.os, "geteuid", lambda: 1000)
@@ -440,4 +435,102 @@ def test_header_says_the_target_follows_the_applied_profile():
     text, _ = igpu_boot.enforced_text(igpu_boot.BootStatus(True, 2650, 5, "auto"))
     assert text.startswith("Enforced at boot, after sleep and every 5 min: automatic (follows")
     text, conflict = igpu_boot.enforced_text(igpu_boot.BootStatus(True, 2650, 5, 2750, True), 2800)
-    assert "paused while values are tried" in text and not conflict
+    assert "re-check is paused until the next Apply" in text and not conflict
+
+
+# -- an older helper's boot script takes the first AMD card --------------------
+
+
+def _installed(monkeypatch, version, current=False, complete=True):
+    from corecycler import access
+
+    monkeypatch.setattr(igpu_boot.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(access, "use_helper", lambda root=None: Path("/usr/local/lib/zenwatt/zenwatt-hw"))
+    state = SimpleNamespace(helper_installed=complete, helper_current=current, installed_version=version)
+    monkeypatch.setattr(access, "detect", lambda: state)
+
+
+@pytest.mark.parametrize(
+    ("version", "complete", "says"),
+    [
+        (2, True, "is an older version"),
+        (6, True, "is an older version"),
+        (None, True, "cannot tell which version"),
+        (None, False, "setup is not complete"),
+    ],
+)
+def test_no_boot_limit_through_a_helper_that_can_take_the_wrong_card(monkeypatch, version, complete, says):
+    _installed(monkeypatch, version, complete=complete)
+    run = Runner()
+    for minutes in (5, 0):
+        ok, text = IgpuBoot(Path("/"), run).enable(2400, minutes)
+        assert not ok and says in text and text in igpu_boot.CARD_REFUSALS
+    assert run.calls == []
+
+
+def test_no_boot_limit_when_the_installed_helper_cannot_be_read(monkeypatch):
+    from corecycler import access
+
+    _installed(monkeypatch, 8)
+    monkeypatch.setattr(access, "detect", lambda: 1 / 0)
+    assert "cannot tell which version" in IgpuBoot(Path("/"), Runner()).card_refusal()
+
+
+@pytest.mark.parametrize(("version", "current"), [(7, False), (8, False), (99, False), (None, True)])
+def test_helpers_that_know_the_right_card_are_used(monkeypatch, version, current):
+    _installed(monkeypatch, version, current)
+    assert IgpuBoot(Path("/"), Runner()).card_refusal() == ""
+
+
+def test_as_root_the_apps_own_script_is_used(tmp_path, monkeypatch):
+    _installed(monkeypatch, 5)
+    assert igpu_boot.WRONG_CARD == IgpuBoot(Path("/"), Runner()).card_refusal()
+    monkeypatch.setattr(igpu_boot.os, "geteuid", lambda: 0)
+    assert IgpuBoot(Path("/"), Runner()).card_refusal() == ""
+    assert IgpuBoot(tmp_path, Runner()).card_refusal() == ""
+
+
+@pytest.mark.parametrize("card_first", [True, False])
+@pytest.mark.parametrize("offsets", [True, False])
+def test_the_boot_script_leaves_a_separate_card_alone(tmp_path, card_first, offsets):
+    """Versions 2 to 6 limited, or reset, the separate card when it came first."""
+    clocks = "OD_SCLK:\n0: 600Mhz\n1: 2200Mhz\nOD_RANGE:\nSCLK: 200Mhz 3500Mhz\n"
+    own = make(tmp_path / "sys/class/drm", "card1" if card_first else "card0")
+    card = make(tmp_path / "sys/class/drm", "card0" if card_first else "card1")
+    for dev in (own, card):
+        (dev / "pp_od_clk_voltage").write_text(clocks)
+    if offsets:
+        (card / "pp_od_clk_voltage").write_text("OD_SCLK_OFFSET:\n0Mhz\nOD_RANGE:\nSCLK_OFFSET: -500Mhz 1000Mhz\n")
+    (card / "board_info").write_text("x")
+    (own / "gpu_metrics").write_bytes(b"\x08\x01\x03\x00")
+    (card / "gpu_metrics").write_bytes(b"\x08\x00\x01\x03")
+    before = {f: f.read_text() for f in card.iterdir() if f.is_file() and f.name != "gpu_metrics"}
+    conf = tmp_path / "etc/corecycler/igpu-clock.conf"
+    conf.parent.mkdir(parents=True)
+    conf.write_text(f"{MARKER}\nMAX_MHZ=2400\n")
+    env = {"PATH": os.environ["PATH"], "CORECYCLER_WAIT": "0"}
+    env |= {f"CORECYCLER_{n}_ROOT": str(tmp_path) for n in ("SYSFS", "ETC", "RUN")}
+    assert subprocess.run(["sh", "-c", APPLY_SCRIPT], env=env, capture_output=True).returncode == 0
+    assert {f: f.read_text() for f in before} == before
+    assert (own / "pp_od_clk_voltage").read_text() != clocks
+
+
+@pytest.mark.parametrize(("extras", "refused"), [((True, 2400), True), ((True, None), False), ((False, None), False)])
+def test_use_at_boot_stops_before_anything_is_written(tmp_path, extras, refused):
+    from unittest.mock import MagicMock
+
+    from corecycler.power import zenwatt_profile as zp
+
+    toml = tmp_path / "p.toml"
+    toml.write_text("")
+    igpu, clocks = MagicMock(), MagicMock()
+    igpu.card_refusal.return_value = igpu_boot.WRONG_CARD
+    clocks.helper_too_old.return_value = False
+    persist = MagicMock(return_value=(True, "ok"))
+    ex = zp.Extras(igpu_set=extras[0], igpu_max_mhz=extras[1])
+    zp.sidecar_path(toml).write_text(zp.sidecar_text(ex))
+    res = zp.set_boot(toml, persist, igpu, clocks, MagicMock())
+    assert (res.failed == ("Hardware access", igpu_boot.WRONG_CARD)) is refused
+    if refused:
+        for unused in (persist, igpu.enable, igpu.disable, clocks.enable):
+            unused.assert_not_called()

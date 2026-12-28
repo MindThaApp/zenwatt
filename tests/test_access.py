@@ -590,6 +590,58 @@ class TestInstall:
             h.install("alice", tmp_path, Runner())
         assert rule.read_text() == "# someone else's rule\n"
 
+    def test_a_refused_install_changes_nothing(self, tmp_path, fake_group):
+        rules = tmp_path / h.POLKIT_RULES  # the last file written
+        rules.parent.mkdir(parents=True)
+        rules.write_text("// local\n")
+        run = Runner()
+        with pytest.raises(h.HelperError, match="nothing was set up"):
+            h.install("alice", tmp_path, run)
+        assert run.calls == [] and not (tmp_path / h.UDEV_RULE).exists()
+
+    @pytest.mark.parametrize("earlier", [False, True])
+    def test_a_refused_first_install_takes_its_programs_along(self, tmp_path, fake_group, earlier):
+        for name in h.PROGRAMS:  # put there just before by the setup
+            h.write_owned(tmp_path / h.LIB_DIR / name, f"# {h.MARKER}\n")
+        if earlier:  # an update of a setup that works: its programs stay
+            h.write_owned(tmp_path / h.UDEV_RULE, h.UDEV_RULE_TEXT)
+        rules = tmp_path / h.POLKIT_RULES
+        rules.parent.mkdir(parents=True)
+        rules.write_text("// local\n")
+        with pytest.raises(h.HelperError, match="nothing was set up"):
+            h.install("alice", tmp_path, Runner())
+        assert (tmp_path / h.LIB_DIR).exists() is earlier and rules.read_text() == "// local\n"
+
+    def _boot_services(self, root):
+        for rel in (*(f"{h.UNIT_DIR}/{u}" for u in h.APP_UNITS), *h.APP_FILES, h.PANIC_SUDOERS, h.IGPU_TARGET):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(f"{h.APP_MARKER}\n")
+
+    def test_uninstall_leaves_no_boot_service_behind(self, tmp_path, fake_group):
+        self._boot_services(tmp_path)
+        foreign = tmp_path / h.UNIT_DIR / h.IGPU_UNIT
+        foreign.write_text("[Unit]\nDescription=mine\n")
+        for name in h.PROGRAMS:
+            h.write_owned(tmp_path / h.LIB_DIR / name, f"# {h.MARKER}\n")
+        run = Runner({("gpasswd",): (1, "", "database locked")})
+        with patch.object(h.os, "chown"):
+            done = h.uninstall("alice", tmp_path, run)
+        assert [p.name for p in (tmp_path / h.UNIT_DIR).iterdir()] == [h.IGPU_UNIT]  # not ours: left alone
+        assert ["systemctl", "disable", "--now", h.IGPU_UNIT] not in run.calls
+        assert ["systemctl", "disable", "--now", h.TUNER_UNIT] in run.calls
+        assert not (tmp_path / "etc/corecycler").exists() and not (tmp_path / h.IGPU_SCRIPT).parent.exists()
+        assert not (tmp_path / h.PANIC_SUDOERS).exists() and not (tmp_path / h.IGPU_TARGET).exists()
+        assert not (tmp_path / h.LIB_DIR).exists()  # also when the group could not be changed
+        assert any("database locked" in line for line in done)
+
+    def test_the_unit_list_covers_everything_the_app_installs(self):
+        made = {
+            *h.cpu_clock_units("alice", "/usr/bin/python3", "/opt/app/src"),
+            *(Path(rel).name for rel, _, _ in h.render("igpu", ["2600", "5"])),
+            h.TUNER_UNIT,
+        }
+        assert made <= {*h.APP_UNITS, *(Path(f).name for f in h.APP_FILES)}
+
     def test_uninstall_restores_and_removes_only_ours(self, tmp_path, fake_group):
         _sysfs(tmp_path)
         h.install("alice", tmp_path, Runner())
@@ -771,6 +823,9 @@ def _install_fake_helper(root: Path, data: bytes) -> None:
     for name, role in h.PROGRAMS.items():
         (lib / name).write_bytes(data + h.role_line(role))
         (lib / name).chmod(0o755)
+    for rel in h.SETUP_FILES:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("")
 
 
 class TestDetect:
@@ -798,7 +853,26 @@ class TestDetect:
     def test_other_helper_version_still_works_and_is_only_offered(self, tmp_path, monkeypatch):
         _install_fake_helper(tmp_path, b"old helper")
         st = self._detect(tmp_path, monkeypatch, sha=hashlib.sha256(b"new").hexdigest(), in_process=True)
-        assert st.ready and st.update_available and "update available" in st.summary
+        assert st.ready and st.update_available and "(another helper version is installed)" in st.summary
+        monkeypatch.setattr(access, "source_protected", lambda: True)
+        assert "(helper update available)" in st.summary
+
+    def test_the_installed_version_is_read_from_the_helper_itself(self, tmp_path, monkeypatch):
+        for n, (text, version, newer) in enumerate([(b"5", 5, False), (b"99", 99, True), (b"new", None, False)]):
+            _install_fake_helper(tmp_path / str(n), b"# helper\nHELPER_VERSION = " + text + b"\n")
+            st = self._detect(tmp_path / str(n), monkeypatch, in_process=True)
+            assert (st.installed_version, st.installed_newer) == (version, newer)
+
+    def test_a_setup_that_stopped_halfway_is_not_ready(self, tmp_path, monkeypatch):
+        _install_fake_helper(tmp_path, b"helper")
+        assert self._detect(tmp_path, monkeypatch, in_process=True).ready
+        folder = (tmp_path / h.POLKIT_RULES).parent
+        folder.chmod(0o000)  # a folder only polkit can look into: not a missing file
+        assert self._detect(tmp_path, monkeypatch, in_process=True).ready
+        folder.chmod(0o755)
+        (tmp_path / h.POLKIT_RULES).unlink()
+        st = self._detect(tmp_path, monkeypatch, in_process=True)
+        assert not st.ready and not st.setup_done and "not set up" in st.summary
 
     def test_writable_or_incomplete_helper_is_not_trusted(self, tmp_path):
         _install_fake_helper(tmp_path, b"h")
@@ -879,6 +953,78 @@ class TestSetupFlow:
         assert setup.run_uninstall(run) == (True, "removed")
         assert run.calls == [["pkexec", ADMIN, "uninstall"]]
 
+    def test_an_older_helper_removes_the_boot_services_first(self, tmp_path, monkeypatch):
+        TestInstall()._boot_services(tmp_path)
+        monkeypatch.setattr(access, "installed_helper", lambda *a: Path(HW))
+        monkeypatch.setattr(access, "installed_sha256", lambda *a: "older")
+        run = Runner(default=(0, "removed", ""))
+        assert setup.run_uninstall(run, tmp_path)[0]
+        assert run.calls == [["pkexec", ADMIN, "batch"], ["pkexec", ADMIN, "uninstall"]]
+        ran = []
+        with patch.object(h, "find_tool", return_value="systemctl"):
+            h.cmd_batch(run.inputs[0].encode(), tmp_path, "alice", run=lambda a, **k: ran.append(a) or Runner()(a))
+        assert ["systemctl", "disable", "--now", h.TUNER_UNIT] in ran
+        assert not list((tmp_path / h.UNIT_DIR).iterdir()) and not (tmp_path / h.BOOT_CONF).exists()
+        TestInstall()._boot_services(tmp_path)
+        run = Runner(default=(126, "", "cancelled"))
+        ok, msg = setup.run_uninstall(run, tmp_path)
+        assert not ok and "cancelled" in msg and len(run.calls) == 1
+
+    def test_the_first_helpers_get_one_command_at_a_time(self, tmp_path, monkeypatch):
+        TestInstall()._boot_services(tmp_path)
+        own = tmp_path / h.UNIT_DIR / h.TUNER_UNIT
+        own.write_text("[Unit]\nDescription=somebody else's\n")
+        monkeypatch.setattr(access, "installed_helper", lambda *a: Path(HW))
+        monkeypatch.setattr(access, "installed_sha256", lambda *a: "older")
+        refused = (1, "", "zenwatt-helper: command not allowed for admin: batch")
+        run = Runner({("pkexec", ADMIN, "batch"): refused}, default=(0, "removed", ""))
+        assert setup.run_uninstall(run, tmp_path) == (True, "removed")
+        assert run.calls[-1] == ["pkexec", ADMIN, "uninstall"]
+        sent = [c[2:] for c in run.calls[1:-1]]
+        assert {c[0] for c in sent} == {"systemctl", "system-remove"}
+        assert not any(h.TUNER_UNIT in arg for c in sent for arg in c)  # not ours: left alone
+        run = Runner({("pkexec", ADMIN, "batch"): refused}, default=(1, "", "no"))
+        ok, msg = setup.run_uninstall(run, tmp_path)
+        assert not ok and "nothing else was: no" in msg and len(run.calls) == 2
+
+    def test_a_helper_between_the_two_leaves_out_what_it_does_not_know(self, tmp_path, monkeypatch):
+        TestInstall()._boot_services(tmp_path)
+        monkeypatch.setattr(access, "installed_helper", lambda *a: Path(HW))
+        monkeypatch.setattr(access, "installed_sha256", lambda *a: "older")
+        sent = []
+
+        def run(argv, **kw):
+            text = kw.get("input") or ""
+            sent.append((argv[2], text))
+            refused = "igpu-target-clear" in text
+            err = "zenwatt-helper: command not allowed in a batch: igpu-target-clear" if refused else ""
+            return subprocess.CompletedProcess(argv, int(refused), "" if refused else "removed", err)
+
+        assert setup.run_uninstall(run, tmp_path) == (True, "removed")
+        assert [c for c, _ in sent] == ["batch", "batch", "uninstall"]
+        assert sent[1][1] and sent[0][1].startswith(sent[1][1])
+
+    def test_a_helper_changed_after_it_was_shown_is_refused(self, monkeypatch):
+        monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
+        run = Runner()
+        ok, msg = setup.run_setup(run, which=lambda n: "/usr/bin/" + n, expected_sha="0" * 64)
+        assert not ok and "changed after" in msg and run.calls == []
+
+    def test_the_command_line_shows_what_it_installs(self, monkeypatch, capsys):
+        from corecycler import cli
+
+        seen = {}
+        monkeypatch.setattr(setup, "run_setup", lambda **kw: seen.update(kw) or (True, "ok"))
+        monkeypatch.setattr(setup, "run_uninstall", lambda: (False, "no helper"))
+        monkeypatch.setattr(access, "source_protected", lambda: False)
+        assert cli.cmd_access(["setup"]) == 0 and cli.cmd_access(["remove"]) == cli.EXIT_REFUSED
+        out = capsys.readouterr().out
+        assert seen == {"expected_sha": access.helper_sha256()} and access.helper_sha256() in out
+        assert setup.UNPROTECTED_NOTE in out
+        monkeypatch.setattr(access, "source_protected", lambda: True)
+        cli.cmd_access(["setup"])
+        assert setup.UNPROTECTED_NOTE not in capsys.readouterr().out
+
     def test_restart_uses_sg(self, monkeypatch):
         monkeypatch.delenv("APPIMAGE", raising=False)
         monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/sg")
@@ -942,6 +1088,7 @@ class TestRouting:
         from corecycler.power.igpu_boot import IgpuBoot
 
         monkeypatch.setattr(os, "geteuid", lambda: 1000)
+        monkeypatch.setattr(IgpuBoot, "card_refusal", lambda _s: "")  # else the helper of this PC decides
         run = Runner({("pkexec",): (0, "", "")}, default=(1, "", ""))
         ok, msg = IgpuBoot(Path("/"), run=run).enable(2400, 5)
         assert ok, msg
@@ -1050,6 +1197,22 @@ class TestDialog:
         assert calls == [1] and dlg.result_ok
         assert dlg.setup_btn.text() == "Restart ZenWatt" and "next login" in dlg._intro.text()
 
+    def test_set_up_installs_only_the_copy_that_was_shown(self, app, monkeypatch, tmp_path):
+        source = tmp_path / "helper.py"
+        source.write_text("first")
+        monkeypatch.setattr(access, "HELPER_SOURCE", source)
+        monkeypatch.setattr(setup, "missing_tools", lambda *a: [])
+        started = MagicMock()
+        monkeypatch.setattr(setup.subprocess, "run", started)
+        dlg = ad.AccessSetupDialog(_state(), background=False)
+        assert setup.UNPROTECTED_NOTE in dlg._source.text()
+        monkeypatch.setattr(access, "source_protected", lambda: True)
+        assert setup.UNPROTECTED_NOTE not in ad.source_text()
+        source.write_text("swapped while the window was open")
+        dlg.setup_btn.click()
+        started.assert_not_called()
+        assert not dlg.result_ok and "changed after" in dlg._status.text()
+
     def test_failed_setup_stays_read_only(self, app):
         dlg = ad.AccessSetupDialog(_state(), background=False, run_setup=lambda: (False, "Not authorized"))
         dlg.setup_btn.click()
@@ -1063,9 +1226,81 @@ class TestDialog:
         ex.assert_not_called()
         dlg = ad.AccessSetupDialog(st, background=False)
         assert dlg.setup_btn.text() == "Install update" and dlg.setup_btn.isVisibleTo(dlg)
-        assert dlg._source.isVisibleTo(dlg) and dlg._intro.text() == ad.UPDATE_INTRO
+        assert dlg._source.isVisibleTo(dlg) and "Continue automatically after a crash" in dlg._intro.text()
         current = ad.AccessSetupDialog(_state(**READY), background=False)
         assert not current.setup_btn.isVisibleTo(current)
+
+    @pytest.mark.parametrize(
+        ("installed", "says", "cards"),
+        [
+            (5, "version 5 is installed", True),
+            (h.HELPER_VERSION, f"a different copy of version {h.HELPER_VERSION}", False),
+            (None, "another version is installed", True),
+        ],
+    )
+    def test_the_update_says_what_is_installed_and_what_can_fail(self, app, installed, says, cards):
+        text = ad.update_intro(_state(**{**READY, "helper_current": False, "installed_version": installed}))
+        assert says in text and "can be refused" in text
+        assert ("separate graphics cards" in text) is cards
+        assert ("used at boot" in text) is cards
+        assert ("An older one" in text) is (installed is None)  # which it is, is not known
+        text = ad.update_intro(_state(**{**READY, "helper_current": False, "installed_version": 7}))
+        assert "separate graphics cards" in text and "used at boot" not in text
+
+    def test_an_older_helper_is_not_offered_over_a_newer_one(self, app):
+        newer = h.HELPER_VERSION + 1
+        st = _state(**{**READY, "helper_current": False, "installed_version": newer})
+        assert st.installed_newer and "newer than this ZenWatt" in st.summary
+        dlg = ad.AccessSetupDialog(st, background=False)
+        assert not dlg.setup_btn.isVisibleTo(dlg) and not dlg._source.isVisibleTo(dlg)
+        assert dlg.remove_btn.isVisibleTo(dlg)
+        assert f"version {newer}, newer than version {h.HELPER_VERSION}" in dlg._intro.text()
+        assert "Remove setup" in dlg._intro.text()
+
+    def test_a_newer_helper_is_explained_to_someone_outside_the_group_too(self, app):
+        st = _state(helper_installed=True, group_exists=True, installed_version=h.HELPER_VERSION + 1)
+        dlg = ad.AccessSetupDialog(st, background=False)
+        assert "newer than version" in dlg._intro.text() and dlg.remove_btn.isVisibleTo(dlg)
+        assert "read-only mode" in dlg._intro.text() and "keep working" not in dlg._intro.text()
+
+    def test_the_command_does_not_put_an_older_helper_back_either(self, monkeypatch, capsys):
+        from corecycler import cli
+
+        st = _state(**{**READY, "helper_current": False, "installed_version": h.HELPER_VERSION + 1})
+        monkeypatch.setattr(access, "detect", lambda: st)
+        monkeypatch.setattr(setup, "run_setup", MagicMock(side_effect=AssertionError("installed")))
+        assert cli.cmd_access(["setup"]) == cli.EXIT_REFUSED
+        assert "access remove" in capsys.readouterr().err
+
+    def test_the_offer_opens_the_window_and_the_main_note_follows(self, app, monkeypatch):
+        shown = []
+        monkeypatch.setattr(ad.AccessSetupDialog, "exec", lambda self: shown.append(self))
+        monkeypatch.setattr(access, "detect", lambda: _state(**{**READY, "helper_current": False}))
+        win = qt.QWidget()
+        win.refresh_access_status = lambda: shown.append("note")
+        page = qt.QWidget(win)
+        for answer in (qt.QMessageBox.StandardButton.No, qt.QMessageBox.StandardButton.Yes):
+            monkeypatch.setattr(ad.QMessageBox, "question", lambda *a, _r=answer: _r)
+            ad.offer_update(page, "Title", "Why", "do this")
+        assert len(shown) == 2 and shown[1] == "note"
+
+    @pytest.mark.parametrize("restart", [True, False])
+    def test_the_offer_says_when_a_new_login_has_to_come_first(self, app, monkeypatch, restart):
+        asked = []
+        state = _state(**{**READY, "helper_current": False, "installed_version": 6, "process_in_group": not restart})
+        assert state.needs_restart is restart
+        monkeypatch.setattr(access, "detect", lambda: state)
+        monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: True)
+        no = qt.QMessageBox.StandardButton.No
+        monkeypatch.setattr(ad.QMessageBox, "question", lambda _p, _t, text: asked.append(text) or no)
+        ad.offer_update(qt.QWidget(), "Title", "Why.", "do this")
+        assert ("Restart ZenWatt or log in again first" in asked[0]) is restart
+        monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: False)
+        ad.offer_update(qt.QWidget(), "Title", "Why.", "do this")
+        assert "Restart ZenWatt" not in asked[1] and ("Log out and in again first" in asked[1]) is restart
+        monkeypatch.setattr(access, "detect", lambda: 1 / 0)
+        ad.offer_update(qt.QWidget(), "Title", "Why.", "do this")
+        assert asked[2].startswith("Why.")
 
     def test_restart_variant(self, app, monkeypatch):
         monkeypatch.setattr(ad.access_setup, "can_switch_group", lambda: True)

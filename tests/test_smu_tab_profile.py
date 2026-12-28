@@ -52,6 +52,7 @@ class TestSetTopologyStates:
         import corecycler.gui.smu_tab as st
 
         monkeypatch.setattr(st.RyzenSMU, "is_available", staticmethod(lambda *a, **k: True))
+        monkeypatch.setattr(st.RyzenSMU, "get_co_offsets", lambda _self, ids: dict.fromkeys(ids, 0))
         tab.set_topology(_topo())
         assert "Connected" in tab._status_label.text()
         assert tab._apply_all_btn.isEnabled()

@@ -9,6 +9,441 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
+### Added (2026-12-26 Fans tab)
+
+- Fans tab: speeds of the CPU and case fans, with a fixed speed or a
+  temperature curve for each, through the CoolerControl service. Curves reach
+  full speed at 90 °C. All fans automatic gives them back to the BIOS.
+- `install.sh fans` installs CoolerControl, and is part of the full install.
+- The page shows a speed or curve as its own only when it is exactly that. Any
+  other plan, such as one made in CoolerControl, is shown with its name and stays
+  as it is until you choose something else.
+- A curve follows the processor's own sensor first, and one whose sensor is
+  missing says so instead of moving to another.
+- When a plan is not accepted, the page says why and which fans were not tried.
+  Change token replaces a wrong access token.
+- If installing CoolerControl fails, `install.sh` takes back the package source it
+  added and finishes the rest.
+
+### Fixed (2026-12-27 running install.sh again)
+
+- After an upgrade of the system, ZenWatt's `.venv` is made again when it belongs to
+  another Python. A link, or a folder with other files, is never cleared.
+- A run that is stopped halfway leaves no half-written system file, and the next one
+  finishes what an older version left. Files you changed yourself stay as they are,
+  and the script says what that means.
+- It says when an upgrade switched off CoolerControl's package source.
+- Another program's driver that does not build no longer stops ryzen_smu.
+- A CoolerControl signing key that was there already is not removed when the step fails.
+
+### Fixed (2026-12-27 install guide)
+
+- A full `install.sh` repeats at its end what to do before the restart, with the
+  Secure Boot key first. It also installs `pkexec`, which hardware access needs, and
+  `install.sh smu` and `install.sh fans` work on a system that knows no packages yet.
+- The guide names what a run from source needs, and the graphics load for
+  Ubuntu 24.04, whose vkmark cannot run without a window.
+
+### Fixed (2026-12-26 older histories, and hardware access of another version)
+
+- A history that an older version kept under `/root` is taken over again when ZenWatt
+  runs with sudo, now with everything in it: also a session's limits, notes, edited
+  start values and clock stretch references. Cut off halfway, nothing comes in twice.
+  If it does not work, a note says why. A history that an earlier version already took
+  over is still complete in its `.adopted` file.
+- A first start that was cut off no longer leaves a history that cannot be used, and one
+  that recent versions left like that is completed.
+- Alerts and names set for a graphics card while its older settings could not be moved
+  yet are kept.
+- The hardware access window says which helper version is installed and what does not
+  work with it. Where the background service refuses because of it, the message opens
+  that window.
+- **Use at boot** no longer sets an iGPU clock limit through hardware access of version 6
+  or older: on a PC with a separate graphics card that limit could land on that card. It
+  asks for the hardware access update first, which also corrects a limit set earlier.
+- **Fans:** when Apply works for some fans only, the message names the ones already
+  changed. A fan changed outside ZenWatt while you edit it here now says so.
+- An older ZenWatt no longer offers to put its older helper over a newer one.
+
+### Fixed (2026-12-26 iGPU tests and the LACT page with two graphics cards)
+
+- An iGPU test load that turns out to run on another graphics card is stopped within
+  seconds, or after half a minute when that card's driver does not report its work.
+  ROCm and CUDA are not offered to it.
+- iGPU tuning no longer opens a 4K window over the desktop when vkmark cannot run
+  without one. It uses glmark2, or says what is missing.
+- A model for llama-bench that does not fit in the free memory is refused.
+- A crash or a graphics error before an iGPU value is set no longer counts against it.
+- The LACT page says for each card whether it is a separate card or built into the
+  processor, and its place in the PC.
+
+### Fixed (2026-12-26 your last choice holds after sleep, and plainer texts)
+
+- After Reset to stock, Reset to boot or Rollback, sleep no longer brings back the
+  boot profile's core values or those from before a check that was cut off. On a
+  processor whose values cannot be read, nothing is sent after sleep, as the page
+  says. A choice that could not be saved (a full disk) is named.
+- Rollback says that it goes back to before the last change made through ZenSMU, and
+  that it can also replace core values set since then.
+- After such a Rollback, changing one core no longer hides that the others may still
+  hold untested values.
+- Many warnings, tooltips and docs say the same in plainer words.
+
+### Fixed (2026-12-26 two graphics cards, and a stop at a bad moment)
+
+- History, alerts, charts and widget values of a graphics card stay with that card
+  when the system numbers the cards differently, for example after changing the
+  first display in the BIOS. What was recorded under a number moves to the card it
+  was about. Two cards of the same name are shown with their place in the PC.
+- Hardware access opens the clock files of the graphics inside the processor only.
+  Those of a separate graphics card are closed again. Install update applies this.
+- Stopping a command-line or background run no longer interrupts a write halfway:
+  the run stops right after the step it is in, and sets the cores back.
+- When ZenWatt is killed during an iGPU test and the iGPU cannot be set back to 0,
+  a desktop message and the iGPU page say so.
+- An iGPU value you apply, by hand, from a result, with a profile or with Restore
+  last known good, can no longer be replaced by the clean-up of an earlier run.
+
+### Fixed (2026-12-26 your latest core values win)
+
+- After an undervolt check that was cut off, Reset to stock or Reset to boot on
+  Power & Clocks is the last word: the values from before the check are not
+  offered or sent again. This also holds on processors whose values cannot be
+  read back, and for a reset made outside ZenWatt where it can be told apart.
+- It stays that way after sleep, for the next check or tuning run, and with a
+  full disk. After a Rollback, which can bring a tested value back, the bar is
+  shown again.
+- Reset to stock, Reset to boot and Rollback are refused while a tuning run or
+  undervolt check holds the cores.
+- A second check that is cut off, and a value the processor did not replace, are
+  now on record too.
+- Where every core was at 0 when the check was cut off, the bar also has
+  **Keep 0**.
+- The bar appears at once when a check could not put the values back, and a
+  check that could change nothing leaves no record behind.
+- Notes at the start: a closed note stays closed, power limits are reported once,
+  and nothing is said about boot settings that are not installed or turned off.
+
+### Fixed (2026-12-26 questions before something is lost)
+
+- Choosing a shorter time under **Keep history for** asks before it deletes the
+  older sensor history, and says how much goes. No keeps everything.
+- **All fans automatic** asks first, and names the fans and the changes you have
+  not applied.
+- Test runs older than 90 days are no longer deleted at every start, which happened
+  without a word. Everything stays until you delete it on the History tab. A
+  `history_retention_days` you set to another number in `settings.json` still works.
+- When the Monitor's settings file cannot be read, sensor history is kept for a year
+  instead of being cut to 30 days.
+- iGPU tuning does not start when the system cannot say for sure which graphics
+  are the processor's own. Before, a separate card that was alone could be tested
+  in their place on an old kernel.
+- When the sensor history cannot be changed, for example because it is locked, a
+  shorter time to keep it is not taken over, nothing is deleted and a message says why.
+- On the LACT page nothing can be changed while LACT is still answering Keep or Revert.
+- iGPU tuning sets the session's own clock again before each test, because a graphics
+  reset puts it back to automatic. Before, a value could count as proven at a clock
+  it was not tested at.
+- When a tuning run could not set the iGPU back to 0, ZenWatt remembers it and does it
+  at the next start.
+- The install steps for Ubuntu and Debian start with installing git, and say when
+  to restart and what the script does not install.
+- A settings file that cannot be read, the logs of a failed mprime test and an adopted
+  root history are set aside under a new name. Before, an older copy was replaced.
+- **Stop at boot** switches off the iGPU clock, the CPU clock limits and the Curve
+  Optimizer values also when ZenSMU was removed or one part fails. It then checks what
+  is still set at boot and names it. Before, the first failure left the rest on.
+- **Stop at boot** keeps the crash guard until the boot services are really gone. Before, a
+  cancelled password left them on without the guard, so Curve Optimizer values that had
+  crashed the PC could be set again at the next boot.
+- **Stop at boot** says when a password was cancelled at the ZenSMU step, no longer says the
+  rest is off when that could not be checked, and switches off ZenSMU's enforce service
+  also when the other one fails.
+- The Power & Clocks page shows what ZenWatt sets at boot also when ZenSMU was removed.
+- **Continue automatically after a crash** can test again: the background service gets its
+  own place to lock a test to one core. Before, it depended on a desktop login it does not
+  have. Update hardware access first; the service itself is then updated the next time
+  you turn it on or start tuning with it.
+- Logging out ends ZenWatt also when it is kept in the top bar, after it stopped its tests
+  and put their values back. A stress test ended that way is listed as stopped, not crashed.
+- Closing the window no longer lifts the clock limit of a tuning run in the background service.
+- The bar that names untested values still set after a crash also shows with history turned off.
+- **All fans automatic** leaves a fan alone that disappeared and came back while it asked.
+- When LACT itself stops while a card is read, the page says so instead of naming the card.
+- Core tests of a few seconds pass only when the test was seen on its core. Before, one that
+  ended before the first check could pass without it.
+- iGPU tuning on graphics that also draw the desktop: a clear warning, and when ZenWatt is
+  killed during a test, a small helper sets the iGPU back to 0 at once.
+- The timed re-check of the iGPU clock is paused during iGPU tuning, and after Panic until
+  the next Apply. Before, it could change the clock in the middle of a test.
+- With two AMD graphics, a kernel error that names no card pauses iGPU tuning instead of
+  counting against the iGPU, unless a later line names it.
+- Apply result and Restore last known good on the iGPU page wait for a tuner that runs elsewhere.
+- What ZenWatt found or put right at start is said in a bar over the pages: a stress test that
+  was cut off, clock limits or loads left by a crash, an iGPU value set back to 0, boot
+  values that were skipped after a crash, and a paused iGPU clock re-check.
+- Values left by an undervolt check that was killed can be put back, like those of a tuning.
+- The iGPU Tuning page shows which value the background service is testing.
+- History opens also when the last minute could not be saved, and says so.
+
+### Documentation (2026-12-26 what is set, and when)
+
+- The README says what writes Curve Optimizer values, what sets values again after a
+  reboot and how to stop that, and that a stress test can lift clock limits for the run.
+- The installation page says what still needs root or a password, that zenpower has no
+  voltage on Zen 5, and that Curve Optimizer needs Zen 3 or newer.
+
+### Fixed (2026-12-26 your own power limits are never overwritten)
+
+- After a tuning session, Fmax and power limits are only put back when ZenWatt
+  can read that the session's own values are still set. Before, a value that
+  could not be read counted as unchanged, so older and higher limits could
+  replace your own. The same could happen after sleep, or after a session that
+  set only Fmax.
+- When only a part of a session's limits could be set again after a restart or
+  sleep, that part is taken back, and the message says so.
+- Limits a stopped session left are shown in the bar over the pages, with
+  **Put back**. The Auto-Tuner page says what became of a session's limits.
+- Session limits up to 100 W no longer ask for the administrator password, as
+  documented. Limits above 100 W still do.
+- Limit boxes you did not change are left out of the session. Before, the value
+  they showed could be old, and was set again.
+- Resume asks before it raises limits that are lower now than when the session
+  started. The background service and the command line never raise them by
+  themselves, also not after a restart or sleep: the session waits and says why.
+  Limits you set for the session itself are set again after a restart or sleep,
+  but not when you lowered them during a pause.
+- Dry Run cannot be switched while the Auto-Tuner runs, and a dry run leaves the
+  record of a crashed run alone.
+- Panic says when stopping the session put the earlier limits back, instead of
+  always saying that they were left as they are.
+- Restore last known good sets values that were proven under a session's own
+  limits only until the PC sleeps, because sleep resets those limits.
+- With **Trust CO writes** and timed re-apply on, and the file of written values
+  missing (a full disk), the first re-apply after a sleep could leave or send a
+  crashed run's untested core value and forget the earlier one. It now puts the
+  earlier value back, and keeps the record until that has worked.
+- When the card chosen on the LACT page disappears, such as during a graphics
+  reset, changes you had not applied are dropped and the page says so. Before, the
+  page moved to another card and Apply sent them there.
+- Switching the theme could crash ZenWatt when a closed window was cleaned up at
+  that moment.
+- The power split and iGPU tuning say which graphics they mean, and the desktop
+  widget tells two graphics cards apart.
+- When you change one power box, the other two take the limits in force when you
+  press Start, not the ones from when the page opened.
+- Closing the window or Panic during iGPU tuning no longer waits for a password.
+- The iGPU clock limit, also at startup, never goes to a separate graphics card
+  when the clock of the processor's own graphics cannot be set. iGPU tuning then
+  still watches the temperature.
+- iGPU tuning no longer passes a value when it cannot see the load working on the
+  processor's own graphics, also on a PC with one card. A failure of another card
+  no longer counts against the iGPU.
+
+### Fixed (2026-12-26 after a crash and after sleep)
+
+- When ZenWatt closed unexpectedly during CPU tuning, it now says at the next
+  start which core values are still set. **Put back** sets the values from before
+  the tuning again. Nothing is changed without that button, and it is not offered
+  after a restart, after a sleep that reset the values, or for a core you changed.
+- Not every kind of sleep resets core values. After a crash and a sleep, ZenWatt
+  therefore writes the earlier values, 0 included, and higher limits are not
+  offered while a tested core value may still be set.
+- The timed re-apply, a new session that starts from the current values, and a
+  full disk can no longer bring back a value from a tuning run that crashed.
+- Values you apply on the Curve Optimizer tab, or restore with Restore last known
+  good, count as your own. A dry run no longer clears the notice about values a
+  crashed run left.
+- After Panic no earlier core values come back when the PC sleeps.
+- Waking from sleep keeps the CPU clock limit and Curve Optimizer values you
+  applied last, where the startup profile used to replace them. Values from a
+  tuning run that crashed, or proven under a session's own limits, are not set again.
+- A Curve Optimizer value that could not be confirmed is put back when you stop.
+- When a tuning run does not start, other runs are no longer blocked until
+  ZenWatt closes.
+- Use at boot no longer promises the OS power mode, and says that Cores and the
+  OS power mode are only set by Apply.
+- Values set before the PC slept are marked as maybe reset. Curve Shaper and the
+  manual iGPU Curve Optimizer say that sleep and a restart reset them.
+
+### Fixed (2026-12-26 iGPU tuning tests the right card)
+
+- On a PC with a separate graphics card, the iGPU test load now runs on the
+  processor's own graphics. Before, it could run on the separate card, so iGPU
+  values could pass without being tested. Repeat iGPU tuning done on such a PC.
+- During the test ZenWatt checks that the load keeps the iGPU busy. If it does
+  not, the test stops and the value gets no result.
+- Errors of the separate card no longer fail an iGPU value.
+- Clear limits in a profile also removes limits of cores this PC does not have.
+
+### Fixed (2026-12-26 nothing stays set without saying so)
+
+- Uninstalling, or removing hardware access, now says what stays set. If ZenSMU
+  still applies its saved profile at every start, it gives the command that
+  stops that. ZenSMU and LACT themselves are left alone.
+- Stopping the Auto-Tuner puts Fmax and the power limits back to what they were
+  before the session, and so does the end of an iGPU tuning run. After a crash
+  the iGPU limits go back when ZenWatt starts. A finished Auto-Tuner session
+  keeps its limits, because its values were proven with them, and says so.
+- Resuming a session sets its limits again before the next test.
+- Limits you changed yourself during a session are left as they are.
+- The LACT page says that kept settings also return after sleep and a restart,
+  without ZenWatt.
+- Texts about Curve Optimizer and iGPU clock values say that sleep resets them too.
+
+### Fixed (2026-12-26 a good core or value no longer fails for something else)
+
+- Errors that the PC logs while waking up no longer fail the core under test. The
+  run ends without a verdict.
+- A graphics reset from one iGPU test no longer fails the next value. ZenWatt
+  waits until the reset is over, and pauses if the errors go on.
+- A stress load left over at the end of a test is now really stopped.
+- The variable load test no longer starts a tool for its last few seconds.
+- A finished session stays finished when its setup cannot be saved.
+
+### Fixed (2026-12-26 a core that was not fully tested no longer passes)
+
+- An error that a stress tool prints only when it is stopped now fails the core.
+  So does a hardware error in the last seconds of a test.
+- A core whose test is stopped in the variable load or idle part has no result.
+  Before, it was recorded as passed. A stopped memory test no longer says PASS.
+- A stress tool that quits early, or whose results cannot be read, counts as not
+  tested.
+- When the PC sleeps during a test, the run ends without a verdict, because sleep
+  resets the Curve Optimizer and power values. The Auto-Tuner puts its values
+  back and pauses.
+- When the disk is full, stopping still puts the Curve Optimizer values back, and
+  ZenWatt says what could not be saved instead of closing.
+- Loads left behind by a ZenWatt that crashed are stopped at the next start, and
+  closing the window stops every test it started.
+- A stopped test keeps its passed and failed counts in the history.
+- Package watts stay right when the energy counter starts again.
+- The stop temperature works with the zenpower5 driver.
+
+### Fixed (2026-12-26 the right core, card and module)
+
+- Core clock limits use the processor's own core numbers, as Curve Optimizer and
+  the test results do. On processors whose numbers have gaps, such as 0-5 and
+  8-13, limits filled in from a tuning result went to the wrong cores. If you
+  saved core clock limits on such a processor, check them again.
+- Limits for cores that are off wait until those cores are back.
+- Core power stays with its core when another core is off.
+- With an AMD graphics card next to AMD built-in graphics, the iGPU clock limit
+  and the power split always use the built-in graphics. For the limit at boot,
+  choose Install update under hardware access.
+- A memory module that stops giving its temperature shows "--" and no longer
+  takes the next module's place.
+- A peak current that cannot be read, and a chart without readings, show "--"
+  instead of 0.
+- The Curve Optimizer page no longer says it is connected when the driver gave no
+  values, and says so when it may not write.
+
+### Documentation (2026-12-26)
+
+- Links and commands point at ZenWatt, tab and button names match the app, and the
+  hardware access table says what each setup allows.
+
+### Security (2026-12-26)
+
+- `install.sh smu` downloads and builds the ryzen_smu driver in a folder only
+  root can change.
+- When ZenWatt runs as root for a user, it opens and creates that user's logs,
+  database, settings, profiles, exports and test files with the user's own
+  rights, and keeps its icons in a private folder.
+- The panic shortcut that needs no password is refused when anyone but root can
+  change what it runs. If an earlier version added it, remove it with
+  `sudo corecycler panic --remove-sudoers`. Run as root, ZenWatt points it out.
+- Set up hardware access installs only the helper whose checksum was shown, and
+  says when that file is not protected, also on the command line.
+- Folders, lock files and history files that ZenWatt makes for a user while it
+  runs as root are made with that user's own rights too.
+
+### Fixed (2026-12-26 removal and boot settings)
+
+- Remove setup and `install.sh uninstall` also remove the boot services, which
+  used to stay behind and fail or keep running.
+- A hardware access setup that cannot finish changes nothing, and one that
+  stopped halfway is no longer shown as ready.
+- When Use at boot is cancelled or fails partway, the earlier boot settings are
+  put back.
+- Per-core Curve Optimizer values are not applied at boot without their crash
+  guard. Choose Use at boot again if the log says so.
+- Removing works with the first helper versions, and when ZenWatt's own Python
+  no longer runs.
+- `install.sh` repairs an app install that was cut short, and says when
+  `RYZEN_SMU_REF` was not used.
+
+### Fixed (2026-12-26 a driver, service or tool that goes away)
+
+- A stress tool that is missing or not allowed to run no longer marks every core
+  as failed. The test stops, says why, and those cores count as not tested. The
+  memory test says "could not run" instead of FAIL.
+- Curve Optimizer notices when the ryzen_smu driver is unloaded or comes back,
+  names cores that could not be reset, and never calls an empty backup complete.
+  A failed backup no longer replaces an earlier good one.
+- Without membership of group zenwatt, reading Curve Optimizer values no longer
+  asks for the administrator password again and again.
+- Memory clocks and the CPU voltage no longer stay on an old value when their
+  driver goes away. A reloaded sensor chip is found again, and one unreadable
+  chip no longer stops ZenWatt from starting.
+- When LACT stops before a change is confirmed, its tab says so and no longer
+  claims that the old settings are back.
+- The tuner log gives the real reason when a Curve Optimizer write fails.
+
+### Added (2026-12-25 one-command install on Ubuntu and Debian)
+
+- `install.sh` installs the system packages, the ryzen_smu driver and ZenWatt,
+  with an app menu entry and a `zenwatt` command that need no `sudo`.
+- Launching ZenWatt while it runs in the top bar opens its window again.
+- LACT tab: live GPU values, power limit, voltage and clock offsets and fan
+  control through the LACT service. Settings it does not show stay as they are,
+  and LACT reverts a change that is not confirmed. Without LACT the tab says so.
+
+### Added (2026-12-26 zoom)
+
+- Hold Ctrl and scroll to make the whole app larger or smaller, 70% to 200%.
+  Ctrl with plus, minus or 0 does the same, as does Settings > Zoom. The level
+  is remembered.
+
+### Fixed (2026-12-26 per-core tests stopping after a few seconds on Ubuntu)
+
+- Ubuntu and Debian ignore the core lock for a normal user, so every per-core
+  test ended in a containment fault. `install.sh cores` turns the lock on, and
+  is part of the full install. Restart the PC once afterwards.
+- ZenWatt checks that the lock really holds before a test starts. If it does
+  not, the test is refused with a message that says how to fix it.
+
+### Fixed (2026-12-26 no CPU package power on desktop Ryzen)
+
+- Monitor shows the CPU's package power and its limit under the CPU, read from
+  ryzen_smu. No password or extra access is needed. Before, only the
+  integrated graphics' own power was listed.
+
+### Changed (2026-12-25 only Stock ships as a profile)
+
+- The six preset profiles and the two auto-switch rules are gone: their limits
+  were made for one processor. A new install has the built-in Stock only;
+  profiles that already exist are left alone.
+- The core list on the left can be made wider by dragging its edge; its text
+  grows with it and the width is remembered. Double-click resets it.
+- The animated background keeps moving while another app is in use. It still
+  stops during tests and while the window is minimised or closed to the tray.
+
+### Fixed (2026-12-25 text cut off)
+
+- Monitor: the device names in the sidebar, long chart titles and the toolbar
+  buttons are shown whole at every window size, and sensor names keep their room.
+- Pop-ups grow with their text, and message boxes fit their title.
+- Table columns are never narrower than their heading, and the main tabs tighten
+  before one scrolls out of view.
+
+### Fixed (2026-12-25 missing title bar buttons on GNOME Wayland)
+
+- ZenWatt prefers XWayland when it is available, so the window has minimise and
+  close buttons and the desktop widget can stay on top.
+- The app always opens on Monitor's All sensors page, also after tabs were
+  reordered.
+
 ### Fixed (2026-09-23 Cezanne CO read-back sends the bare slot, issue #18)
 
 - With its cores mapped, the 5600GE then failed every CO write on read-back
@@ -682,4 +1117,4 @@ core 7 (the deepest, most-proven offset) on the next resume.
 - Malformed kernel, sysfs, or config input (a non-decimal L3 cache id, a wrong-typed
   `config_json` field) now fails closed instead of crashing.
 
-[Unreleased]: https://github.com/Daaboulex/linux-corecycler
+[Unreleased]: https://github.com/MindThaApp/zenwatt

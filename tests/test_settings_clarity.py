@@ -153,12 +153,17 @@ class TestZenSmuTab:
 
 
 class TestOtherIgpuBoxes:
-    def test_profile_editor_igpu_cap_turns_red_against_the_startup_cap(self, qapp):
+    def test_profile_editor_igpu_cap_turns_red_against_the_startup_cap(self, qapp, tmp_path):
         from corecycler.gui.profiles_panel import ProfilesPanel
+        from tests import sample_profiles
+
+        sample_profiles.write(tmp_path)
 
         zen, ig = MagicMock(), MagicMock()
         ig.read.return_value = None
-        panel = ProfilesPanel(zen, ig, snapshot_rows=lambda: [], is_tuning=lambda: False, async_io=False)
+        panel = ProfilesPanel(
+            zen, ig, snapshot_rows=lambda: [], is_tuning=lambda: False, async_io=False, directory=tmp_path
+        )
         limit_hint.set_igpu_boot(BootStatus(True, 2600, 5))
         panel._igpu_auto.setChecked(False)
         panel._igpu_mhz.setValue(2650)

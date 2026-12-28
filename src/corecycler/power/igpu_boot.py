@@ -46,6 +46,17 @@ timer_unit = templates.igpu_timer_text
 # Tests point this at a temp dir (conftest).
 ROOT = Path("/")
 HELPER_TOO_OLD = "update hardware access so the iGPU re-check can follow applied profiles"
+OWN_GRAPHICS_ONLY = 7  # the first helper version whose boot script never takes a separate graphics card
+WRONG_CARD = (
+    "Not set: the installed hardware access helper is an older version, which can limit a separate graphics card "
+    "at boot instead of the processor's graphics. Install the hardware access update first."
+)
+UNKNOWN_CARD = (
+    "Not set: ZenWatt cannot tell which version of the hardware access helper is installed. An older one can limit a "
+    "separate graphics card at boot instead of the processor's graphics. Install the hardware access update first."
+)
+INCOMPLETE = "Not set: the hardware access setup is not complete. Set it up again first."
+CARD_REFUSALS = (WRONG_CARD, UNKNOWN_CARD, INCOMPLETE)  # all solved in the Hardware access window
 _TARGET_LINE = re.compile(r"^TARGET=(auto|[1-9][0-9]{0,4})$", re.M)
 
 
@@ -156,6 +167,26 @@ class IgpuBoot(SystemdManaged):
         except (OSError, ValueError) as e:
             return False, str(e)
 
+    def card_refusal(self) -> str:
+        """Why the installed helper may not write the boot script, or an empty string. An older one's
+        takes the first AMD card it finds; one whose version is not known counts as such."""
+        if not self._via_helper():
+            return ""
+        from corecycler import access
+
+        try:
+            st = access.detect()
+        except Exception as e:
+            log.info("hardware access state unreadable: %s", e)
+            return UNKNOWN_CARD
+        if st.helper_current:
+            return ""
+        if not st.helper_installed:
+            return INCOMPLETE
+        if st.installed_version is None:
+            return UNKNOWN_CARD
+        return WRONG_CARD if st.installed_version < OWN_GRAPHICS_ONLY else ""
+
     def enable(self, mhz: object, check_minutes: object = 5) -> tuple[bool, str]:
         """Install the startup cap and its re-check: one helper run (one password)."""
         return self._batched(lambda: self._enable(mhz, check_minutes))
@@ -163,6 +194,17 @@ class IgpuBoot(SystemdManaged):
     def disable(self) -> tuple[bool, str]:
         """Remove the startup cap, its re-check and target: one helper run (one password)."""
         return self._batched(self._disable)
+
+    def units_on(self) -> list[str]:
+        return self._still_on((_SVC, _RESUME, _TIMER), _UNIT_DIR)
+
+    def files_left(self) -> list[Path]:
+        return [p for p in self._all_paths() if self._ours(p)]
+
+    def sets(self) -> str:
+        """What the units set at boot, in words."""
+        mhz = self.status().mhz
+        return "the iGPU clock" + (f" ({mhz} MHz)" if mhz else "")
 
     def _enable(self, mhz: object, check_minutes: object) -> tuple[bool, str]:
         if isinstance(mhz, bool) or not isinstance(mhz, int) or not (MIN_MHZ <= mhz <= MAX_MHZ):
@@ -173,6 +215,8 @@ class IgpuBoot(SystemdManaged):
             or not (0 <= check_minutes <= MAX_CHECK_MIN)
         ):
             return False, f"Check interval must be 0 to {MAX_CHECK_MIN} minutes"
+        if refusal := self.card_refusal():
+            return False, refusal
         for p in self._all_paths():
             if (p.exists() or p.is_symlink()) and not self._ours(p):
                 return False, f"{p} exists and is not managed by ZenWatt; not overwriting"
@@ -200,7 +244,7 @@ class IgpuBoot(SystemdManaged):
         if not ok:
             problems.append(err)
         try:
-            for p in self._all_paths():
+            for p in reversed(self._all_paths()):  # the units first: without them the rest sets nothing
                 self._remove_ours(p)
             self._clear_target()
         except OSError as e:
@@ -209,7 +253,7 @@ class IgpuBoot(SystemdManaged):
         if not ok:
             problems.append(err)
         if problems:
-            return False, "Startup apply removed, but systemctl reported: " + "; ".join(p for p in problems if p)
+            return False, "systemctl reported: " + "; ".join(p for p in problems if p)
         return True, "iGPU clock startup apply turned off"
 
 
@@ -256,13 +300,13 @@ def enforced_text(boot: BootStatus | None, live_mhz: int | None = None) -> tuple
     ``live_mhz`` None means the iGPU runs automatic (or is unknown).
     """
     if boot is None or not boot.enabled or boot.mhz is None:
-        return "Off: an iGPU clock set here lasts until reboot.", False
+        return "Off: an iGPU clock set here lasts until the PC sleeps or restarts.", False
     when = "at boot and after sleep"
     if boot.check_minutes:
         when = f"at boot, after sleep and every {boot.check_minutes} min"
     head = f"Enforced {when}: {_target_text(boot)} (follows the applied profile)"
     if boot.paused:
-        return f"{head}. The re-check is paused while values are tried, until the next Apply.", False
+        return f"{head}. The re-check is paused until the next Apply.", False
     if live_mhz is not None and live_mhz != boot.target:
         if not boot.check_minutes:  # nothing puts it back before then: not an error
             return f"{head}. The live {live_mhz} MHz holds until the next sleep or reboot.", False
@@ -276,7 +320,7 @@ def enforced_note(boot: BootStatus | None, value: int) -> tuple[str, bool] | Non
     if boot is None or not boot.enabled or boot.mhz is None or not value or value == boot.target:
         return None
     if boot.paused:
-        return "re-check paused while values are tried, until the next Apply", False
+        return "re-check paused until the next Apply", False
     if not boot.check_minutes:
         return (
             f"startup cap {_target_text(boot)} set at boot and after sleep (re-check off); "

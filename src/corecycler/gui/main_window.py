@@ -32,14 +32,23 @@ from corecycler.config.paths import ensure_work_dir, user_home
 from corecycler.config.settings import load_settings, save_settings, trust_co_writes_enabled
 from corecycler.engine.backends import get_backend, load_all
 from corecycler.engine.backends.base import StressConfig, StressResult
-from corecycler.engine.scheduler import CoreScheduler, CoreTestStatus, SchedulerConfig
+from corecycler.engine.execution import STOP_WAIT_MS
+from corecycler.engine.scheduler import (
+    CoreScheduler,
+    CoreTestStatus,
+    SchedulerConfig,
+    result_word,
+    split_results,
+)
 from corecycler.engine.topology import CPUTopology, detect_topology
 from corecycler.gui import core_limits_prompt
 from corecycler.gui.clock_raise_dialog import ClockGuard
 from corecycler.gui.config_tab import ConfigTab
+from corecycler.gui.fans_tab import FansTab
 from corecycler.gui.history_tab import HistoryTab
 from corecycler.gui.hw_monitor_tab import HardwareMonitorTab
 from corecycler.gui.igpu_tab import IgpuTab
+from corecycler.gui.lact_tab import LactTab
 from corecycler.gui.memory_tab import MemoryTab
 from corecycler.gui.monitor_tab import MonitorTab
 from corecycler.gui.results_tab import ResultsTab
@@ -48,9 +57,11 @@ from corecycler.gui.style import button_qss, theme
 from corecycler.gui.tool_prompt import ensure_tool
 from corecycler.gui.tuner_tab import TunerTab
 from corecycler.gui.widgets.core_grid import CoreGridWidget
+from corecycler.gui.widgets.leftover_cores import LeftoverCores
+from corecycler.gui.widgets.start_notes import StartNotes
 from corecycler.gui.zensmu_tab import ZenSmuTab
 from corecycler.history.context import detect_bios_change
-from corecycler.history.db import HistoryDB, adopt_legacy_root_db
+from corecycler.history.db import LEGACY_ROOT_DB, HistoryDB, OldFileStaysError, adopt_legacy_root_db
 from corecycler.history.logger import TestRunLogger
 from corecycler.history.timefmt import format_local
 from corecycler.monitor.frequency import read_core_frequencies
@@ -99,41 +110,117 @@ class TestWorker(QThread):
             self.crashed.emit(str(exc))
 
 
+TAB_PADDING = 16  # as in style.py
+TAB_PADDING_MIN = 5
+SIDE_WIDTH, SIDE_WIDTH_MAX = 200, 420  # the core list: normal (also the least its text needs) and widest
+SIDE_GAP = 6
+
+
+class _SideHandle(QWidget):
+    """The gap between the side column and the page: drag to resize, double-click for the default width."""
+
+    def __init__(self, tabs: _SideTabWidget) -> None:
+        super().__init__(tabs)
+        self._tabs = tabs
+        self._grab: int | None = None
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.setToolTip("Drag to resize the core list; double-click for its normal size")
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._grab = round(event.globalPosition().x()) - self._tabs.side_width
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._grab is not None:
+            self._tabs.set_side_width(round(event.globalPosition().x()) - self._grab)
+
+    def mouseReleaseEvent(self, _event) -> None:
+        if self._grab is not None:
+            self._grab = None
+            self._tabs.side_resized.emit(self._tabs.side_width)
+
+    def mouseDoubleClickEvent(self, _event) -> None:
+        self._grab = None
+        self._tabs.set_side_width(SIDE_WIDTH)
+        self._tabs.side_resized.emit(self._tabs.side_width)
+
+
 class _SideTabWidget(QTabWidget):
     """Tab widget whose tab bar spans the full width, with an optional column under it, left of the page."""
+
+    side_resized = Signal(int)
 
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("mainTabs")
         self._side: QWidget | None = None
         self._side_width = 0
+        self._handle = _SideHandle(self)
+        self._handle.hide()
+        self._tab_padding = TAB_PADDING
+
+    def _fit_tabs(self) -> None:
+        """Tighten the space around the tab titles before any tab has to scroll out of view."""
+        bar = self.tabBar()
+        shown = [bar.tabRect(i).width() for i in range(bar.count()) if bar.isTabVisible(i)]
+        if not shown:
+            return
+        corner = self.cornerWidget(Qt.Corner.TopRightCorner)
+        room = self.width() - (corner.sizeHint().width() if corner is not None and corner.isVisibleTo(self) else 0)
+        text = sum(shown) - 2 * self._tab_padding * len(shown)
+        padding = max(TAB_PADDING_MIN, min(TAB_PADDING, (room - text) // (2 * len(shown))))
+        if padding != self._tab_padding:
+            self._tab_padding = padding
+            bar.setStyleSheet(f"QTabBar::tab {{ padding-left: {padding}px; padding-right: {padding}px; }}")
 
     def set_side(self, widget: QWidget, width: int) -> None:
         widget.setParent(self)
         self._side = widget
-        self._side_width = width
+        self._side_width = max(SIDE_WIDTH, min(SIDE_WIDTH_MAX, width))
         widget.hide()
+
+    @property
+    def side_width(self) -> int:
+        return self._side_width
+
+    def set_side_width(self, width: int) -> None:
+        width = max(SIDE_WIDTH, min(SIDE_WIDTH_MAX, width))
+        if width == self._side_width:
+            return
+        self._side_width = width
+        if self._side is not None and self._side.isVisibleTo(self):
+            self._make_room(True)
+            self._place()
+
+    def _make_room(self, on: bool) -> None:
+        self.setStyleSheet(f"#mainTabs::pane {{ margin-left: {self._side_width + SIDE_GAP}px; }}" if on else "")
 
     def set_side_visible(self, on: bool) -> None:
         if self._side is None or self._side.isVisibleTo(self) == on:
             return
         self._side.setVisible(on)
-        self.setStyleSheet(f"#mainTabs::pane {{ margin-left: {self._side_width + 6}px; }}" if on else "")
+        self._handle.setVisible(on)
+        self._make_room(on)
         self._place()
 
     def _place(self) -> None:
         if self._side is None or not self._side.isVisibleTo(self):
             return
         top = self.tabBar().geometry().bottom() + 4
-        self._side.setGeometry(0, top, self._side_width, max(0, self.height() - top))
+        height = max(0, self.height() - top)
+        self._side.setGeometry(0, top, self._side_width, height)
+        self._handle.setGeometry(self._side_width, top, SIDE_GAP, height)
+        self._handle.raise_()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._fit_tabs()
         self._place()
 
     def event(self, event) -> bool:
         handled = super().event(event)
         if event.type() == QEvent.Type.LayoutRequest:
+            self._fit_tabs()
             self._place()
         return handled
 
@@ -157,6 +244,7 @@ class MainWindow(QMainWindow):
         self._msr = MSRReader()
         self._core_telemetry: dict[int, dict] = {}  # core_id -> {max_freq, max_temp, last_vcore}
         self._core_status_cache: dict[int, CoreTestStatus] = {}
+        self._start_fault: str | None = None  # why a test could not run at all
         self._cached_cycle: int = 0
         self._active_test_core: int | None = None
         self._tuner_test_core: int | None = None
@@ -164,6 +252,8 @@ class MainWindow(QMainWindow):
 
         # History database
         self._history_db: HistoryDB | None = None
+        self._crashed_runs = 0
+        self._not_adopted = ""
         if self._settings.record_history:
             try:
                 self._history_db = HistoryDB()
@@ -173,16 +263,31 @@ class MainWindow(QMainWindow):
                     adopted = adopt_legacy_root_db(self._history_db)
                     if adopted:
                         log.info("Adopted legacy root history: %s", adopted)
-                except Exception:
+                except OldFileStaysError as e:
+                    log.warning("Adopted legacy root history, but its file stays: %s", e)
+                    self._not_adopted = (
+                        f"The test history of earlier runs as administrator was taken over, but its old file "
+                        f"{LEGACY_ROOT_DB} could not be renamed: {e}. Nothing is taken over twice."
+                    )
+                except Exception as e:
                     log.exception("Legacy root history adoption failed — continuing")
+                    self._not_adopted = (
+                        f"The test history of earlier runs as administrator was not taken over: {e}. "
+                        f"It is still in {LEGACY_ROOT_DB}. The next start as administrator tries again."
+                    )
                 recovered = self._history_db.recover_incomplete_runs()
+                self._crashed_runs = len(recovered)
                 if recovered:
                     for run_id, started_at in recovered:
                         log.info("Recovered stale session id=%d started_at=%s, marked as crashed", run_id, started_at)
                 # Purge old runs
-                if self._settings.history_retention_days > 0:
-                    cutoff = datetime.now(UTC) - timedelta(days=self._settings.history_retention_days)
-                    self._history_db.purge_before(cutoff.isoformat())
+                try:
+                    if self._settings.history_retention_days > 0:
+                        cutoff = datetime.now(UTC) - timedelta(days=self._settings.history_retention_days)
+                        gone = self._history_db.purge_before(cutoff.isoformat())
+                        log.info("Deleted %d runs from before %s, as history_retention_days asks", gone, cutoff.date())
+                except Exception:  # an odd number, or a run a tuning log still points to: the history itself is fine
+                    log.exception("Old runs not deleted")
                 # Check for BIOS version changes
                 self._bios_changed = False
                 self._bios_old = ""
@@ -231,7 +336,8 @@ class MainWindow(QMainWindow):
         self._core_grid = CoreGridWidget(self._topology, tested_only=self._settings.core_panel_tested_only)
         self._core_grid.tested_only_changed.connect(self._on_core_panel_mode_changed)
         self._core_grid.status_changed.connect(self._refresh_core_list)
-        self._tabs.set_side(self._core_grid, 200)
+        self._tabs.set_side(self._core_grid, self._settings.core_list_width)
+        self._tabs.side_resized.connect(self._on_core_list_resized)
         self._refresh_core_list()
 
         self._config_tab = ConfigTab(self._topology)
@@ -263,8 +369,26 @@ class MainWindow(QMainWindow):
         self._tuner_tab.tuner_core_elapsed.connect(self._on_tuner_core_elapsed)
         self._tuner_tab.tuner_core_info.connect(self._on_tuner_core_info)
         self._tabs.addTab(self._tuner_tab, "Auto-Tuner")
+        self._leftover_cores = LeftoverCores(self._history_db, smu)
+        outer.insertWidget(1, self._leftover_cores)  # over the pages, so any page shows it
+        QTimer.singleShot(0, self._leftover_cores.refresh)
+
+        self.start_notes = StartNotes()
+        outer.insertWidget(1, self.start_notes)
+        if self._crashed_runs:
+            self.start_notes.add(
+                "A stress test was cut off when ZenWatt or the PC stopped. It is listed as crashed on the History tab."
+                if self._crashed_runs == 1
+                else f"{self._crashed_runs} stress tests were cut off. They are listed as crashed on the History tab."
+            )
+
+        if self._not_adopted:
+            self.start_notes.add(self._not_adopted)
 
         self._igpu_tab = IgpuTab()
+        for line in self._igpu_tab.start_notes:
+            self.start_notes.add(f"iGPU Tuning: {line}")
+        self._igpu_tab.running_changed.connect(lambda _on: QTimer.singleShot(0, self._leftover_cores.refresh))
         self._tabs.addTab(self._igpu_tab, "iGPU Tuning")
 
         self._history_tab = HistoryTab(self._history_db)
@@ -291,10 +415,22 @@ class MainWindow(QMainWindow):
             clock_guard=self._clock_guard,
             smu=lambda: getattr(self._smu_tab, "smu", None),
         )
+        self._zensmu_tab.cores_changed.connect(self._leftover_cores.refresh)
         self._tabs.addTab(self._zensmu_tab, "Power && Clocks")
         self._tabs.setTabToolTip(
             self._tabs.indexOf(self._zensmu_tab),
             "Profiles with power limits, PBO, boost and iGPU clocks, applied now or at boot (via ZenSMU)",
+        )
+
+        self._lact_tab = LactTab(is_busy=self._tuning_active)
+        self._tabs.addTab(self._lact_tab, "LACT")
+        self._tabs.setTabToolTip(
+            self._tabs.indexOf(self._lact_tab), "GPU power limit, clocks, voltage and fan, through the LACT service"
+        )
+        self._fans_tab = FansTab()
+        self._tabs.addTab(self._fans_tab, "Fans")
+        self._tabs.setTabToolTip(
+            self._tabs.indexOf(self._fans_tab), "CPU and case fan speeds and curves, through CoolerControl"
         )
 
         self._arrange_tabs()
@@ -325,6 +461,12 @@ class MainWindow(QMainWindow):
     def _refresh_core_list_soon(self) -> None:
         """Run state flips just after the signal that announces it."""
         QTimer.singleShot(0, self._refresh_core_list)
+
+    def _on_core_list_resized(self, width: int) -> None:
+        self._settings.core_list_width = width
+        current = load_settings()
+        current.core_list_width = width
+        save_settings(current)
 
     def _on_always_show_core_list(self, on: bool) -> None:
         self._settings.always_show_core_list = on
@@ -431,7 +573,7 @@ class MainWindow(QMainWindow):
         from corecycler.gui import style
 
         button = QPushButton(QIcon.fromTheme("preferences-system"), "Settings")
-        button.setToolTip("Colour theme, background and top-bar behaviour")
+        button.setToolTip("Colour theme, background, zoom and top-bar behaviour")
         menu = QMenu(button)
         menu.setToolTipsVisible(True)
         themes_menu = menu.addMenu("Theme")
@@ -461,6 +603,7 @@ class MainWindow(QMainWindow):
             bg_group.addAction(act)
             self._background_actions[choice] = act
         bg_menu.setToolTipsVisible(True)
+        self._build_zoom_menu(menu)
         self._tray_action = menu.addAction("Keep running in top bar")
         self._tray_action.setCheckable(True)
         self._tray_action.setToolTip(
@@ -479,6 +622,33 @@ class MainWindow(QMainWindow):
         button.setMenu(menu)
         row.addWidget(button)
         self._settings_btn = button
+
+    def _build_zoom_menu(self, menu: QMenu) -> None:
+        zoom = getattr(QApplication.instance(), "_zoom", None)
+        if zoom is None:  # started without main(), as in tests
+            return
+        self._zoom_menu = menu.addMenu("")
+        self._zoom_menu.setToolTipsVisible(True)
+        for label, keys, tip, run in (
+            ("Zoom in", ("Ctrl++", "Ctrl+="), "Make everything larger (Ctrl + scroll up)", lambda: zoom.step(1)),
+            ("Zoom out", ("Ctrl+-",), "Make everything smaller (Ctrl + scroll down)", lambda: zoom.step(-1)),
+            ("Reset to 100%", ("Ctrl+0",), "Back to the normal size", zoom.reset),
+        ):
+            act = QAction(label, self)
+            act.setShortcuts([QKeySequence(k) for k in keys])
+            act.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+            act.setToolTip(tip)
+            act.triggered.connect(lambda _c=False, go=run: go())
+            self._zoom_menu.addAction(act)
+            self.addAction(act)
+        self._zoom_menu.setTitle(f"Zoom ({zoom.percent}%)")
+        zoom.changed.connect(self._on_zoom_changed)
+
+    def _on_zoom_changed(self, percent: int, shown: bool) -> None:
+        self._settings.zoom_percent = percent
+        self._zoom_menu.setTitle(f"Zoom ({percent}%)")
+        later = "" if shown else ". It applies the next time ZenWatt starts"
+        self.statusBar().showMessage(f"Zoom {percent}%{later}", 3000)
 
     def _on_theme_picked(self, theme_id: str) -> None:
         from corecycler.gui import style
@@ -559,12 +729,12 @@ class MainWindow(QMainWindow):
         try:
             if self._worker is not None and self._worker.isRunning():
                 self._stop_test()
-            abort = self._tuner_tab.force_stop if self._tuner_tab.is_running else None
+            abort = self._tuner_tab.force_stop if self._tuner_tab.needs_stop else None
             if self._igpu_tab.runs_here:
                 cpu_abort = abort
 
                 def abort() -> None:
-                    self._igpu_tab.force_stop()
+                    self._igpu_tab.force_stop(panic=True)
                     if cpu_abort is not None:
                         cpu_abort()
 
@@ -622,7 +792,7 @@ class MainWindow(QMainWindow):
         self._access_btn.setFlat(True)
         self._access_btn.clicked.connect(self._open_access_dialog)
         self._status_bar.addPermanentWidget(self._access_btn)
-        self._refresh_access_status()
+        self.refresh_access_status()
 
     def _build_access_banner(self, outer: QVBoxLayout) -> None:
         self._access_banner_dismissed = False
@@ -637,7 +807,6 @@ class MainWindow(QMainWindow):
         self._access_banner_text = QLabel("")
         row.addWidget(self._access_banner_text, stretch=1)
         self._access_banner_btn = QPushButton("Update hardware access")
-        self._access_banner_btn.setToolTip("Installs the matching hardware access helper. Asks for your password once.")
         self._access_banner_btn.clicked.connect(self._open_access_dialog)
         row.addWidget(self._access_banner_btn)
         close = QPushButton("\u00d7")
@@ -654,7 +823,7 @@ class MainWindow(QMainWindow):
         self._access_banner_dismissed = True
         self._access_banner.hide()
 
-    def _refresh_access_status(self) -> None:
+    def refresh_access_status(self) -> None:
         from corecycler import access
 
         st = access.detect()
@@ -663,14 +832,22 @@ class MainWindow(QMainWindow):
         if missing:
             self._access_banner_text.setText("Hardware access isn't set up yet.")
             self._access_banner_btn.setText("Set up hardware access")
+        elif st.installed_newer:
+            self._access_banner_text.setText("The installed hardware access is newer than this ZenWatt.")
+            self._access_banner_btn.setText("Hardware access")
         elif outdated:
             self._access_banner_text.setText("Hardware access needs an update for this version (one password).")
             self._access_banner_btn.setText("Update hardware access")
+        self._access_banner_btn.setToolTip(
+            "Shows what does not work with it, and what to do"
+            if st.installed_newer
+            else "Installs the matching hardware access helper. Asks for your password once."
+        )
         self._access_banner.setVisible((missing or outdated) and not self._access_banner_dismissed)
         if st.ready:
             note = "" if st.msr_readable else "  \u26a0 MSR (clock stretch, per-core power) unavailable"
             if st.update_available:
-                note += "  helper update available"
+                note += f"  {st.update_text}"
             self._access_label.setText(note)
             self._access_label.setToolTip("MSR registers need root (CAP_SYS_RAWIO); everything else works")
         else:
@@ -681,11 +858,9 @@ class MainWindow(QMainWindow):
         self._access_btn.setToolTip(st.summary)
 
     def _open_access_dialog(self) -> None:
-        from corecycler import access
-        from corecycler.gui.access_dialog import AccessSetupDialog
+        from corecycler.gui import access_dialog
 
-        AccessSetupDialog(access.detect(), "", self).exec()
-        self._refresh_access_status()
+        access_dialog.open_dialog(self)
 
     def _init_trust_mode(self) -> None:
         """Apply the saved trust-CO-writes options to the shared SMU driver."""
@@ -867,6 +1042,7 @@ class MainWindow(QMainWindow):
         self._elapsed_timer.start(1000)
         self._tabs.setCurrentWidget(self._results_tab)
         self._status_msg.setText("Testing...")
+        self._start_fault = None
 
         self._worker.start()
 
@@ -876,14 +1052,11 @@ class MainWindow(QMainWindow):
         self._stop_btn.setEnabled(False)
         self._status_msg.setText("Stopping...")
 
-        # Disconnect logger from worker signals BEFORE stopping — prevents
-        # half-torn-down logger from receiving queued signals during shutdown
-        if self._logger and self._worker:
+        # The logger keeps listening until the worker is done: the core under
+        # test can still report a failure while it is being stopped. Only
+        # "completed" must not be recorded.
+        if self._logger:
             with contextlib.suppress(RuntimeError):
-                self._worker.core_started.disconnect(self._logger.on_core_started)
-                self._worker.core_finished.disconnect(self._logger.on_core_finished)
-                self._worker.status_updated.disconnect(self._logger.on_status_updated)
-                self._worker.cycle_completed.disconnect(self._logger.on_cycle_completed)
                 self._worker.test_completed.disconnect(self._logger.on_test_completed)
 
         # Disconnect thread-safety cache signals
@@ -904,11 +1077,6 @@ class MainWindow(QMainWindow):
                             min_vcore_v=t["min_vcore"],
                             max_vcore_v=t["max_vcore"],
                         )
-            try:
-                self._logger.on_test_stopped()
-            except Exception:
-                log.exception("Failed to record test stop in history")
-            self._logger = None
         self._core_telemetry.clear()
 
         # Signal the scheduler to stop — worker thread will finish naturally
@@ -959,7 +1127,7 @@ class MainWindow(QMainWindow):
             if t.get("core_watts") is not None:
                 extra_parts.append(f"Power: {t['core_watts']:.1f}W")
             extra = ("  " + "  ".join(extra_parts)) if extra_parts else ""
-            state = "PASS" if (result and result.passed) else "FAIL"
+            state = result_word(result)
             self._results_tab.add_log(
                 core_id,
                 f"[{state}] Peak: {t['max_freq']:.0f} MHz, Max temp: {t['max_temp']:.1f}C{extra}",
@@ -997,27 +1165,17 @@ class MainWindow(QMainWindow):
         if not isinstance(results, dict):
             return
 
-        def _all_passed(r_list) -> bool:
-            return (
-                isinstance(r_list, list)
-                and bool(r_list)
-                and all(isinstance(r, dict) and r.get("passed") for r in r_list)
-            )
-
         # Keys are stringified core_ids, values are lists of result dicts.
-        # A core with no verdict (stopped before its test earned one) is not
-        # tested — counting it as failed would read as a silicon problem.
-        tested = {cid: r_list for cid, r_list in results.items() if isinstance(r_list, list) and r_list}
-        total = len(tested)
-        passed = sum(1 for r_list in tested.values() if _all_passed(r_list))
-        failed = total - passed
+        # A core with no verdict (stopped first, or its test never started) is
+        # not tested: counting it as failed would read as a silicon problem.
+        passed, failed, self._start_fault = split_results(results)
         elapsed = time.monotonic() - self._test_start_time
 
         profile = self._config_tab.get_profile()
         self._results_tab.update_summary(
-            total=total,
-            passed=passed,
-            failed=failed,
+            total=len(passed) + len(failed),
+            passed=len(passed),
+            failed=len(failed),
             elapsed=elapsed,
             cycle=profile.cycle_count,
             total_cycles=profile.cycle_count,
@@ -1025,12 +1183,9 @@ class MainWindow(QMainWindow):
 
         # enable "Retest Failed" button with the list of failed cores
         failed_cores = []
-        for cid, r_list in results.items():
-            if isinstance(r_list, list) and r_list and not _all_passed(r_list):
-                try:
-                    failed_cores.append(int(cid))
-                except (ValueError, TypeError):
-                    continue
+        for cid in failed:
+            with contextlib.suppress(ValueError, TypeError):
+                failed_cores.append(int(cid))
         self._config_tab.set_failed_cores(failed_cores)
 
     def _on_worker_crashed(self, message: str) -> None:
@@ -1044,12 +1199,21 @@ class MainWindow(QMainWindow):
         was_stopping = not self._stop_btn.isEnabled()
         self._cleanup_worker()
         self._refresh_core_list_soon()
+        unsaved = ""
+        if self._logger is not None:
+            if was_stopping:
+                self._logger.on_test_stopped()
+            unsaved = self._logger.save_error
         self._logger = None
         self._history_tab.refresh()
         if was_stopping:
             self._status_msg.setText("Test stopped")
+        elif self._start_fault:
+            self._status_msg.setText(f"Not every core could be tested: {self._start_fault}")
         else:
             self._status_msg.setText("Test complete")
+        if unsaved:
+            self._status_msg.setText(f"{self._status_msg.text()}. Not saved in the history: {unsaved}")
 
     def _cleanup_worker(self) -> None:
         """Reset UI state after worker finishes or crashes."""
@@ -1075,6 +1239,7 @@ class MainWindow(QMainWindow):
         self._smu_tab.set_tuner_running(running)
         self._memory_tab.set_test_running(running)
         self._refresh_core_list_soon()
+        QTimer.singleShot(0, self._leftover_cores.refresh)
 
     @Slot(int, str)
     def _on_tuner_core_update(self, core_id: int, state: str) -> None:
@@ -1148,16 +1313,18 @@ class MainWindow(QMainWindow):
             "history": self._history_tab,
             "memory": self._memory_tab,
             "power": self._zensmu_tab,
+            "lact": self._lact_tab,
+            "fans": self._fans_tab,
         }
 
     def _arrange_tabs(self) -> None:
-        """Monitor first by default, then the user's dragged order; tabs can be dragged."""
+        """Monitor first by default, then the user's dragged order; the app always opens on Monitor."""
         keys = self._tab_keys()
         order = [k for k in (self._settings.tab_order or ["monitor"]) if k in keys]
         bar = self._tabs.tabBar()
         for pos, key in enumerate(dict.fromkeys(order)):
             bar.moveTab(self._tabs.indexOf(keys[key]), pos)
-        self._tabs.setCurrentIndex(0)
+        self._tabs.setCurrentWidget(self._hw_monitor_tab)
         bar.setMovable(True)
         bar.tabMoved.connect(self._on_tab_moved)
         self._tabs.currentChanged.connect(lambda _i: self._update_safety_buttons())
@@ -1173,7 +1340,9 @@ class MainWindow(QMainWindow):
     def _update_safety_buttons(self) -> None:
         """Panic only while a test runs (any tab); Restore good only on the testing tabs."""
         testing_tabs = (self._config_tab, self._smu_tab, self._tuner_tab, self._igpu_tab, self._memory_tab)
-        self._panic_btn.setVisible(self._any_test_running())
+        running = self._any_test_running()
+        self._panic_btn.setVisible(running)
+        self._leftover_cores.set_busy(running)
         self._restore_good_btn.setVisible(self._tabs.currentWidget() in testing_tabs)
 
     def _on_tab_moved(self, _from: int, _to: int) -> None:
@@ -1189,6 +1358,8 @@ class MainWindow(QMainWindow):
     def _on_tab_changed(self, index: int) -> None:
         """Refresh data when switching tabs."""
         widget = self._tabs.widget(index)
+        if not self._leftover_cores.isHidden():
+            self._leftover_cores.refresh()  # a sleep or a change on a page may have settled it
         # Auto-refresh CO values when switching to Curve Optimizer tab (only
         # when tuner is idle — tuner sends live updates via update_current_co())
         if widget is self._smu_tab and hasattr(self._smu_tab, "_read_all_co") and not self._tuner_tab.is_running:
@@ -1387,17 +1558,15 @@ class MainWindow(QMainWindow):
         if panel is not None and not panel.confirm_close():
             event.ignore()
             return
-        # Check if ANYTHING is running (manual test OR tuner OR memory stress)
-        self._closing = True
-        manual_running = self._worker and self._worker.isRunning()
-        tuner_running = self._tuner_tab.is_running or self._igpu_tab.is_running
-        memory_running = (
-            hasattr(self, "_memory_tab")
-            and self._memory_tab._stress_worker is not None
-            and self._memory_tab._stress_worker.isRunning()
-        )
-
-        if manual_running or tuner_running or memory_running:
+        # Check if ANYTHING is running here (manual test, tuner or memory stress).
+        # A session in the background service carries on without this window.
+        memory = getattr(self, "_memory_tab", None)
+        if (
+            (self._worker and self._worker.isRunning())
+            or self._tuner_tab.needs_stop
+            or self._igpu_tab.runs_here
+            or (memory is not None and memory._stress_worker is not None and memory._stress_worker.isRunning())
+        ):
             reply = QMessageBox.question(
                 self,
                 "Test Running",
@@ -1405,9 +1574,12 @@ class MainWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if reply != QMessageBox.StandardButton.Yes:
-                self._closing = False
                 event.ignore()
                 return
+        self._closing = True
+        # Looked at again: a test may have ended while the question was open.
+        manual_running = self._worker and self._worker.isRunning()
+        tuner_running = self._tuner_tab.needs_stop or self._igpu_tab.runs_here
 
         # Stop manual test worker
         if manual_running:
@@ -1434,7 +1606,7 @@ class MainWindow(QMainWindow):
                 self._worker.finished.disconnect(self._on_worker_finished)
 
             self._worker.scheduler.force_stop()
-            if not self._worker.wait(5000):
+            if not self._worker.wait(STOP_WAIT_MS):
                 self._worker.terminate()
                 self._worker.wait(2000)
 
@@ -1447,21 +1619,37 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_memory_tab"):
             self._memory_tab.force_stop()
 
-        reapplier = getattr(self, "_co_reapplier", None)
-        if reapplier is not None:
-            reapplier.stop()
+        self.shut_down()
+        event.accept()
 
+    def shut_down(self) -> None:
+        """Save and end everything of this window, once. One step that fails does not stop the others."""
+        if getattr(self, "_shut", False):
+            return
+        self._shut = True
+        reapplier = getattr(self, "_co_reapplier", None)
+        steps = [
+            reapplier.stop if reapplier is not None else None,
+            self._save_size,
+            self._monitor_tab.stop_monitoring,
+            self._hw_monitor_tab.shutdown,
+            self._lact_tab.shutdown,
+            self._fans_tab.shutdown,
+            self._msr.close if self._msr else None,
+            self._history_db.close if self._history_db else None,
+        ]
+        for step in steps:
+            if step is None:
+                continue
+            try:
+                step()
+            except Exception:
+                log.exception("a part of the window did not end cleanly")
+
+    def _save_size(self) -> None:
         # save window size on top of the settings as stored now: tabs save
         # their own values (e.g. the CPU stop temperature) while the app runs.
         current = load_settings()
         current.window_width = self.width()
         current.window_height = self.height()
         save_settings(current)
-
-        self._monitor_tab.stop_monitoring()
-        self._hw_monitor_tab.shutdown()
-        if self._msr:
-            self._msr.close()
-        if self._history_db:
-            self._history_db.close()
-        event.accept()

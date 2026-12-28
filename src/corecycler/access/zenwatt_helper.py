@@ -50,7 +50,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-HELPER_VERSION = 5
+HELPER_VERSION = 8
 MARKER = "Managed by zenwatt-helper"
 GROUP = "zenwatt"
 
@@ -111,7 +111,7 @@ PERM_FILES: tuple[tuple[str, int, int], ...] = (
     ("sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_max_freq", 0o664, 0o644),
     ("sys/devices/system/cpu/cpu[0-9]*/online", 0o664, 0o644),
 )
-# amdgpu only: checked through the device's driver link.
+# Only on the graphics inside the processor (processor_gpus), never on a separate card.
 GPU_FILES: tuple[tuple[str, int, int], ...] = (
     ("pp_od_clk_voltage", 0o664, 0o644),
     ("power_dpm_force_performance_level", 0o664, 0o644),
@@ -290,6 +290,20 @@ IGPU_UNIT = "corecycler-igpu-clock.service"
 IGPU_RESUME_UNIT = "corecycler-igpu-clock-resume.service"
 IGPU_CHECK_UNIT = "corecycler-igpu-clock-check.service"
 IGPU_TIMER = "corecycler-igpu-clock-check.timer"
+# Every boot service the app can install, timers before the services they start.
+APP_UNITS = (
+    TUNER_UNIT,
+    CO_SETTLE_TIMER,
+    CO_SETTLE_UNIT,
+    CPU_CLOCK_UNIT,
+    CPU_CLOCK_RESUME_UNIT,
+    IGPU_TIMER,
+    IGPU_CHECK_UNIT,
+    IGPU_UNIT,
+    IGPU_RESUME_UNIT,
+)
+APP_FILES = (BOOT_CONF, IGPU_CONF, IGPU_SCRIPT)
+PANIC_SUDOERS = "etc/sudoers.d/corecycler-panic"
 SLEEP_TARGETS = "suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
 TUNER_NO_RESTART = "3 4 5 6 7 130"  # answers, not failures: never restart on them
 CPU_MHZ_MIN, CPU_MHZ_MAX = 400, 10000
@@ -357,13 +371,27 @@ if [ -f "$RUNT" ] && [ ! -L "$RUNT" ] && [ -O "$RUNT" ]; then
     fi
 fi
 find_dev() {
+    UNKNOWN= OWN=
     for d in "$SYS"/card[0-9]*/device; do
-        [ -f "$d/pp_od_clk_voltage" ] || continue
         [ "$(basename "$(readlink -f "$d/driver")")" = amdgpu ] || continue
+        # Never a separate graphics card: only those have board_info, and format 1 of gpu_metrics.
+        [ -e "$d/board_info" ] && continue
+        case "$(od -An -tu1 -j2 -N1 "$d/gpu_metrics" 2>/dev/null | tr -d ' ')" in
+        1) continue ;;
+        "") UNKNOWN="$UNKNOWN $d"; continue ;;
+        esac
+        OWN=1
+        [ -f "$d/pp_od_clk_voltage" ] || continue
         echo "$d"
         return 0
     done
-    return 1
+    [ -z "$OWN" ] || return 1 # the processor's graphics are known, but their clock cannot be set
+    # The kernel does not say which it is: only a device that is alone counts.
+    case "$UNKNOWN" in
+    "" | " "*" "*) return 1 ;;
+    esac
+    [ -f "${UNKNOWN# }/pp_od_clk_voltage" ] || return 1
+    echo "${UNKNOWN# }"
 }
 i=0
 while ! D=$(find_dev); do
@@ -470,8 +498,12 @@ def tuner_unit_text(owner: str, python: str, pythonpath: str, trust: bool, reapp
         "Type=simple\n"
         f"User={owner}\n"
         "SupplementaryGroups=zenwatt\n"
+        # Its own cgroup, to lock a test to one core: a user's scopes need a login, which ends at logout.
+        "Delegate=cpu cpuset memory pids\n"
         f"{env_lines}"
         f'ExecStart="{path_field(python)}" -m corecycler.main {" ".join(args)}\n'
+        # Killed during an iGPU test: back to 0 at once, not only at the restart (or never, after a stop).
+        f'ExecStopPost=-"{path_field(python)}" -m corecycler.tuner.igpu_guard --now\n'
         "Restart=on-failure\n"
         "RestartSec=30\n"
         f"RestartPreventExitStatus={TUNER_NO_RESTART}\n"
@@ -1297,14 +1329,51 @@ def perm_targets(root: Path) -> list[tuple[Path, int, int]]:
     out: list[tuple[Path, int, int]] = []
     for pattern, grant, stock in PERM_FILES:
         out += [(p, grant, stock) for p in sorted(root.glob(pattern))]
-    for dev in sorted(root.glob("sys/class/drm/card[0-9]*/device")):
-        try:
-            if os.path.basename(os.path.realpath(dev / "driver")) != "amdgpu":
-                continue
-        except OSError:
-            continue
+    for dev in processor_gpus(root):
         out += [(dev / name, grant, stock) for name, grant, stock in GPU_FILES if (dev / name).exists()]
     return out
+
+
+def _amdgpu_devices(root: Path) -> list[Path]:
+    return [
+        dev
+        for dev in sorted(root.glob("sys/class/drm/card[0-9]*/device"))
+        if os.path.basename(os.path.realpath(dev / "driver")) == "amdgpu"
+    ]
+
+
+def processor_gpus(root: Path) -> list[Path]:
+    """The graphics inside the processor. Only separate cards have board_info, and format 1 of
+    gpu_metrics. Where the kernel does not say, only a device that is alone counts (as in IgpuClock)."""
+    own, unknown = [], []
+    for dev in _amdgpu_devices(root):
+        if (dev / "board_info").exists():
+            continue
+        try:
+            with open(dev / "gpu_metrics", "rb") as f:
+                head = f.read(4)
+        except OSError:
+            head = b""
+        if len(head) < 4:
+            unknown.append(dev)
+        elif head[2] != 1:
+            own.append(dev)
+    return own or (unknown if len(unknown) == 1 else [])
+
+
+def restore_cards(root: Path, group_gid: int) -> int:
+    """Take back what versions before 8 gave the group on separate cards."""
+    n, granted = 0, processor_gpus(root)
+    for dev in _amdgpu_devices(root):
+        if dev in granted:
+            continue
+        for name, _grant, stock in GPU_FILES:
+            try:
+                if (dev / name).lstat().st_gid == group_gid:
+                    n += _set(dev / name, 0, stock)
+            except OSError:
+                continue
+    return n
 
 
 # Files version 1 gave the group; uninstall and install put them back to stock.
@@ -1339,6 +1408,8 @@ def apply_perms(root: Path, gid: int | None = None, restore: bool = False) -> in
     if gid is None:
         gid = 0 if restore else grp.getgrnam(GROUP).gr_gid
     n = 0
+    if not restore:
+        restore_cards(root, gid)
     for path, grant, stock in perm_targets(root):
         n += _set(path, gid, stock if restore else grant)
     return n
@@ -1557,8 +1628,17 @@ def _gid() -> int | None:
         return None
 
 
+SETUP_FILES = (UDEV_RULE, PERMS_UNIT, POLKIT_POLICY, POLKIT_RULES)
+
+
 def install(user: str, root: Path, run=subprocess.run) -> list[str]:
     done: list[str] = []
+    for rel in (GROUP_CREATED, *SETUP_FILES):  # before anything changes: a refusal leaves no half setup
+        path = root / rel
+        if path.is_symlink() or (path.exists() and not _ours(path)):
+            if not any(_ours(root / f) for f in (GROUP_CREATED, *SETUP_FILES)):
+                remove_programs(root)  # a first setup put them here just before
+            raise HelperError(f"{path} exists and was not written by ZenWatt; nothing was set up")
     if _gid() is None:
         _run(run, ["groupadd", "--system", GROUP])
         write_owned(root / GROUP_CREATED, f"# {MARKER}\n{GROUP}\n")
@@ -1583,36 +1663,66 @@ def install(user: str, root: Path, run=subprocess.run) -> list[str]:
     return done
 
 
-def uninstall(user: str, root: Path, run=subprocess.run) -> list[str]:
+def remove_boot_services(root: Path, run=subprocess.run) -> list[str]:
+    """Stop and remove every boot service the app installed (ours only). They
+    need group zenwatt or this helper, so they must not outlive them."""
     done: list[str] = []
+    for unit in APP_UNITS:
+        path = root / UNIT_DIR / unit
+        if _app_file_ours(path):
+            _run(run, ["systemctl", "disable", "--now", unit], check=False)
+            path.unlink()
+            done.append(f"removed {unit}")
+    for rel in (*APP_FILES, PANIC_SUDOERS):
+        path = root / rel
+        if _app_file_ours(path):
+            path.unlink()
+            done.append(f"removed /{rel}")
+    clear_igpu_target(root)
+    for rel in (BOOT_CONF, IGPU_SCRIPT):
+        with contextlib.suppress(OSError):
+            (root / rel).parent.rmdir()  # only when empty
+    return done
+
+
+def uninstall(user: str, root: Path, run=subprocess.run) -> list[str]:
+    done = remove_boot_services(root, run)
     _run(run, ["systemctl", "disable", UNIT_NAME], check=False)
-    for rel in (UDEV_RULE, PERMS_UNIT, POLKIT_POLICY, POLKIT_RULES):
+    for rel in SETUP_FILES:
         if remove_owned(root / rel):
             done.append(f"removed /{rel}")
     _run(run, ["udevadm", "control", "--reload"], check=False)
     _run(run, ["systemctl", "daemon-reload"], check=False)
     restore_legacy(root, _gid())
-    done.append(f"restored {apply_perms(root, restore=True)} hardware files to root")
+    cards = 0 if (gid := _gid()) is None else restore_cards(root, gid)
+    done.append(f"restored {apply_perms(root, restore=True) + cards} hardware files to root")
     try:
         members = grp.getgrnam(GROUP).gr_mem
     except KeyError:
         members = []
     if user in members:
-        _run(run, ["gpasswd", "-d", user, GROUP])
-        done.append(f"removed {user} from {GROUP}")
+        try:
+            _run(run, ["gpasswd", "-d", user, GROUP])
+            done.append(f"removed {user} from {GROUP}")
+        except HelperError as e:  # the root programs below must go all the same
+            done.append(f"could not remove {user} from {GROUP}: {e}")
     created = _ours(root / GROUP_CREATED)
     if created and not [m for m in members if m != user]:
         _run(run, ["groupdel", GROUP], check=False)
         done.append(f"deleted group {GROUP}")
     remove_owned(root / GROUP_CREATED)
     remove_owned(root / LEGACY_HELPER)
+    with contextlib.suppress(OSError):
+        (root / SMU_LOCK).unlink()
+    remove_programs(root)
+    return done
+
+
+def remove_programs(root: Path) -> None:
     for name in PROGRAMS:
         remove_owned(root / LIB_DIR / name)
     with contextlib.suppress(OSError):
-        (root / SMU_LOCK).unlink()
-    with contextlib.suppress(OSError):
         (root / LIB_DIR).rmdir()  # only when empty
-    return done
 
 
 def _run(run, argv: list[str], check: bool = True) -> None:

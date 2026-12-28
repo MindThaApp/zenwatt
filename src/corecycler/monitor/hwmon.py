@@ -61,6 +61,19 @@ class HWMonReader:
         self._hwmon_path: Path | None = None
         self._superio_path: Path | None = None  # fallback voltage from Super I/O
         self._find_device()
+        self._found = self._which_found()
+
+    def _which_found(self) -> tuple[bool, bool]:
+        return self._hwmon_path is not None, self._superio_path is not None
+
+    def _find_again_if_gone(self) -> None:
+        """A reloaded driver comes back under another number, so look again
+        until everything found at the start is there."""
+        paths = (self._hwmon_path, self._superio_path)
+        if self._which_found() == self._found and all(p is None or p.exists() for p in paths):
+            return
+        self._hwmon_path = self._superio_path = None
+        self._find_device()
 
     def _find_device(self) -> None:
         """Find a supported CPU hwmon device (prefer AMD drivers over coretemp)."""
@@ -91,6 +104,7 @@ class HWMonReader:
 
     def read(self) -> HWMonData:
         data = HWMonData()
+        self._find_again_if_gone()
         if not self._hwmon_path:
             return data
 

@@ -1,12 +1,14 @@
-# Contributing to CoreCycler
+<!-- markdownlint-disable MD013 -->
+
+# Contributing to ZenWatt
 
 ## Quick Start
 
 ### NixOS (recommended)
 
 ```bash
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler
+git clone https://github.com/MindThaApp/zenwatt.git
+cd zenwatt
 nix develop                  # ruff, nixfmt, pre-commit hooks
 ruff check src/              # the Python lint gate
 
@@ -17,11 +19,10 @@ nix develop '.#packages.x86_64-linux.default' --command python -m pytest -m 'not
 ### Other Distros
 
 ```bash
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler
+git clone https://github.com/MindThaApp/zenwatt.git
+cd zenwatt
 python3 -m venv .venv && source .venv/bin/activate   # PEP 668: system pip is managed
-pip install -e ".[dev]"   # installs pytest, ruff, hypothesis
-pip install PySide6       # Qt6 bindings (required for tuner engine tests)
+pip install -e ".[dev]"   # installs PySide6, pytest, ruff, hypothesis
 pytest tests/ -v
 ```
 
@@ -87,6 +88,9 @@ fixtures import the tuner engine, which imports Qt.
 | External tools | `test_tools.py`, `test_tool_prompt.py` | Binary resolution, the missing-tool prompt |
 | Contracts | `test_contracts.py`, `test_tool_discovery_live.py` | Drift pins (Ring A) and live checks (Ring B) |
 | History | `test_history_*.py` | SQLite persistence, export, context |
+| Verdicts | `test_execution.py`, `test_false_passes.py` | What may count as passed, sleep, a full disk, leftover loads |
+| Spec contracts | `test_test_order_spec.py`, `test_state_transition_spec.py` | The tables in `docs/` checked against the code |
+| Windows app | `windows/tests/ZenWatt.Core.Tests/` | xUnit tests, run on Windows (see [windows/README.md](windows/README.md)) |
 
 ### Property-Based Tests (Hypothesis)
 
@@ -144,7 +148,7 @@ To run: `pytest tests/test_tuner_engine.py -k "Invariant" -v`
 
 ## Adding a Stress Test Backend
 
-CoreCycler uses a backend registry. Adding a new backend is 4 steps:
+ZenWatt uses a backend registry. Adding a new backend is 4 steps:
 
 1. Create `src/corecycler/engine/backends/<name>.py`
 2. Subclass `StressBackend` from `base.py` and implement:

@@ -6,7 +6,7 @@ import os
 
 from pathlib import Path
 
-from corecycler.config.paths import unique_file, user_home
+from corecycler.config.paths import as_user, unique_file, user_home
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -152,7 +152,9 @@ class ReportDialog(QDialog):
             return
         path = str(unique_file(Path(path)))              # never overwrite an existing file
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            with as_user():
+                f = open(path, "w", encoding="utf-8")
+            with f:
                 f.write(self.text)
             self.status.setText(f"Saved to {path}")
         except OSError as e:

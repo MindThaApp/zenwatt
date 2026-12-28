@@ -52,3 +52,19 @@ def test_lock_hint(app):
     assert o.hint_text() == "Position locked · right-click › Unlock position"
     o._set_locked(False)
     assert "Ctrl" in o.toolTip()
+
+
+@pytest.mark.parametrize("cards", [1, 2])
+def test_the_widget_tells_two_graphics_cards_apart(app, cards):
+    devices = tuple(
+        Device(
+            f"gpu/card{i}",
+            "Radeon",
+            DeviceKind.GPU,
+            f"AMD · card{i}",
+            (Group("g", (Reading(f"gpu/card{i}/load", "GPU", Kind.LOAD, 5.0),)),),
+        )
+        for i in range(cards)
+    )
+    names = [e.name for e in ov.entries_from(Snapshot(devices), [f"{d.id}/load" for d in devices], {})]
+    assert names == (["GPU"] if cards == 1 else ["GPU card0", "GPU card1"])

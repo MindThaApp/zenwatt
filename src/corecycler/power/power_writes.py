@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 from pathlib import Path
 
-from corecycler.config.paths import fix_sudo_ownership, user_home
+from corecycler.config.paths import atomic_write, mkdir_for_user, user_home
 
 log = logging.getLogger(__name__)
 
@@ -37,21 +35,6 @@ TRACKING_NAME = "power-tracking.json"
 CLEAN_WINDOW_S = 600  # tracking must have started within 10 minutes of the restart
 
 
-def _atomic(path: Path, text: str) -> None:
-    """Write beside the file under a unique temp name, so two processes never share one."""
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.chmod(tmp, 0o644)
-        fix_sudo_ownership(tmp)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)  # only the temp file made above
-        raise
-
-
 def uptime_s() -> float | None:
     try:
         return float(Path("/proc/uptime").read_text().split()[0])
@@ -68,8 +51,8 @@ def start_tracking(base: Path | None = None) -> None:
     if path.exists():
         return
     try:
-        d.mkdir(parents=True, exist_ok=True)
-        _atomic(path, json.dumps({"boot_id": boot_id(), "uptime_s": uptime_s()}))
+        mkdir_for_user(d)
+        atomic_write(path, json.dumps({"boot_id": boot_id(), "uptime_s": uptime_s()}))
     except OSError as e:
         log.info("power write tracking not started: %s", e)
 
@@ -95,8 +78,8 @@ def mark(base: Path | None = None) -> None:
     global _UNMARKED
     d = base or data_dir()
     try:
-        d.mkdir(parents=True, exist_ok=True)
-        _atomic(d / MARKER_NAME, json.dumps({"boot_id": boot_id()}))
+        mkdir_for_user(d)
+        atomic_write(d / MARKER_NAME, json.dumps({"boot_id": boot_id()}))
     except OSError as e:
         _UNMARKED = True
         log.info("power write marker not written: %s", e)

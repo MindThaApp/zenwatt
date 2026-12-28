@@ -22,7 +22,7 @@ ALLOWED = (0, 1)
 
 def _require_mechanism() -> None:
     if containment.available_mechanism(refresh=True) is None:
-        pytest.skip("no systemd cgroup scope available on this host")
+        pytest.skip("this host does not enforce a cgroup core lock")
 
 
 def test_a_contained_child_cannot_escape_its_cpuset():
@@ -72,4 +72,4 @@ def test_the_watchdog_observation_matches_the_kernel_record():
         assert cgroup is not None, "payload never showed the named scope in /proc"
         assert containment.scope_effective_cpus(cgroup) == set(ALLOWED)
     finally:
-        execution.kill_process_group(proc)
+        execution.stop_process_groups([proc])

@@ -1,3 +1,5 @@
+<!-- markdownlint-disable MD013 -->
+
 # ZenWatt for Windows
 
 The Windows version of ZenWatt as its own app. Spec: [docs/specs/zenwatt-windows.md](../docs/specs/zenwatt-windows.md).
@@ -16,16 +18,18 @@ Supported first: Zen 4 (Raphael) and Zen 5 (Granite Ridge) desktop.
 
 ## Slice 2: stability test with CoreCycler
 
-- Runs the user's own CoreCycler (https://github.com/sp00n/corecycler, CC BY-NC-SA 4.0), which ZenWatt does not
+- Runs the user's own CoreCycler (<https://github.com/sp00n/corecycler>, CC BY-NC-SA 4.0), which ZenWatt does not
   include. The user chooses its folder once; ZenWatt never writes into it.
 - Each test runs from a work copy in `%LOCALAPPDATA%\ZenWatt\corecycler\` with a config ZenWatt builds from
   CoreCycler's defaults: Automatic Test Mode, resume-after-crash, update checks and event log changes are forced off.
   CoreCycler's Curve Optimizer and voltage tools are never copied.
-- Start, Stop and per-core results (passed, error, WHEA) in the "Stability test" panel; a crash during a test is
+- **Start test**, **Stop test** and per-core results (passed, error, WHEA) in the "Stability test" panel; a crash during a test is
   reported on the next start from the run record in `%LOCALAPPDATA%\ZenWatt\stress\`.
 - BIOS Curve Optimizer values are only read; nothing in this slice writes them.
 
 ## Build and test
+
+From the `windows` folder:
 
 ```powershell
 dotnet test tests/ZenWatt.Core.Tests

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import tomllib
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
@@ -12,9 +13,6 @@ from corecycler.power import zenwatt_profile
 from corecycler.profiles import store
 from corecycler.profiles import workload as wl
 from corecycler.profiles.results import STOCK_CPU, STOCK_GPU, TuningResult, stock_result
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 CPU = TuningResult("cpu-snap-1", "cpu", "Tuned", {"0": -20, "1": -15}, proven_fmax_mhz=4500)
 GPU = TuningResult("gpu-1", "gpu", "iGPU tune", {"igpu": -10}, proven_igpu_mhz=2400)
@@ -210,10 +208,12 @@ def test_unreadable_workloads_file_is_left_alone_and_retried(tmp_path):
     assert not (legacy / store.MARKER_NAME).exists()
 
 
-def test_fresh_install_gets_the_presets(tmp_path):
+def test_fresh_install_ships_no_profiles_or_rules(tmp_path):
+    """Limits that suit one processor are wrong for another: only the built-in Stock is offered."""
     pdir = tmp_path / "p"
-    store.migrate(pdir, tmp_path / "legacy", RESULTS, TARGET)
-    assert [p.name for p in store.list_profiles(pdir)] == sorted(p.name for p in wl.seed_profiles())
+    assert store.migrate(pdir, tmp_path / "legacy", RESULTS, TARGET) is None
+    assert store.list_profiles(pdir) == []
+    assert store.load_autoswitch(pdir) == {"enabled": False, "rules": [], "default": None}
     assert not (tmp_path / "legacy" / wl.WORKLOADS_NAME).exists()
 
 
@@ -549,15 +549,31 @@ def test_a_name_with_dots_is_kept(tmp_path):
 
 @pytest.fixture
 def as_sudo_root(monkeypatch):
-    import os
+    """Root under sudo: the names of files opened while root had the user's rights."""
+    from corecycler.config import paths
 
-    chowned: list = []
+    opened: list[str] = []
+    now = {"uid": 0}
+
+    def set_fs_ids(uid, _gid):
+        before, now["uid"] = now["uid"], uid
+        return before, 0
+
+    real_open = open
+
+    def spy(path, *a, **kw):
+        if now["uid"] == os.getuid():
+            opened.append(Path(path).name)
+        return real_open(path, *a, **kw)
+
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "chown", lambda p, uid, gid: chowned.append(os.path.basename(p)))
+    monkeypatch.setattr(paths, "_set_fs_ids", set_fs_ids)
+    monkeypatch.setattr(paths, "_set_groups", lambda _groups: None)
+    monkeypatch.setattr("builtins.open", spy)
     monkeypatch.setenv("SUDO_USER", "alice")
-    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(os.getuid()))
     monkeypatch.setenv("SUDO_GID", "1001")
-    return chowned
+    return opened
 
 
 def test_the_copy_lock_file_is_handed_to_the_user_under_sudo(tmp_path, as_sudo_root):

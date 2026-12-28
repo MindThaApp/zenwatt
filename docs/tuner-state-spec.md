@@ -15,7 +15,7 @@ this chart covers what happens to a core once it has a verdict.
 | NOT_STARTED | COARSE_SEARCH (entry step, verdict ignored) | COARSE_SEARCH |
 | COARSE_SEARCH | COARSE_SEARCH, SETTLED (hit max) | FINE_SEARCH, SETTLED |
 | FINE_SEARCH | FINE_SEARCH, SETTLED | SETTLED |
-| SETTLED | CONFIRMING, CONFIRMED (no best found) | same |
+| SETTLED | CONFIRMING, CONFIRMED (no best found, stock baseline), BACKOFF_PRECONFIRM (no best found, untested baseline) | same |
 | CONFIRMING | CONFIRMED (HARDENING_T1 with tiers) | CONFIRMING (retry), FAILED_CONFIRM |
 | FAILED_CONFIRM | BACKOFF_PRECONFIRM, CONFIRMED (at baseline) | same |
 | BACKOFF_PRECONFIRM | BACKOFF_PRECONFIRM (midpoint probe), BACKOFF_CONFIRMING, CONFIRMED (converged; HARDENING_T1 with tiers) | BACKOFF_PRECONFIRM, CONFIRMED (floor/baseline) |

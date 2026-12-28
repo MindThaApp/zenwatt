@@ -203,7 +203,7 @@ class TestMemoryStressLifecycle:
         tab._stress_worker = worker
         tab.force_stop()
         assert worker.stop.called
-        assert worker.wait.call_args.args == (3000,)
+        assert worker.wait.call_args.args == (10_000,)
         assert worker.terminate.called
 
     def test_the_child_isolates_itself_and_dies_with_its_parent(self, tab, monkeypatch):

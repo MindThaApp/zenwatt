@@ -522,3 +522,83 @@ class TestProfileCommand:
             ["profile", "apply", "a", "--x"],
         ):
             assert cli.cli_main(argv) == cli.EXIT_REFUSED
+
+
+class TestStopSignal:
+    def _run(self, db, when):
+        import os
+        import signal
+
+        seen = {"inside": False, "aborts": 0, "during": 0}
+
+        class Engine(FakeEngine):
+            def _busy(self):  # a write to the processor or the history
+                seen["inside"] = True
+                os.kill(os.getpid(), signal.SIGTERM)
+                for _ in range(1000):
+                    pass
+                seen["inside"] = False
+
+            def start(self):
+                self.status = "running"
+                if when == "start":
+                    self._busy()
+                else:
+                    QTimer.singleShot(0, self._busy)
+
+            def abort(self):
+                seen["aborts"] += 1
+                seen["during"] += seen["inside"]
+                self.status = "idle"
+                self.status_changed.emit("idle")
+
+        before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
+        code = cli.cmd_run(None, None, False, engine_factory=lambda *_: Engine("runs"), db=db)
+        assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)] == before
+        return code, seen
+
+    @pytest.mark.parametrize("when", ["start", "running"])
+    def test_a_stop_waits_for_the_step_in_progress(self, db, when):
+        code, seen = self._run(db, when)
+        assert code == cli.EXIT_SIGNAL and seen["aborts"] == 1 and seen["during"] == 0
+
+    def test_a_start_that_fails_sets_the_cores_back(self, db):
+        aborts = []
+
+        class Engine(FakeEngine):
+            def start(self):
+                raise OSError("disk full")
+
+            def abort(self):
+                aborts.append(1)
+
+        with pytest.raises(OSError, match="disk full"):
+            cli.cmd_run(None, None, False, engine_factory=lambda *_: Engine("runs"), db=db)
+        assert aborts == [1]
+
+    def test_a_terminal_that_is_gone_does_not_keep_the_values(self, db, monkeypatch):
+        import os
+        import signal
+
+        class Gone:
+            def write(self, _text):
+                raise BrokenPipeError
+
+            flush = lambda self: None  # noqa: E731
+
+        aborts = []
+
+        class Engine(FakeEngine):
+            log_message = Signal(str)
+
+            def start(self):
+                self.status = "running"
+                QTimer.singleShot(0, lambda: os.kill(os.getpid(), signal.SIGTERM))
+
+            def abort(self):
+                aborts.append(1)
+                self.log_message.emit("Tuner aborted")
+
+        monkeypatch.setattr(_sys, "stdout", Gone())
+        code = cli.cmd_run(None, None, False, engine_factory=lambda *_: Engine("runs"), db=db)
+        assert code == cli.EXIT_SIGNAL and aborts == [1]

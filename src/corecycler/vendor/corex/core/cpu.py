@@ -11,7 +11,7 @@ from corecycler.vendor.corex.core.model import Device, DeviceKind, Group, Kind, 
 from corecycler.vendor.corex.core.rates import RateTracker
 from corecycler.vendor.corex.core.sysfs import Roots, list_dir, read_int, read_text
 
-CPU_TEMP_DRIVERS = ("k10temp", "coretemp", "zenpower")
+CPU_TEMP_DRIVERS = ("k10temp", "coretemp", "zenpower", "zenpower3", "zenpower5")
 
 
 def clean_cpu_name(model: str) -> str:

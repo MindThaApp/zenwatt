@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +35,9 @@ class Runner:
     def __call__(self, argv, **kw):
         self.calls.append(argv)
         return SimpleNamespace(returncode=self.rc, stdout="", stderr="boom" if self.rc else "")
+
+
+ME = os.getuid()
 
 
 def _profile(d: Path, name: str = "p", extras: Extras | None = None) -> Path:
@@ -137,16 +142,188 @@ def test_a_boot_profile_with_automatic_igpu_turns_the_startup_cap_off(tmp_path):
     igpu_boot.disable.assert_called_once()
 
 
+class _Igpu:
+    """A startup cap whose removal fails when there is none, like systemctl's."""
+
+    def __init__(self, state=None):
+        self.state = state or BootStatus(False, None)
+
+    def status(self):
+        return self.state
+
+    def enable(self, mhz, minutes=5):
+        self.state = BootStatus(True, mhz, minutes)
+        return True, "ok"
+
+    def disable(self):
+        if not self.state.enabled:
+            return False, "no such unit"
+        self.state = BootStatus(False, None)
+        return True, "off"
+
+
+def _boot(tmp_path, name, extras, igpu, bp, persist=lambda: (True, "")):
+    return zenwatt_profile.set_boot(_profile(tmp_path / "profiles", name, extras), persist, igpu, bp, SPEC)
+
+
+def test_put_back_works_when_no_igpu_cap_was_set_before(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    assert _boot(tmp_path, "old", Extras(4000, None), igpu, bp).ok
+    res = _boot(tmp_path, "new", Extras(5000, None), igpu, bp, lambda: (False, "cancelled"))
+    assert "were put back" in res.message()
+    assert (bp.status().name, bp.status().cpu_mhz) == ("old", 4000)
+
+
+def test_a_failing_first_part_is_put_back_too(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    assert _boot(tmp_path, "old", Extras(4000, 1000), igpu, bp).ok
+    systemctl, failed = bp._systemctl, []
+
+    def once(*args):
+        if args[0] == "enable" and not failed:
+            failed.append(args)
+            return False, "refused"
+        return systemctl(*args)
+
+    bp._systemctl = once
+    res = _boot(tmp_path, "new", Extras(5000, 2000), igpu, bp)
+    assert not res.ok and "were put back" in res.message()
+    assert (bp.status().name, bp.status().cpu_mhz, igpu.state.mhz) == ("old", 4000, 1000)
+
+
+def test_a_cancel_that_changed_nothing_puts_nothing_back(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    assert _boot(tmp_path, "old", Extras(4000, None), igpu, bp).ok
+    asked = []
+    bp.enable = lambda *a, **k: asked.append(a) or (False, "cancelled")
+    res = _boot(tmp_path, "new", Extras(5000, None), igpu, bp)
+    assert not res.ok and len(asked) == 1 and "put back" not in res.message()
+
+
+def test_put_back_keeps_the_units_when_the_old_profile_file_is_gone(tmp_path):
+    bp, igpu = BootProfile(tmp_path / "root", Runner()), _Igpu()
+    toml = _profile(tmp_path / "profiles", "old")
+    toml.write_text(toml.read_text().replace("igpu = 0", "all = -10"))
+    assert zenwatt_profile.set_boot(toml, lambda: (True, ""), igpu, bp, SPEC).ok and bp.has_units()
+    toml.unlink()
+    assert "were put back" in _boot(tmp_path, "new", Extras(5000, None), igpu, bp, lambda: (False, "no")).message()
+    assert bp.status().name == "old" and bp.has_units()
+
+
 def test_boot_writes_zensmu_last_and_reports_its_failure(tmp_path):
     toml = _profile(tmp_path / "profiles", "daily", Extras(3550, 2600))
     bp = BootProfile(tmp_path / "root", Runner())
     igpu_boot = MagicMock()
     igpu_boot.enable.return_value = (True, "ok")
     res = zenwatt_profile.set_boot(toml, lambda: (False, "root required"), igpu_boot, bp, SPEC)
-    assert res.failed == ("ZenSMU boot profile", "root required")
-    # The boot files went first (one batch); a failed batch would have left ZenSMU's profile alone.
-    igpu_boot.enable.assert_called_once()
-    assert (tmp_path / "root/etc/corecycler/boot-profile.conf").exists()
+    assert res.failed == ("ZenSMU boot profile", "root required. The earlier boot settings were put back")
+    # The boot files went first (one batch); nothing was set before, so nothing is now.
+    igpu_boot.enable.assert_called()
+    assert not (tmp_path / "root/etc/corecycler/boot-profile.conf").exists()
+
+
+@pytest.mark.parametrize("restorable", [True, False])
+def test_a_failed_use_at_boot_puts_the_earlier_profile_back(tmp_path, restorable):
+    bp = BootProfile(tmp_path / "root", Runner())
+    igpu_boot = MagicMock()
+    igpu_boot.enable.side_effect = lambda mhz, minutes: (
+        setattr(igpu_boot.status, "return_value", BootStatus(True, mhz, minutes)) or (True, "ok")
+    )
+    igpu_boot.status.return_value = BootStatus(False, None, 5)
+    old = _profile(tmp_path / "profiles", "old", Extras(5200, 2900))
+    assert zenwatt_profile.set_boot(old, lambda: (True, ""), igpu_boot, bp, SPEC).ok
+    conf = tmp_path / "root/etc/corecycler/boot-profile.conf"
+    if not restorable:
+        conf.write_text(conf.read_text() + "CORE_CO=garbled\n")
+    before = conf.read_text()
+    igpu_boot.status.return_value = BootStatus(True, 2900, 7)
+    new = _profile(tmp_path / "profiles", "new", Extras(4400, 2100))
+    res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+    assert not res.ok and "cancelled" in res.message()
+    assert igpu_boot.enable.call_args.args == (2900, 7)
+    if restorable:
+        assert conf.read_text() == before and res.applied == [] and "put back" in res.message()
+    else:
+        assert "could not be put back" in res.message() and "use a profile at boot again" in res.message()
+
+
+def _undo_refused(tmp_path, tab=None):
+    """A profile that turns the startup cap off, then a later step fails; the old helper may not set it again."""
+    from corecycler.power.igpu_boot import WRONG_CARD
+
+    igpu_boot = tab._igpu_boot if tab else MagicMock()
+    igpu_boot.card_refusal.return_value = WRONG_CARD
+    igpu_boot.status.return_value = BootStatus(True, 2900, 5)
+    igpu_boot.disable.side_effect = lambda: (
+        setattr(igpu_boot.status, "return_value", BootStatus(False, None, 5)) or (True, "ok")
+    )
+    igpu_boot.enable.side_effect = lambda *_a: (False, WRONG_CARD)
+    return igpu_boot, _profile(tmp_path / "profiles", "new", Extras(4400, None))
+
+
+def test_an_undo_the_old_helper_refuses_says_what_to_do_first(tmp_path):
+    igpu_boot, new = _undo_refused(tmp_path)
+    bp = BootProfile(tmp_path / "root", Runner())
+    text = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC).message()
+    assert "cancelled" in text and "could not be put back" in text
+    assert "open Hardware access to solve this, then use a profile at boot again" in text
+
+
+def test_an_undo_that_works_for_one_part_only_says_which_is_left(tmp_path):
+    bp = BootProfile(tmp_path / "root", Runner())
+    igpu_boot, new = _undo_refused(tmp_path)
+    old = _profile(tmp_path / "profiles", "old", Extras(5200, None))
+    bp.enable("old", old, 5200, 2900, **vars(SPEC))
+    res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+    assert bp.status().name == "old" and not igpu_boot.status().enabled
+    assert res.applied == ["iGPU startup cap off"] and "4400" not in res.message()
+    assert "iGPU startup cap: Not set" in res.message() and "CPU clock limit" not in res.message()
+
+
+def test_what_came_back_is_not_listed_as_done(tmp_path):
+    """The cap comes back without the target an applied profile had given its re-check."""
+    igpu_boot, new = _undo_refused(tmp_path)
+    igpu_boot.status.return_value = BootStatus(True, 2900, 5, follow=2600)
+    igpu_boot.enable.side_effect = lambda mhz, minutes: (
+        setattr(igpu_boot.status, "return_value", BootStatus(True, mhz, minutes)) or (True, "ok")
+    )
+    bp = MagicMock()
+    after = BootProfileStatus("new", "/n", 4400, None)
+    bp.status.side_effect = [BootProfileStatus("old", "/p", 5200, 2900)] + [after] * 9
+    bp.enable.side_effect = [(True, "ok"), (False, "disk full")]
+    res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+    assert res.applied == ["CPU clock limit 4400 MHz at boot"] and "disk full" in res.message()
+
+
+def test_an_undo_that_fails_for_another_reason_does_not_blame_the_access(tmp_path):
+    from corecycler.power.boot_profile import HELPER_TOO_OLD
+
+    igpu_boot, new = _undo_refused(tmp_path)
+    for why, access in (("disk full", False), (HELPER_TOO_OLD, True)):
+        igpu_boot.status.return_value = BootStatus(True, 2900, 5)
+        igpu_boot.enable.side_effect = lambda *_a, _why=why: (False, _why)
+        bp = BootProfile(tmp_path / "root", Runner())
+        res = zenwatt_profile.set_boot(new, lambda: (False, "cancelled"), igpu_boot, bp, SPEC)
+        assert res.needs_access is access and ("Hardware access" in res.message()) is access
+        assert "Nothing was changed" not in res.message()
+
+
+def test_tab_an_undo_the_old_helper_refuses_offers_the_update(tab, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    _, new = _undo_refused(tmp_path, tab)
+    _select(tab, new)
+    tab._zen.run_write.side_effect = lambda *a, preview=False, **k: (preview, "plan" if preview else "cancelled")
+    with (
+        patch(YES, return_value=QMessageBox.StandardButton.Yes),
+        patch("corecycler.service_install.current_spec", return_value=SPEC),
+        patch("corecycler.gui.zensmu_tab.access_dialog.offer_update") as offer,
+        patch.object(tab, "_say") as say,
+    ):
+        tab._use_at_boot()
+    assert "could not be put back" in say.call_args_list[-1].args[0]  # the whole story stays in the status line
+    offer.assert_called_once()
+    assert "could not be put back" in offer.call_args.args[2] and not tab._boot.enabled
 
 
 def test_boot_profile_refuses_a_foreign_file(tmp_path):
@@ -494,13 +671,33 @@ def test_tab_buttons_have_tooltips_and_no_text_under_them(tab):
 
 @pytest.fixture
 def as_sudo_root(monkeypatch):
+    import io
     import os
+
+    from corecycler.config import paths
 
     chowned: list = []
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "chown", lambda p, uid, gid: chowned.append((Path(p).name, uid, gid)))
+    monkeypatch.setattr(paths, "ROOT_UID", os.getuid())  # files made here stand in for root's
+    monkeypatch.setattr(os, "chown", lambda p, uid, gid, **_: chowned.append((Path(p).name, uid, gid)))
+    ids = {"now": (0, 0)}
+
+    def set_fs_ids(uid, gid):
+        before, ids["now"] = ids["now"], (uid, gid)
+        return before
+
+    monkeypatch.setattr(paths, "_set_fs_ids", set_fs_ids)
+    monkeypatch.setattr(paths, "_set_groups", lambda _groups: None)
+    real_open = io.open
+
+    def opened(path, mode="r", *a, **kw):
+        if "x" in mode:  # a new file belongs to whoever root works as at that moment
+            chowned.append((Path(path).name, *ids["now"]))
+        return real_open(path, mode, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", opened)
     monkeypatch.setenv("SUDO_USER", "alice")
-    monkeypatch.setenv("SUDO_UID", "1000")
+    monkeypatch.setenv("SUDO_UID", str(os.getuid()))
     monkeypatch.setenv("SUDO_GID", "1001")
     return chowned
 
@@ -537,17 +734,18 @@ def test_trash_as_plain_root_deletes_nothing(tmp_path, monkeypatch, as_sudo_root
 def test_new_files_are_handed_to_the_user_and_existing_ones_are_not(tmp_path, as_sudo_root):
     toml = _profile(tmp_path / "profiles", "a", Extras(3550, None))
     zenwatt_profile.duplicate(toml)
-    assert sorted(as_sudo_root) == [("a (2).toml", 1000, 1001), ("a (2).zenwatt.json", 1000, 1001)]
+    assert sorted(as_sudo_root) == [("a (2).toml", ME, 1001), ("a (2).zenwatt.json", ME, 1001)]
     as_sudo_root.clear()
     from corecycler.profiles import store
     from corecycler.profiles.workload import WorkloadProfile
 
     store.create(tmp_path / "profiles", WorkloadProfile("a"))
-    assert sorted(n for n, *_ in as_sudo_root) == ["a (3).toml", "a (3).zenwatt.json"]
+    # (the folder too: it stands in for one an older run left to root)
+    assert sorted({n for n, *_ in as_sudo_root}) == ["a (3).toml", "a (3).zenwatt.json", "profiles"]
     as_sudo_root.clear()
     ok, _, new = zenwatt_profile.import_profile(toml, tmp_path / "new" / "dir", _checker())
     assert ok
-    assert [n for n, *_ in as_sudo_root] == ["new", "dir", "a.toml"]  # folders made here, then the file
+    assert [n for n, *_ in as_sudo_root] == ["a.toml"]  # its folders were made with the user's own rights
     as_sudo_root.clear()
     zenwatt_profile.rename(new, "b")  # a hard link keeps the owner: nothing to change
     assert as_sudo_root == []
@@ -555,13 +753,20 @@ def test_new_files_are_handed_to_the_user_and_existing_ones_are_not(tmp_path, as
 
 def test_export_under_the_home_folder_is_handed_to_the_user(tmp_path, monkeypatch, as_sudo_root):
     toml = _profile(tmp_path / "profiles", "a")
-    monkeypatch.setattr(zenwatt_profile, "user_home", lambda: tmp_path)
+    rights = []
+
+    @contextlib.contextmanager
+    def as_user():
+        rights.append("user")
+        yield
+        rights.append("back")
+
+    monkeypatch.setattr(zenwatt_profile, "as_user", as_user)
     assert zenwatt_profile.export_bundle(toml, tmp_path / "a.zenwatt-profile.zip")[0]
-    assert as_sudo_root == [(".a.zenwatt-profile.zip.tmp", 1000, 1001)]  # renamed to the export
-    as_sudo_root.clear()
-    monkeypatch.setattr(zenwatt_profile, "user_home", lambda: tmp_path / "elsewhere")
+    assert rights == ["user", "back"]  # made with the user's rights, so it is theirs from the start
+    monkeypatch.setattr(zenwatt_profile, "in_users_hands", lambda _p: False)
     assert zenwatt_profile.export_bundle(toml, tmp_path / "b.zenwatt-profile.zip")[0]
-    assert as_sudo_root == []
+    assert len(rights) == 2
 
 
 def test_tab_use_at_boot_with_built_in_stock(tab, tmp_path):

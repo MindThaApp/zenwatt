@@ -766,6 +766,7 @@ class TestAdoptLegacyRootDb:
         src = HistoryDB(root_path)
         src.create_run(RunRecord(cpu_model="legacy-root", backend="mprime"))
         src.close()
+        root_path.with_name("root.db.adopted").write_text("an earlier one")
         for sidecar in ("-wal", "-shm"):
             root_path.with_name(root_path.name + sidecar).write_bytes(b"")
 
@@ -779,7 +780,8 @@ class TestAdoptLegacyRootDb:
             assert counts == {"runs": 1}
             assert merged == [root_path]
             assert not root_path.exists()
-            assert root_path.with_name("root.db.adopted").exists()
+            assert root_path.with_name("root.db.adopted").read_text() == "an earlier one"
+            assert root_path.with_name("root.db (2).adopted").stat().st_size
             assert not root_path.with_name("root.db-wal").exists()
             assert not root_path.with_name("root.db-shm").exists()
         finally:

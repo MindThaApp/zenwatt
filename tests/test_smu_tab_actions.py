@@ -71,6 +71,7 @@ class TestReadAllCo:
     def test_persistent_failure_marks_err(self, tab):
         smu = _smu()
         smu.get_co_offset.return_value = None
+        smu.check_writable.return_value = (True, "OK")
         tab._smu = smu
         tab._read_all_co()
         assert tab._table.item(0, 2).text() == "ERR"

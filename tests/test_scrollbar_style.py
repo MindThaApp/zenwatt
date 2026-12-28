@@ -42,3 +42,14 @@ def test_follow_applies_and_updates_on_scheme_change(qapp):
         assert style.scrollbar_qss(style.theme) != dark
     finally:
         qapp.setStyleSheet(old)
+
+
+def test_no_closed_window_is_deleted_while_qt_restyles(monkeypatch):
+    """Qt walks a list of all widgets; a garbage collection in between crashed it."""
+    import gc
+
+    during = []
+    monkeypatch.setattr(style, "_apply_theme", lambda *_a: during.append(gc.isenabled()))
+    assert gc.isenabled()
+    style.apply_theme(None, "x")
+    assert during == [False] and gc.isenabled()

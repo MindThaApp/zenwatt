@@ -3,8 +3,8 @@
 A theme can name a ``pattern`` (see ``themes.py``). The Settings > Background menu picks
 how it is shown: ``plain`` (nothing is drawn), ``pattern`` (one still frame) or
 ``animated`` (slow motion). Everything is painted in memory; the animation is one
-low-rate timer that only runs while the window is visible, in front, and no test is
-running, so it never competes with a stability or power measurement.
+low-rate timer that only runs while the window is on screen and no test is running, so
+it never competes with a stability or power measurement.
 """
 
 from __future__ import annotations
@@ -475,12 +475,16 @@ class BackgroundFx(QWidget):
         self.refresh()
         self.update()
 
-    def _window_in_front(self) -> bool:
+    def _window_on_screen(self) -> bool:
+        """Shown somewhere, also beside another app the user is working in; not minimised or closed to the tray."""
         win = self.window()
-        return win.isVisible() and not win.isMinimized() and win.isActiveWindow()
+        if not win.isVisible() or win.isMinimized():
+            return False
+        handle = win.windowHandle()
+        return handle is None or handle.isExposed()
 
     def should_animate(self) -> bool:
-        return mode() == ANIMATED and self._name is not None and self._window_in_front() and not self._busy()
+        return mode() == ANIMATED and self._name is not None and self._window_on_screen() and not self._busy()
 
     def refresh(self) -> None:
         """Start or stop the frame timer: moving only when it is both visible and safe to."""

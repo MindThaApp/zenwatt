@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from corecycler.gui.widgets.fit import fit_to_contents
 from corecycler.monitor import hw_view, limits
+from corecycler.power import core_limits
 from corecycler.vendor.corex.core.model import Kind, Snapshot
 from corecycler.vendor.corex.ui import theme as mt
 
@@ -37,7 +38,7 @@ MEMORY_SOC_TIP = (
 
 
 class SplitBar(QWidget):
-    """Package power as one bar: CPU cores, GPU and the rest, each with its watts."""
+    """Package power as one bar: CPU cores, built-in GPU and the rest, each with its watts."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -45,7 +46,7 @@ class SplitBar(QWidget):
         self._parts: list[tuple[str, float]] = []
 
     def set_values(self, split: hw_view.SplitView) -> None:
-        self._parts = [("CPU cores", split.cpu_w), ("GPU", split.gpu_w), ("Memory & SoC", split.rest_w)]
+        self._parts = [("CPU cores", split.cpu_w), ("Built-in GPU", split.gpu_w), ("Memory & SoC", split.rest_w)]
         self.update()
 
     @staticmethod
@@ -110,6 +111,7 @@ class PowerPanel(QScrollArea):
     def __init__(self, topology=None, parent=None):
         super().__init__(parent)
         self.topology = topology
+        self._core_places = core_limits.core_places()
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         host = QWidget()
@@ -223,7 +225,7 @@ class PowerPanel(QScrollArea):
         self.split_bar.set_values(split)
         names = (
             f"CPU cores {_w(split.cpu_w)}",
-            f"GPU {_w(split.gpu_w)}",
+            f"Built-in GPU {_w(split.gpu_w)}",
             f"Memory &amp; SoC {_w(split.rest_w)}",
         )
         legend = "&nbsp;&nbsp;&nbsp;".join(
@@ -258,7 +260,7 @@ class PowerPanel(QScrollArea):
             bar.set_fraction(row.used, row.at_limit())
 
     def _refresh_cores(self, snap: Snapshot) -> None:
-        rows = hw_view.core_rows(snap, self.topology)
+        rows = hw_view.core_rows(snap, self.topology, self._core_places)
         self.cores_card.setVisible(bool(rows))
         tctl = hw_view.find_tctl(snap)
         self.tctl.setText(f"Tctl  {tctl:.0f} °C" if tctl is not None else "")

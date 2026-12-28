@@ -29,7 +29,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from .paths import atomic_write, user_home
+from .paths import atomic_write, mkdir_for_user, user_home
 
 log = logging.getLogger(__name__)
 
@@ -191,7 +191,7 @@ def record_path(key: str, path: str) -> None:
     recorded = load_configured_paths()
     recorded[key] = str(path)
     target = paths_file()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(target.parent)
     atomic_write(target, json.dumps(recorded, indent=2))
     set_configured_paths(recorded)
 

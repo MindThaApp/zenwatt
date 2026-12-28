@@ -15,7 +15,7 @@ _sys.path.insert(0, str(Path(__file__).parent))
 
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
-from test_main_window_wiring import _build
+from test_main_window_wiring import _build, _shutdown_windows  # noqa: F401 (stops each window's sensor thread)
 
 from corecycler.config.settings import AppSettings
 from corecycler.gui import main_window as mw

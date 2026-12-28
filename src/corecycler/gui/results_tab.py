@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from corecycler.gui.style import PENDING_VALUE, duration_str, state_label, theme
 from corecycler.gui.widgets import table_item as _item
-from corecycler.gui.widgets.columns import resizable_columns
+from corecycler.gui.widgets.columns import fit_headers, resizable_columns
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
 from corecycler.gui.widgets.folded_table import FoldedTable
 
@@ -70,6 +70,7 @@ class ResultsTab(QWidget):
         self._table.setColumnWidth(1, 50)
         self._table.setColumnWidth(3, 60)
         self._table.setColumnWidth(4, 80)
+        fit_headers(self._table)
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         fit_to_contents(self._table, "results.cores")

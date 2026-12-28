@@ -7,6 +7,7 @@ overwritten or removed. systemctl runs with a list argv and a timeout, and
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -47,21 +48,60 @@ def batched[T](fn: Callable[[], T]) -> tuple[T, str | None]:
     batch."""
     if getattr(_batch, "ops", None) is not None or os.geteuid() == 0 or not _helper_can_batch():
         return fn(), None
-    _batch.ops, _batch.run = [], None
+    _batch.ops, _batch.run, _batch.after = [], None, []
     try:
         out = fn()
-        ops, run = _batch.ops, _batch.run
+        ops, run, after = _batch.ops, _batch.run, _batch.after
     finally:
         _batch.ops = None
     if not ops:
+        for step in after:
+            step()
         return out, None
+    if _refusal():
+        return out, _refusal()
     from corecycler.access.setup import PKEXEC_TIMEOUT_S, run_helper
 
     stdin = "".join(json.dumps(op) + "\n" for op in ops)
     code, so, err = run_helper(["batch"], run, timeout=PKEXEC_TIMEOUT_S, role="admin", stdin=stdin)
+    _note_refusal(code, err)
     if code != 0:
         return out, (err or so).strip() or f"exit {code}"
+    for step in after:
+        step()
     return out, None
+
+
+def once_done(step: Callable[[], None]) -> None:
+    """Run ``step`` when the admin commands before it really went through: now,
+    or inside batched() after its one helper run. Never when that run fails."""
+    if in_batch():
+        _batch.after.append(step)
+    else:
+        step()
+
+
+@contextlib.contextmanager
+def one_refusal():
+    """Inside, a password prompt that is cancelled, refused or timed out ends every
+    later admin command without asking again. Gives a function: that refusal, or ''."""
+    seen: list[str] = []
+    _batch.refusal = seen
+    try:
+        yield lambda: "".join(seen[:1])
+    finally:
+        _batch.refusal = None
+
+
+def _refusal() -> str:
+    return "".join((getattr(_batch, "refusal", None) or [])[:1])
+
+
+def _note_refusal(code: int, err: str) -> None:
+    seen = getattr(_batch, "refusal", None)
+    unanswered = err.startswith("pkexec failed") and "timed out" in err
+    if seen is not None and (code in (126, 127) or unanswered):  # 126 dismissed, 127 not authorized
+        seen.append(err.strip() or f"exit {code}")
 
 
 def in_batch() -> bool:
@@ -97,6 +137,19 @@ class SystemdManaged:
 
         return access.use_helper() is not None
 
+    def helper_too_old(self) -> bool:
+        """True when boot files go through an installed helper that differs from
+        this app's: it builds them from its own, maybe older, templates."""
+        if not self._via_helper():
+            return False
+        from corecycler import access
+
+        try:
+            return access.detect().update_available
+        except Exception as e:  # unknown: the install itself reports a failure
+            log.info("hardware access state unreadable: %s", e)
+            return False
+
     def _helper(self, *args: str, role: str = "admin") -> tuple[bool, str]:
         """One admin-helper command (queued inside batched()). Another
         ``role`` (the extreme program: its password every time) runs at once."""
@@ -104,9 +157,12 @@ class SystemdManaged:
             _batch.ops.append(list(args))
             _batch.run = _batch.run or self._run
             return True, ""
+        if _refusal():
+            return False, _refusal()
         from corecycler.access.setup import PKEXEC_TIMEOUT_S, run_helper
 
         code, out, err = run_helper(list(args), self._run, timeout=PKEXEC_TIMEOUT_S, role=role)
+        _note_refusal(code, err)
         return code == 0, (err or out).strip() or ("" if code == 0 else f"exit {code}")
 
     def _systemctl(self, *args: str) -> tuple[bool, str]:
@@ -123,6 +179,13 @@ class SystemdManaged:
         if r.returncode != 0:
             return False, (getattr(r, "stderr", "") or "").strip() or f"exit {r.returncode}"
         return True, ""
+
+    def _still_on(self, units: tuple[str, ...], folder: str) -> list[str]:
+        """The ``units`` that start by themselves, or are there while systemd cannot say that they do not."""
+        from corecycler.access.leftovers import unit_on
+
+        on = {u: unit_on(u, self._run) for u in units}
+        return [u for u in units if on[u] or (on[u] is None and (self._root / folder / u).exists())]
 
     def _batched(self, fn: Callable[[], tuple[bool, str]]) -> tuple[bool, str]:
         """``fn`` with its admin-helper commands sent in one run (see batched)."""

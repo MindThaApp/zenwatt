@@ -14,6 +14,7 @@ from corecycler.power import core_limits, fmax_floor, stock_values, zenwatt_prof
 from corecycler.profiles import builtin, store
 from corecycler.profiles import workload as wl
 from corecycler.profiles.results import STOCK_CPU, STOCK_GPU, list_results
+from tests import sample_profiles
 
 Q = "corecycler.gui.profiles_panel.QMessageBox.question"
 YES = QMessageBox.StandardButton.Yes
@@ -52,6 +53,7 @@ def _mk(tmp_path):
     ig = MagicMock()
     ig.read.return_value = MagicMock(range_max=2900, od_max=2900)
     ig.set_max.return_value = (True, "ok")
+    sample_profiles.write(tmp_path / "profiles")
     return ProfilesPanel(
         zen, ig, base=tmp_path, snapshot_rows=lambda: [], is_tuning=lambda: False, async_io=False,
         directory=tmp_path / "profiles", defaults_base=tmp_path / "data",
@@ -671,22 +673,24 @@ def test_tracking_is_never_replaced_once_started(board, monkeypatch):
 
 def test_a_marker_that_could_not_be_written_makes_every_reading_unclean(board, monkeypatch):
     monkeypatch.setattr(power_writes, "_UNMARKED", False)
-    monkeypatch.setattr(power_writes, "_atomic", MagicMock(side_effect=OSError("disk full")))
+    monkeypatch.setattr(power_writes, "atomic_write", MagicMock(side_effect=OSError("disk full")))
     power_writes.mark(board)
     assert power_writes.written_this_boot(board)
     assert "power write" in _rec(board)
 
 
 def test_marker_temp_names_are_unique(board):
+    from corecycler.config import paths
+
     seen = []
-    real = power_writes.tempfile.mkstemp
+    real = paths.tempfile.mkstemp
 
     def spy(*a, **k):
         r = real(*a, **k)
         seen.append(r[1])
         return r
 
-    with patch.object(power_writes.tempfile, "mkstemp", spy):
+    with patch.object(paths.tempfile, "mkstemp", spy):
         power_writes.mark(board)
         power_writes.mark(board)
     assert len(set(seen)) == 2 and all(".tmp" in n for n in seen)

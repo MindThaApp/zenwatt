@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 
 import pytest
 
@@ -117,7 +118,8 @@ class Hw:
         self.pause_flag = False
         self.t = 0.0
         self.boot = "boot-1"
-        self.scan_hit = None
+        self.scan_hit = None  # what the log shows once a value is on record
+        self.early_hit = None  # and before that
         self.results = tmp_path / "profiles"
         self.cap = None
         self.cap_writes: list[object] = []  # every cap the tuner set (None = reset to automatic)
@@ -161,6 +163,10 @@ class Hw:
         self.power.append(watts)
         return True, [f"Session power limits set to {'/'.join(map(str, watts))} W"]
 
+    def scan(self, _since, after=None):
+        st = igt.load_state(self.path)
+        return self.scan_hit if st is not None and st.inflight else self.early_hit
+
     def tuner_for(self, st):
         self.tuner = igt.IgpuTuner(
             st,
@@ -172,7 +178,8 @@ class Hw:
             wall=lambda: 1_000_000.0,
             sleep=lambda _s: None,
             boot_id=lambda: self.boot,
-            scan=lambda _since: self.scan_hit,
+            scan=self.scan,
+            mark=lambda: 1.0,
             read_cap=lambda: self.cap,
             set_cap=self.set_cap,
             reset_cap=self.reset_cap,
@@ -196,14 +203,14 @@ def soaked(st):
 
 KERNEL_LINES = [
     ("[ 812.1] [drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx_0.0.0 timeout, signaled seq=1", "ring timeout"),
-    ("[ 812.2] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!", "GPU reset"),
-    ("[ 9.1] amdgpu 0000:c5:00.0: amdgpu: [gfxhub] page fault (src_id:0 ring:24 vmid:3)", "page fault"),
-    ("[ 9.2] amdgpu 0000:c5:00.0: amdgpu: GCVM_L2_PROTECTION_FAULT_STATUS:0x00000000", None),
-    ("[ 9.3] amdgpu 0000:c5:00.0: amdgpu:   VM_L2_PROTECTION_FAULT_STATUS:0x00301031", "VM protection fault"),
-    ("[ 9.4] amdgpu 0000:c5:00.0: amdgpu: MES failed to respond to msg=MISC (WAIT_REG_MEM)", "MES failure"),
+    ("[ 812.2] amdgpu 0000:10:00.0: amdgpu: GPU reset begin!", "GPU reset"),
+    ("[ 9.1] amdgpu 0000:10:00.0: amdgpu: [gfxhub] page fault (src_id:0 ring:24 vmid:3)", "page fault"),
+    ("[ 9.2] amdgpu 0000:10:00.0: amdgpu: GCVM_L2_PROTECTION_FAULT_STATUS:0x00000000", None),
+    ("[ 9.3] amdgpu 0000:10:00.0: amdgpu:   VM_L2_PROTECTION_FAULT_STATUS:0x00301031", "VM protection fault"),
+    ("[ 9.4] amdgpu 0000:10:00.0: amdgpu: MES failed to respond to msg=MISC (WAIT_REG_MEM)", "MES failure"),
     ("[ 9.5] [drm:amdgpu_ring_test_helper [amdgpu]] *ERROR* ring kiq_0.2.1.0 test failed (-110)", "ring test failed"),
-    ("[ 9.6] amdgpu 0000:c5:00.0: amdgpu: SMU: I'm not done with your previous command", "SMU failure"),
-    ("[ 9.7] amdgpu 0000:c5:00.0: [drm] *ERROR* dc_dmub_srv_log_diagnostic_data", "amdgpu error"),
+    ("[ 9.6] amdgpu 0000:10:00.0: amdgpu: SMU: I'm not done with your previous command", "SMU failure"),
+    ("[ 9.7] amdgpu 0000:10:00.0: [drm] *ERROR* dc_dmub_srv_log_diagnostic_data", "amdgpu error"),
 ]
 
 
@@ -219,9 +226,9 @@ def test_monitor_patterns(line, label):
 @pytest.mark.parametrize(
     "line",
     [
-        "[ 1.0] amdgpu 0000:c5:00.0: amdgpu: SMU is initialized successfully!",
+        "[ 1.0] amdgpu 0000:10:00.0: amdgpu: SMU is initialized successfully!",
         "[ 2.0] usb 3-1: new high-speed USB device number 2",
-        "[ 3.0] [drm] Initialized amdgpu 3.61.0 for 0000:c5:00.0",
+        "[ 3.0] [drm] Initialized amdgpu 3.61.0 for 0000:10:00.0",
     ],
 )
 def test_monitor_ignores_normal_lines(line):
@@ -295,9 +302,10 @@ def test_read_gpu_temp_takes_edge_and_junction(tmp_path):
     assert gm.read_gpu_temp(None) is None
 
 
-def test_scan_since_finds_a_survived_reset():
+def test_scan_since_finds_a_survived_reset(monkeypatch):
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: None)
     out = subprocess.CompletedProcess(
-        [], 0, stdout="[ 5.0] fine\n[ 6.0] amdgpu 0000:c5:00.0: amdgpu: GPU reset begin!\n"
+        [], 0, stdout="[ 5.0] fine\n[ 6.0] amdgpu 0000:10:00.0: amdgpu: GPU reset begin!\n"
     )
     calls = []
 
@@ -309,6 +317,15 @@ def test_scan_since_finds_a_survived_reset():
     assert hit.label == "GPU reset"
     assert "@1234" in calls[0] and "-b" in calls[0]
     assert gm.scan_since(1, which=lambda _n: None) is False
+
+
+def test_scan_since_reads_the_kernel_log_when_the_journal_cannot_be_read(monkeypatch):
+    booted = time.time() - time.monotonic()
+    log = ["[    50.0] amdgpu 0000:10:00.0: amdgpu: GPU reset begin!", "[   200.5] fine"]
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: list(log))
+    assert gm.scan_since(booted + 100, which=lambda _n: None) is None  # that reset was before
+    log.append("210.250000 amdgpu 0000:10:00.0: amdgpu: GPU reset begin!")  # dmesg --time-format=raw
+    assert gm.scan_since(booted + 100, which=lambda _n: None).label == "GPU reset"
 
 
 def test_pick_source_prefers_a_readable_journal(tmp_path):
@@ -350,7 +367,8 @@ def test_find_tools_order_and_flags(tmp_path):
     assert gl.LLAMA not in gl.find_tools(have.get, llama_model="", headless=lambda _b: False)
     assert gl.pick_tool(gl.AUTO, gl.find_tools(lambda _n: None)) is None
     lines = gl.doctor_lines(lambda _n: None)
-    assert "--winsys" not in gl.find_tools(have.get, headless=lambda _b: False)[gl.VKMARK].argv
+    # without its headless part vkmark would open a 4K window on the desktop: not offered
+    assert list(gl.find_tools(have.get, headless=lambda _b: False)) == [gl.GLMARK2]
     assert any("disabled" in line for line in lines)
 
 
@@ -579,6 +597,67 @@ def test_an_error_mid_slot_still_writes_zero(tmp_path):
     assert hw.zen.values[-1] == 0 and hw.zen.values[-2] == 0
 
 
+def test_a_clock_that_a_graphics_reset_changed_is_set_again_before_the_next_test(tmp_path):
+    hw = Hw(tmp_path, floor=-4)
+    hw.cap = 2200
+    st = hw.new()
+    tuner, caps = hw.tuner_for(st), []
+    start = Load.start
+
+    def reset_after(load):
+        caps.append((load.value, hw.cap))
+        start(load)
+        hw.cap = None  # the reset put the clock back to automatic
+
+    tuner._load_factory = lambda mixed: type("L", (Load,), {"start": reset_after})(mixed, hw, st.next_value)
+    assert tuner.run() == igt.COMPLETED
+    assert caps and {cap for _, cap in caps} == {2200}
+
+
+def test_no_test_runs_when_the_session_clock_cannot_be_set_again(tmp_path):
+    hw = Hw(tmp_path)
+    hw.cap = 2200
+    st = hw.new()
+    tuner = hw.tuner_for(st)
+    hw.cap, hw.cap_fail = None, {2200}
+    out = tuner.run_slot(-4, igt.SOAK, 300)
+    assert out.verdict == igt.PAUSE and "2200 MHz" in out.reason and "write refused" in out.reason
+    assert hw.loads == [] and hw.zen.values == [] and st.inflight is None
+
+
+def test_an_igpu_that_could_not_be_set_to_zero_is_remembered(tmp_path):
+    hw = Hw(tmp_path, script={-4: "stop"})
+    st = hw.new()
+    tuner = hw.tuner_for(st)
+    start = Load.start
+
+    def fails_from_here(load):
+        hw.zen.fail_zero = load.value == -4
+        start(load)
+
+    tuner._load_factory = lambda mixed: type("L", (Load,), {"start": fails_from_here})(mixed, hw, st.next_value)
+    tuner.run()
+    left = igt.load_state(hw.path)
+    assert left.not_at_zero == "boot-1" and left.inflight is None
+    assert "back at 0" not in left.note and "could not be set back to 0 (smu busy)" in left.note
+    hw.zen.fail_zero, hw.script = False, {}
+    assert hw.tuner_for(left).run() == igt.COMPLETED
+    assert igt.load_state(hw.path).not_at_zero == ""
+
+
+def test_a_crash_is_still_counted_when_zero_cannot_be_written_at_resume(tmp_path):
+    hw = Hw(tmp_path)
+    st = hw.new()
+    st.inflight = {"value": -8, "kind": igt.SOAK, "started": 999.0, "boot_id": "boot-0"}
+    hw.zen.fail_zero = True
+    assert hw.tuner_for(st).run() == igt.PAUSED
+    left = igt.load_state(hw.path)
+    assert left.inflight["value"] == -8 and left.not_at_zero == "boot-1"
+    hw.zen.fail_zero = False
+    hw.tuner_for(left).run()
+    assert (igt.SOAK, -8, igt.FAIL) in soaked(igt.load_state(hw.path))
+
+
 def test_zero_write_failure_pauses(tmp_path):
     hw = Hw(tmp_path)
     hw.zen.fail_zero = True
@@ -612,6 +691,143 @@ def test_tool_problems_name_what_each_load_needs(tmp_path):
     ok = gl.tool_problems(llama, llama_model=str(model), llama_gpu=lambda _b: True)
     assert ok[gl.LLAMA] == "" and ok[gl.AUTO] == ""
     assert gl.tool_problems({"glmark2": "/usr/bin/glmark2"}.get)[gl.GLMARK2] == ""
+    vk = {"vkmark": "/usr/bin/vkmark"}.get
+    window = gl.tool_problems(vk, headless=lambda _b: False)
+    assert window[gl.VKMARK] == window[gl.AUTO] == gl.NEEDS_HEADLESS
+    assert gl.tool_problems(vk, headless=lambda _b: True)[gl.AUTO] == ""
+
+
+def test_a_model_that_does_not_fit_in_free_memory_is_refused(tmp_path):
+    """It is loaded into the PC's own memory: the desktop would stall or crash, and the value would fail for it."""
+    model, info = tmp_path / "m.gguf", tmp_path / "meminfo"
+    with model.open("wb") as f:
+        f.truncate(6 * 1024**3)  # takes no room on the disk
+    llama = {"llama-bench": "/usr/bin/llama-bench"}.get
+    args = {"llama_model": str(model), "llama_gpu": lambda _b: True, "meminfo": info}
+    info.write_text(f"MemTotal: {32 * 1024**2} kB\nMemAvailable: {7 * 1024**2} kB\n")
+    assert gl.tool_problems(llama, **args)[gl.LLAMA] == gl.NEEDS_MEMORY and not gl.find_tools(llama, **args)
+    info.write_text(f"MemTotal: {32 * 1024**2} kB\nMemAvailable: {20 * 1024**2} kB\n")
+    assert gl.tool_problems(llama, **args)[gl.LLAMA] == "" and list(gl.find_tools(llama, **args)) == [gl.LLAMA]
+
+
+@pytest.mark.parametrize("where", ["clock step", "monitor"])
+def test_a_crash_before_the_value_is_set_does_not_fail_it(tmp_path, where):
+    hw = Hw(tmp_path, clock_steps=[100, 50])
+    tuner = hw.tuner_for(hw.new())
+    journal = []
+
+    def look(*_a):
+        journal.append(igt.load_state(hw.path).inflight)
+        return True, ""
+
+    if where == "monitor":
+        make = tuner._monitor_factory
+
+        def factory(*a):
+            m = make(*a)
+            m.start = look
+            return m
+
+        tuner._monitor_factory = factory
+    else:
+        step = tuner._clock_step
+        tuner._clock_step = lambda i, steps: (look() if i == 0 else None) and "" or step(i, steps)
+    tuner._save()
+    tuner.run_slot(-10, igt.SOAK, 60)
+    assert journal and journal[0] is None
+    assert hw.zen.journal_at_write[0] == -10  # and it is on record when it is set
+
+
+@pytest.mark.parametrize("hit", [gm.GpuWarning(gm.KERNEL, "GPU reset", "amdgpu: GPU reset begin!"), False])
+def test_an_error_before_the_watch_starts_does_not_fail_the_value(tmp_path, hit):
+    """The watch only sees lines from its start on; the scan at the end saw older ones too."""
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    hw.early_hit = hit
+    out = tuner.run_slot(-10, igt.SOAK, 60)
+    assert out.verdict == igt.PAUSE and "Nothing was tested" in out.reason
+    assert -10 not in hw.zen.values and not hw.loads
+
+
+def test_the_scan_at_the_end_starts_where_the_watch_did(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    marks, seen = iter([1.0, 2.0, 3.0]), []
+    tuner._mark = lambda: next(marks)
+    tuner._scan = lambda _since, after=None: seen.append(after)
+    assert tuner.run_slot(-10, igt.SOAK, 60).verdict == igt.PASS
+    assert seen == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("kind", [gm.TEMPERATURE, gm.KERNEL])
+def test_no_value_is_set_after_a_warning_set_0(tmp_path, kind):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    save = tuner._save
+
+    def late():
+        save()
+        if tuner.state.inflight:
+            hw.monitor.on_warning(gm.GpuWarning(kind, "GPU temperature 97 °C", ""))
+
+    tuner._save = late
+    assert tuner.run_slot(-10, igt.SOAK, 60).verdict == igt.PAUSE
+    assert -10 not in hw.zen.values and not hw.loads
+
+
+def test_a_saved_run_with_a_vkmark_that_needs_a_window_goes_on_with_glmark2(tmp_path, monkeypatch):
+    st = Hw(tmp_path, load=gl.VKMARK).new()
+    have = {"vkmark": "/usr/bin/vkmark", "glmark2": "/usr/bin/glmark2"}
+    monkeypatch.setattr(gl, "_vkmark_headless", lambda *_a: True)
+    assert igt.load_without_window(st, have.get) == "" and st.config.load == gl.VKMARK
+    find, problems = gl.find_tools, gl.tool_problems
+    monkeypatch.setattr(gl, "find_tools", lambda *a, **k: find(*a, **{**k, "headless": lambda _b: False}))
+    monkeypatch.setattr(gl, "tool_problems", lambda *a, **k: problems(*a, **{**k, "headless": lambda _b: False}))
+    source = {"zen": Zen(), "source_picker": lambda: "x"}
+    only = {"vkmark": "/usr/bin/vkmark"}.get
+    assert igt.load_without_window(st, only) == "" and st.config.load == gl.VKMARK
+    assert any("glmark2" in p for p in igt.preflight(st.config, which=only, **source))
+    auto = igt.IgpuTuneConfig()
+    assert any("window" in p and "glmark2" in p for p in igt.preflight(auto, which=only, **source))
+    assert "glmark2" in igt.load_without_window(st, have.get) and st.config.load == gl.GLMARK2
+
+
+def test_all_parts_of_a_split_model_count(tmp_path):
+    for n in (1, 2):
+        with (tmp_path / f"m-0000{n}-of-00002.gguf").open("wb") as f:
+            f.truncate(5 * 1024**3)
+    info = tmp_path / "meminfo"
+    info.write_text(f"MemTotal: {32 * 1024**2} kB\nMemAvailable: {9 * 1024**2} kB\n")
+    assert not gl._model_fits(str(tmp_path / "m-00001-of-00002.gguf"), info)
+
+
+def test_a_self_built_vkmark_with_its_headless_part_is_found():
+    for folder in ("/opt/v/lib/x86_64-linux-gnu/vkmark", "/opt/v/lib64/vkmark"):
+        import fnmatch
+
+        assert gl._vkmark_headless("/opt/v/bin/vkmark", lambda p, d=folder: fnmatch.filter([f"{d}/headless.so"], p))
+
+
+def test_doctor_says_that_a_vkmark_with_a_window_is_not_enough(monkeypatch):
+    monkeypatch.setattr(gl, "_vkmark_headless", lambda *_a: False)
+    text = "\n".join(gl.doctor_lines({"vkmark": "/usr/bin/vkmark"}.get))
+    assert "disabled" in text and "install glmark2" in text
+
+
+def test_an_error_before_the_value_is_set_does_not_fail_it(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    make = tuner._monitor_factory
+
+    def factory(on_warning, limit):
+        m = make(on_warning, limit)
+        m.start = lambda: on_warning(gm.GpuWarning(gm.KERNEL, "ring timeout", "amdgpu: ring gfx timeout"))
+        return m
+
+    tuner._monitor_factory = factory
+    out = tuner.run_slot(-10, igt.SOAK, 60)
+    assert out.verdict == igt.PAUSE and "ring timeout" in out.reason
+    assert -10 not in hw.zen.values and not hw.loads
 
 
 def test_llama_vulkan_backend_found_in_package_or_beside_the_binary(tmp_path):
@@ -827,7 +1043,7 @@ def test_power_limits_go_through_session_limits(tmp_path):
     hw = Hw(tmp_path, session_power_w=[40, 45, 50])
     tuner = igt.IgpuTuner(hw.new(), zen=PowerZen(), load_factory=None, monitor_factory=None, path=hw.path)
     ok, lines = tuner._apply_power([40, 45, 50])
-    assert ok and tuner._zen.limits == [([40, 45, 50], True)] and "40/45/50" in lines[0]
+    assert ok and tuner._zen.limits == [([40, 45, 50], False)] and "40/45/50" in lines[0]
 
 
 def test_new_options_survive_the_service_request(tmp_path):
@@ -1023,3 +1239,124 @@ def test_new_session_keeps_the_old_state_file(tmp_path):
     hw.new()
     hw.new()
     assert (hw.path.parent / "igpu-tune-1.json").exists() and hw.path.exists()
+
+
+# --- one test's failure is not the next one's -------------------------------------------------
+
+
+def test_scan_since_after_a_mark_skips_an_earlier_reset(monkeypatch):
+    log = ["[   50.0] amdgpu 0000:10:00.0: amdgpu: GPU reset begin!"]
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: list(log))
+    nothing = {"which": lambda _n: None}
+    mark = gm.log_mark(**nothing)
+    assert mark == 50.0
+    since = time.time() - time.monotonic() + 49.5  # a clock reading alone would find it again
+    assert gm.scan_since(since, **nothing) and gm.scan_since(since, after=mark, **nothing) is None
+    log.append("[   50.4] amdgpu 0000:10:00.0: amdgpu: GPU reset begin!")
+    assert gm.scan_since(since, after=mark, **nothing).label == "GPU reset"
+
+
+def test_log_mark_reads_the_newest_journal_line(monkeypatch):
+    monkeypatch.setattr(gm, "read_kernel_log", lambda: None)
+
+    def run(argv, **_kw):
+        assert argv[argv.index("-n") + 1] == "1"
+        return subprocess.CompletedProcess(argv, 0, stdout="[ 812.250000] pc kernel: fine\n")
+
+    assert gm.log_mark(which=lambda _n: "/usr/bin/journalctl", run=run) == 812.25
+    assert gm.log_mark(which=lambda _n: None) is None
+
+
+def _with_log(hw, lines, noisy=0):
+    """The tuner reads a kernel log in which a reset goes on for some seconds."""
+    hw.waits = []
+
+    def sleep(s):
+        hw.waits.append(s)
+        if hw.noise:
+            hw.noise -= 1
+            lines.append(lines[-1] + 1)
+
+    hw.noise = noisy
+    hw.tuner._sleep = sleep
+    hw.tuner._mark = lambda: float(max(lines))
+    hw.tuner._scan = lambda _s, after=None: gm.GpuWarning(gm.KERNEL, "GPU reset", "x") if max(lines) > after else None
+
+
+def test_the_next_value_waits_until_a_reset_is_over(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    _with_log(hw, [1, 2], noisy=2)
+    assert tuner._quiet_log(0.0) == 2.0 and hw.waits == []  # nothing failed before
+    tuner.state.tests.append({"kind": igt.SOAK, "value": -4, "verdict": igt.FAIL})
+    assert tuner._quiet_log(0.0) == 4.0 and len(hw.waits) == 3
+
+
+def test_a_gpu_that_keeps_failing_pauses_instead_of_failing_the_next_value(tmp_path):
+    hw = Hw(tmp_path)
+    tuner = hw.tuner_for(hw.new())
+    _with_log(hw, [1], noisy=99)
+    tuner.state.tests.append({"kind": igt.SOAK, "value": -4, "verdict": igt.FAIL})
+    assert tuner._quiet_log(0.0) is None
+    outcome = tuner.run_slot(-2, igt.SOAK, 60)
+    assert outcome.verdict == igt.PAUSE and tuner.state.inflight is None
+
+
+@pytest.mark.parametrize("zero_fails", [False, True])
+def test_power_limits_from_before_go_back_when_a_run_ends(tmp_path, monkeypatch, zero_fails):
+    from corecycler.tuner import session_limits
+
+    hw = Hw(tmp_path, session_power_w=[40, 45, 50])
+    now = [54.0, 60.0, 65.0]
+    monkeypatch.setattr(
+        "corecycler.tuner.retest.read_limits",
+        lambda *_a, **_k: (None, dict(zip(session_limits.POWER, now, strict=True))),
+    )
+    wrote = []
+    monkeypatch.setattr(
+        session_limits.LimitsBefore,
+        "_write",
+        lambda _s, want, _ask: (wrote.append(list(want.values())), (True, "Done"))[1],
+    )
+
+    def apply(watts):
+        now[:] = map(float, watts)
+        hw.zen.fail_zero = zero_fails
+        return True, ["set"]
+
+    hw.apply_power = apply
+    if zero_fails:  # never under a tested value
+        hw.run()
+        assert wrote == [] and "stay set until the iGPU is back at 0" in igt.load_state(hw.path).note
+        assert session_limits.LimitsBefore("igpu").load() is not None
+        return
+    assert hw.run() == igt.COMPLETED
+    assert wrote == [[54.0, 60.0, 65.0]]
+    assert any("before the session" in line for line in igt.load_state(hw.path).log)
+
+
+def test_closing_the_window_or_panic_asks_for_no_password(tmp_path):
+    from types import SimpleNamespace
+
+    from corecycler.gui.igpu_tab import IgpuTab
+
+    hw, asked = Hw(tmp_path, session_power_w=[40, 45, 50]), []
+
+    class Before:
+        def put_back(self, *, ask=True):
+            asked.append(ask)
+            return False, ["limits over 100 W need the administrator password"]
+
+        load = igpu_left = remember = lambda self, *_a: {}
+        in_force = lambda self: None
+
+    def close(watts):
+        worker = SimpleNamespace(isRunning=lambda: True, tuner=hw.tuner, wait=lambda _ms: True)
+        IgpuTab.force_stop(SimpleNamespace(_worker=worker))
+        return True, ["set"]
+
+    hw.apply_power = close
+    tuner = hw.tuner_for(hw.new())
+    tuner._limits_before = Before()
+    tuner.run()
+    assert asked == [False] and "password" in igt.load_state(hw.path).note

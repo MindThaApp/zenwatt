@@ -12,7 +12,8 @@ Steps, each independent (a failure is reported and the next step still runs):
 4. CPU clock caps restored and the iGPU clock back to automatic;
 5. the trust-mode shadow cleared, so the re-applier puts nothing back.
 
-Fmax and power limits are not dangerous and are only recorded.
+Fmax and power limits are not dangerous and are only recorded. Stopping a
+session that set its own may put the earlier ones back; the report says so.
 
 ``restore-good`` later applies only proven values (from that record or the
 newest session/snapshot) plus the recorded iGPU clock cap, and re-applies
@@ -33,10 +34,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import atomic_write
+from corecycler.config.paths import atomic_write, mkdir_for_user
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
 log = logging.getLogger(__name__)
 
@@ -272,7 +273,7 @@ def capture_record(
 def write_record(rec: dict, state: Path | None = None, now: datetime | None = None) -> Path:
     """A new file every time: an earlier record is never overwritten."""
     folder = records_dir(state)
-    folder.mkdir(parents=True, exist_ok=True)
+    mkdir_for_user(folder)
     path = _new_record_path(folder, now or datetime.now(UTC))
     atomic_write(path, json.dumps(rec, indent=2, sort_keys=True))
     return path
@@ -311,6 +312,7 @@ def panic(
     capper = capper or FreqCapper()
 
     # 1. record
+    rec: dict = {}
     try:
         rec = capture_record(
             smu=smu,
@@ -363,7 +365,13 @@ def panic(
         if igpu.find() is None:
             report.add("iGPU clock", True, "no supported iGPU; nothing to reset")
         else:
-            report.add("iGPU clock", *igpu.reset())
+            _hold_recheck(report)  # first: it would set its clock again
+            ok, msg = igpu.reset()
+            report.add("iGPU clock", ok, msg)
+            if ok:
+                from corecycler.tuner.igpu_tuner import clock_dealt_with
+
+                clock_dealt_with()
     except Exception as e:
         report.add("iGPU clock", False, str(e))
 
@@ -380,7 +388,7 @@ def panic(
     except Exception as e:
         report.add("CO re-apply", False, str(e))
 
-    report.add("Fmax and power limits", True, "left as they are (recorded only)")
+    report.add("Fmax and power limits", True, _limits_after(rec, read_limits))
 
     if db is not None:
         with contextlib.suppress(Exception):
@@ -390,6 +398,43 @@ def panic(
             if session is not None:
                 tp.log_event(db, session.id, "PANIC: all offsets and clock caps set to stock", severity="error")
     return report
+
+
+def _hold_recheck(report: Report) -> None:
+    """Pause the timed re-check of the iGPU clock until the next Apply."""
+    from corecycler.power import igpu_boot
+
+    boot = igpu_boot.IgpuBoot().status()
+    if not boot.enabled or not boot.check_minutes:
+        return
+    why = igpu_boot.follow(True, None, trying=True)
+    clock = "automatic" if boot.target is None else f"{boot.target} MHz"
+    report.add(
+        "iGPU clock re-check",
+        why is None,
+        f"{why}. It sets {clock} again within {boot.check_minutes} min; use Stop at boot to end that"
+        if why
+        else "paused until you apply a profile",
+    )
+
+
+def _limits_after(rec: dict, read_limits) -> str:
+    """What became of the limits: stopping a session may have put the earlier ones back."""
+    from corecycler.tuner import retest as rt
+    from corecycler.tuner.session_limits import POWER, limits_text
+
+    before = {"fmax_mhz": rec.get("fmax_mhz"), **(rec.get("power") or {})}
+    try:
+        fmax, power = (read_limits or rt.read_limits)()
+    except Exception as e:
+        log.warning("panic: limits not read: %s", e)
+        fmax, power = None, {}
+    now = {"fmax_mhz": fmax, **{k: power.get(k) for k in POWER}}
+    if any(before.get(k) is None or v is None for k, v in now.items()):
+        return "not changed by Panic itself; whether stopping the tuning changed them could not be read"
+    if all(abs(before[k] - v) <= (15 if k == "fmax_mhz" else 1) for k, v in now.items()):
+        return "left as they are (recorded only)"
+    return f"changed when the tuning stopped; now {limits_text(now)}"
 
 
 def _stop_tuning(abort_engine, state, proc_root, systemctl, kill, sleep, service_name) -> tuple[bool, str]:
@@ -421,11 +466,15 @@ def _stop_tuning(abort_engine, state, proc_root, systemctl, kill, sleep, service
 def _reset_co(zen, smu) -> tuple[bool, str]:
     """zensmu ``co reset`` (cores and iGPU); else per-core 0 through the driver."""
     from corecycler.power import zensmu as zs
+    from corecycler.tuner.cores_before import CoresBefore, is_dry
+    from corecycler.tuner.igpu_tuner import left_dealt_with
 
     problems = []
     if zen.available():
         ok, msg = zen.run_write(list(zs.CO_RESET))
         if ok:
+            CoresBefore().zeroed()
+            left_dealt_with(0)
             return True, "every core and the iGPU set to 0 (zensmu co reset)"
         problems.append(f"zensmu co reset failed: {msg}")
     if smu is None:
@@ -440,6 +489,8 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         except Exception:
             log.exception("panic: CO reset failed on core %d", core)
             failed.append(core)
+    if not is_dry(smu):
+        CoresBefore().zeroed(set(cores) - set(failed))
     if failed:
         problems.append(f"cores {failed} could not be set to 0")
     else:
@@ -448,6 +499,8 @@ def _reset_co(zen, smu) -> tuple[bool, str]:
         ok, msg = zen.run_write(zs.co_set_args(igpu=0))
         problems.append("iGPU CO set to 0" if ok else f"iGPU CO not reset: {msg}")
         failed += [] if ok else ["igpu"]
+        if ok:
+            left_dealt_with(0)
     else:
         problems.append("iGPU CO unchanged (needs zensmu)")
     return not failed, "; ".join(problems)
@@ -466,6 +519,7 @@ class RestorePlan:
     record_path: Path | None = None
     igpu_co: int | None = None  # proven iGPU Curve Optimizer value; None leaves the iGPU alone
     igpu_source: str = ""
+    bound: set[int] = field(default_factory=set)  # cores proven under a session's own limits, which sleep resets
 
     def lines(self) -> list[str]:
         out = []
@@ -490,6 +544,19 @@ class RestorePlan:
         return out
 
 
+def _own_limits(db, session_id) -> bool:
+    """The session set limits itself. True when that is unknown: its values then last until the PC sleeps."""
+    from corecycler.tuner import persistence as tp
+    from corecycler.tuner.config import TunerConfig
+    from corecycler.tuner.session_limits import chosen_limits
+
+    try:
+        return bool(chosen_limits(TunerConfig.from_json(tp.get_session(db, session_id).config_json)))
+    except Exception as e:
+        log.warning("the limits of session %s are unknown: %s", session_id, e)
+        return True
+
+
 def plan_restore(
     db=None, state: Path | None = None, igpu_state: Path | None = None, results_base: Path | None = None
 ) -> RestorePlan:
@@ -510,6 +577,7 @@ def plan_restore(
     snap_offsets, snap, row = _snapshot_offsets(db) if db is not None else ({}, None, None)
     found = latest_record(state)
     cores: dict[int, dict] = {}
+    source = None
     label = "the newest session"
     if found is not None:
         path, rec = found
@@ -519,7 +587,8 @@ def plan_restore(
             for k, v in (sess.get("cores") or {}).items():
                 if str(k).isdigit() and isinstance(v, dict):
                     cores[int(k)] = v
-            label = f"session {sess.get('id')} (pre-panic record)"
+            source = sess.get("id")
+            label = f"session {source} (pre-panic record)"
         cap = (rec.get("igpu_clock") or {}).get("cap_mhz") if isinstance(rec.get("igpu_clock"), dict) else None
         plan.igpu_clock_mhz = cap if isinstance(cap, int) and not isinstance(cap, bool) else None
         plan.limits = {"fmax_mhz": rec.get("fmax_mhz"), **(rec.get("power") or {})}
@@ -529,7 +598,8 @@ def plan_restore(
         session = tp.get_latest_session(db)
         if session is not None:
             cores = session_values(db, session.id)
-            label = f"session {session.id}"
+            source = session.id
+            label = f"session {source}"
             with contextlib.suppress(ValueError, TypeError):
                 lim = json.loads(session.limits_json) if session.limits_json else {}
                 if isinstance(lim, dict):
@@ -554,6 +624,11 @@ def plan_restore(
             if note:
                 plan.notes.append(f"the tested setup is flagged unproven: {note}")
     plan.offsets = {c: v for c, v in plan.offsets.items() if v != 0}
+    from_snapshot = {c for c in plan.offsets if plan.sources[c].startswith("tested setup")}
+    if plan.offsets.keys() - from_snapshot and _own_limits(db, source):
+        plan.bound |= plan.offsets.keys() - from_snapshot
+    if from_snapshot and _own_limits(db, row["session_id"]):
+        plan.bound |= from_snapshot
     return plan
 
 
@@ -568,14 +643,30 @@ def restore_good(
     read_limits: Callable[[], tuple[float | None, dict]] | None = None,
 ) -> Report:
     """Apply a RestorePlan. Refused while any process is tuning."""
+    from corecycler import service as svc
+
+    report = Report()
+    lock, why = None, "a tuning session is running; stop it first"
+    if lock_holder(state, proc_root) is None:
+        lock, why = svc.lock_for_a_write()
+    elif svc.cleaning_up():
+        why = svc.CLEANING_UP
+    if why:
+        report.add("Restore", False, why)
+        return report
+    try:  # locked: the helper of a killed iGPU run must not set 0 in between
+        return _restore(report, plan, smu, zen, igpu, read_limits)
+    finally:
+        if lock is not None:
+            lock.unlock()
+
+
+def _restore(report: Report, plan: RestorePlan, smu, zen, igpu, read_limits) -> Report:
     from corecycler.power import zensmu as zs
     from corecycler.power.igpu_clock import IgpuClock
     from corecycler.service import parse_limits, reapply_limits
+    from corecycler.tuner.igpu_tuner import left_dealt_with
 
-    report = Report()
-    if lock_holder(state, proc_root) is not None:
-        report.add("Restore", False, "a tuning session is running; stop it first")
-        return report
     zen = zen or zs.ZenSmu()
     igpu = igpu or IgpuClock()
 
@@ -589,7 +680,7 @@ def restore_good(
 
     if plan.offsets:
         try:
-            report.add("Curve Optimizer", *_apply_offsets(plan.offsets, smu, zen))
+            report.add("Curve Optimizer", *_apply_offsets(plan.offsets, smu, zen, plan.bound))
         except Exception as e:
             report.add("Curve Optimizer", False, str(e))
     else:
@@ -606,14 +697,20 @@ def restore_good(
             ok, msg = zen.run_write(zs.co_set_args(igpu=plan.igpu_co))
             report.add("iGPU Curve Optimizer", ok, f"set to {plan.igpu_co} ({plan.igpu_source})" if ok else msg)
             log.warning("restore good: iGPU CO %s (%s): %s", plan.igpu_co, plan.igpu_source, "ok" if ok else msg)
+            if ok:
+                left_dealt_with(plan.igpu_co)
         except Exception as e:
             report.add("iGPU Curve Optimizer", False, str(e))
     return report
 
 
-def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
+def _apply_offsets(offsets: dict[int, int], smu, zen, own_limits: Iterable[int] = ()) -> tuple[bool, str]:
+    """``own_limits``: cores whose values were proven under limits that their session set."""
     from corecycler.power import zensmu as zs
+    from corecycler.tuner.cores_before import CoresBefore, is_dry, users_choice
 
+    record = CoresBefore()
+    bound = record.still_finished(offsets) | set(own_limits)  # until the PC sleeps
     if smu is not None:
         failed = []
         for core, value in sorted(offsets.items()):
@@ -623,8 +720,15 @@ def _apply_offsets(offsets: dict[int, int], smu, zen) -> tuple[bool, str]:
             except Exception:
                 log.exception("restore: CO write failed on core %d", core)
                 failed.append(core)
+        done = offsets.keys() - set(failed)
+        users_choice(smu, done - bound)
+        if not is_dry(smu):
+            record.limited({c: offsets[c] for c in done & bound})
         if failed:
             return False, f"cores {failed} were refused; the others are applied"
         return True, f"{len(offsets)} cores set through the SMU driver"
     ok, msg = zen.run_write(zs.co_set_args(per_core=offsets))
+    if ok:
+        users_choice(None, offsets.keys() - bound)
+        record.limited({c: offsets[c] for c in offsets.keys() & bound})
     return ok, (f"{len(offsets)} cores set with zensmu" if ok else msg)

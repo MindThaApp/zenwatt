@@ -6,15 +6,28 @@ process-crash safety with good performance — data survives kill -9 and OOM.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import os
+import re
 import sqlite3
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import fix_sudo_ownership, user_home
+from corecycler.config import user_db
+from corecycler.config.paths import (
+    as_user,
+    fix_sudo_ownership,
+    hand_back_tree,
+    mkdir_for_user,
+    rights_for,
+    unique_file,
+    user_home,
+)
 
 if TYPE_CHECKING:
     from corecycler.tuner.state import CoreState, TunerSession
@@ -31,12 +44,17 @@ RESUMABLE_STATUSES = ("running", "paused", "validating")
 RECOVERABLE_STATUSES = (*RESUMABLE_STATUSES, "quarantined", "aborted")
 
 
+class OldFileStaysError(OSError):
+    """The records are taken over; only the old file could not be renamed."""
+
+
 def adopt_legacy_root_db(db: HistoryDB, root_db: Path = LEGACY_ROOT_DB) -> dict[str, int] | None:
     """One-time adoption of a root-owned history database.
 
     Sudo runs may have left history under /root; this merges that data into
     the user's (single) database and renames the source ``*.adopted`` so it
-    can never be merged twice or silently diverge again. Only possible when
+    can never silently diverge again. Cut off before the rename, the next start
+    only renames: merge_from knows what it already has. Only possible when
     running as root — the file is unreadable otherwise. Returns the merge
     counts, or None when there was nothing to adopt.
     """
@@ -50,11 +68,15 @@ def adopt_legacy_root_db(db: HistoryDB, root_db: Path = LEGACY_ROOT_DB) -> dict[
     except OSError:
         return None
     counts = db.merge_from(root_db)
-    root_db.replace(root_db.with_name(root_db.name + ".adopted"))
-    for sidecar in ("-wal", "-shm"):
-        leftover = root_db.with_name(root_db.name + sidecar)
-        if leftover.exists():
-            leftover.unlink()
+    kept = unique_file(root_db.with_name(root_db.name + ".adopted"))  # an earlier one stays
+    try:
+        root_db.replace(kept)
+        for sidecar in ("-wal", "-shm"):
+            leftover = root_db.with_name(root_db.name + sidecar)
+            if leftover.exists():
+                leftover.replace(unique_file(kept.with_name(kept.name + sidecar)))
+    except OSError as e:
+        raise OldFileStaysError(str(e)) from e
     log.info("Adopted legacy root history database %s: %s", root_db, counts)
     return counts
 
@@ -162,14 +184,27 @@ class TelemetrySample:
 class HistoryDB:
     """Crash-safe SQLite database for test run history."""
 
-    SCHEMA_VERSION = 19
+    SCHEMA_VERSION = 20
 
     def __init__(self, db_path: str | Path = DEFAULT_DB_PATH) -> None:
         self._db_path = Path(db_path)
         if str(self._db_path) != ":memory:":
-            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            mkdir_for_user(self._db_path.parent)
+            # A sudo run opens the shared database with the user's own rights, so the
+            # next non-sudo run can write it. Files an older run left to root go back first.
+            hand_back_tree(self._db_path)
+            fix_sudo_ownership(*self._sidecars())
+        with as_user() if str(self._db_path) != ":memory:" else contextlib.nullcontext():
+            self._open()
 
-        self.__conn = sqlite3.connect(
+    def _sidecars(self) -> tuple[Path, Path]:
+        return (
+            self._db_path.with_name(self._db_path.name + "-wal"),
+            self._db_path.with_name(self._db_path.name + "-shm"),
+        )
+
+    def _open(self) -> None:
+        self.__conn = user_db.connect(
             str(self._db_path),
             isolation_level=None,  # autocommit
         )
@@ -188,16 +223,6 @@ class HistoryDB:
                 f"Move the file aside and restart to rebuild."
             )
         self._create_schema()
-        if str(self._db_path) != ":memory:":
-            # A sudo run must not leave the shared DB (or its WAL sidecars)
-            # root-owned, or the next non-sudo run cannot write it.
-            fix_sudo_ownership(
-                self._db_path.parent.parent,  # .../corecycler (mkdir -p may create it as root)
-                self._db_path.parent,
-                self._db_path,
-                self._db_path.with_name(self._db_path.name + "-wal"),
-                self._db_path.with_name(self._db_path.name + "-shm"),
-            )
 
     # ------------------------------------------------------------------
     # Schema
@@ -211,7 +236,11 @@ class HistoryDB:
             return
 
         # Existing database — check version and migrate
-        version = self.__conn.execute("SELECT version FROM schema_version").fetchone()[0]
+        row = self.__conn.execute("SELECT version FROM schema_version").fetchone()
+        if row is None:  # an older ZenWatt was cut off at its very first start
+            self.__conn.executescript(self._DDL_FRESH)
+            return
+        version = row[0]
         for target_version in range(version + 1, self.SCHEMA_VERSION + 1):
             migration = self._MIGRATIONS.get(target_version)
             if migration is None:
@@ -220,15 +249,21 @@ class HistoryDB:
                 migration(self.__conn)
             else:
                 self.__conn.executescript(migration)
+            # Cut off before this line, the step runs again at the next start: each can.
             self.__conn.execute("UPDATE schema_version SET version=?", (target_version,))
+        # An older ZenWatt wrote the version first: cut off there, the tables after it are missing.
+        have = {r["name"] for r in self.__conn.execute("SELECT name FROM sqlite_master").fetchall()}
+        if set(re.findall(r"CREATE (?:TABLE|INDEX) IF NOT EXISTS (\w+)", self._DDL_FRESH)) - have:
+            self.__conn.executescript(self._DDL_FRESH)
 
-    # Full schema for fresh databases (current version)
+    # Full schema for fresh databases (current version): all of it or nothing
     _DDL_FRESH = (
         """\
+BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
-INSERT OR IGNORE INTO schema_version (version) VALUES (__SCHEMA_VERSION__);
+INSERT INTO schema_version (version) SELECT __SCHEMA_VERSION__ WHERE NOT EXISTS (SELECT 1 FROM schema_version);
 
 CREATE TABLE IF NOT EXISTS tuning_contexts (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -424,6 +459,12 @@ CREATE TABLE IF NOT EXISTS tuner_stretch_refs (
     created_at  TEXT    NOT NULL,
     UNIQUE(session_id, core_id, workload)
 );
+
+CREATE TABLE IF NOT EXISTS adopted_histories (
+    fingerprint TEXT PRIMARY KEY,
+    adopted_at  TEXT NOT NULL
+);
+COMMIT;
 """
     ).replace("__SCHEMA_VERSION__", str(SCHEMA_VERSION))
 
@@ -535,6 +576,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_context_unique_hash ON tuning_contexts(co_
 
     @staticmethod
     def _add_columns(conn: sqlite3.Connection, table: str, columns: list[tuple[str, str]]) -> None:
+        if not conn.execute(f"PRAGMA table_info({table})").fetchone():
+            return  # a first start was cut off before this table: _create_schema makes it whole
         for name, coldef in columns:
             if not HistoryDB._column_exists(conn, table, name):
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {coldef}")
@@ -757,6 +800,15 @@ CREATE TABLE IF NOT EXISTS tuner_stretch_refs (
 """
         )
 
+    # v19 -> v20: which other histories were merged into this one, so that none
+    # is merged twice. Additive only.
+    _DDL_MIGRATE_V20 = """\
+CREATE TABLE IF NOT EXISTS adopted_histories (
+    fingerprint TEXT PRIMARY KEY,
+    adopted_at  TEXT NOT NULL
+);
+"""
+
     _MIGRATIONS: dict[int, str | callable] = {
         2: _migrate_v2,
         3: _DDL_MIGRATE_V3,
@@ -776,6 +828,7 @@ CREATE TABLE IF NOT EXISTS tuner_stretch_refs (
         17: _migrate_v17,
         18: _migrate_v18,
         19: _migrate_v19,
+        20: _DDL_MIGRATE_V20,
     }
 
     # ------------------------------------------------------------------
@@ -1801,256 +1854,120 @@ CREATE TABLE IF NOT EXISTS tuner_stretch_refs (
     # Merging another history database (one-database guarantee)
     # ------------------------------------------------------------------
 
-    # Per-table copy columns (id excluded) and which columns remap to new ids.
-    _MERGE_TABLES: tuple[tuple[str, tuple[str, ...], dict[str, str]], ...] = (
-        (
-            "core_results",
-            (
-                "run_id",
-                "core_id",
-                "ccd",
-                "cycle",
-                "started_at",
-                "finished_at",
-                "passed",
-                "error_message",
-                "error_type",
-                "elapsed_seconds",
-                "iterations_completed",
-                "peak_freq_mhz",
-                "max_temp_c",
-                "min_vcore_v",
-                "max_vcore_v",
-            ),
-            {"run_id": "runs"},
-        ),
-        ("events", ("run_id", "timestamp", "event_type", "core_id", "message", "details_json"), {"run_id": "runs"}),
-        (
-            "telemetry_samples",
-            ("run_id", "core_id", "timestamp", "freq_mhz", "effective_max_mhz", "temp_c", "vcore_v"),
-            {"run_id": "runs"},
-        ),
-        (
-            "tuner_core_states",
-            (
-                "session_id",
-                "core_id",
-                "phase",
-                "current_offset",
-                "best_offset",
-                "coarse_fail_offset",
-                "confirm_attempts",
-                "baseline_offset",
-                "backoff_mode",
-                "consecutive_backoff_fails",
-                "backoff_fail_bound",
-                "backoff_pass_bound",
-                "in_test",
-                "crash_count",
-                "crash_cooldown",
-                "thermal_aborts",
-                "cumulative_test_time",
-                "hardening_tier_index",
-                "updated_at",
-            ),
-            {"session_id": "tuner_sessions"},
-        ),
-        (
-            "tuner_events",
-            ("session_id", "timestamp", "boot_id", "severity", "message"),
-            {"session_id": "tuner_sessions"},
-        ),
-        (
-            "tuner_test_log",
-            (
-                "session_id",
-                "core_id",
-                "offset_tested",
-                "phase",
-                "passed",
-                "error_message",
-                "error_type",
-                "duration_seconds",
-                "run_id",
-                "backend",
-                "stress_mode",
-                "fft_preset",
-                "tested_at",
-                "peak_stretch_pct",
-            ),
-            {"session_id": "tuner_sessions", "run_id": "runs"},
-        ),
-        (
-            "tuner_snapshots",
-            ("session_id", "created_at", "snapshot_json"),
-            {"session_id": "tuner_sessions"},
-        ),
-    )
+    # Not records: what this file is, and what went into it.
+    _NOT_MERGED = ("schema_version", "adopted_histories")
+
+    def _merge_tables(self) -> list[tuple[str, list[str], dict[str, str]]]:
+        """(table, columns without id, column -> the table it points to), parents
+        first. Read from the layout itself, so a new table or column is never left out."""
+        names = [
+            r["name"]
+            for r in self.__conn.execute(
+                "SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid"
+            ).fetchall()
+            if r["name"] not in self._NOT_MERGED
+        ]
+        todo = {}
+        for name in names:
+            cols = [r["name"] for r in self.__conn.execute(f"PRAGMA main.table_info({name})").fetchall()]
+            keys = self.__conn.execute(f"PRAGMA main.foreign_key_list({name})").fetchall()
+            refs = {r["from"]: r["table"] for r in keys}
+            todo[name] = (name, [c for c in cols if c != "id"], refs)
+        out: list[tuple[str, list[str], dict[str, str]]] = []
+        while todo:
+            ready = [t for t in todo.values() if not set(t[2].values()) & todo.keys()]
+            if not ready:
+                raise RuntimeError(f"history tables point at each other: {sorted(todo)}")
+            out += ready
+            for t in ready:
+                del todo[t[0]]
+        return out
+
+    @staticmethod
+    def _copy_for_merge(source: Path, copy: Path) -> str:
+        """Copy the database ``source`` to the new file ``copy``, which belongs to the
+        user; returns a checksum of the content. ``source`` may be readable by root only:
+        it is read into memory, so nothing in the user's folder is touched with root's rights."""
+        with contextlib.closing(sqlite3.connect(":memory:")) as memory:
+            with (
+                rights_for(source),
+                contextlib.closing(sqlite3.connect(f"{source.absolute().as_uri()}?mode=rw", uri=True)) as src,
+            ):
+                src.backup(memory)
+            content = memory.serialize()
+        with as_user():
+            copy.write_bytes(content)
+        return hashlib.sha256(content).hexdigest()
 
     def merge_from(self, other_path: str | Path) -> dict[str, int]:
         """Adopt every record from another corecycler history database.
 
         Merges a database left elsewhere (e.g. under /root by sudo runs):
-        the source is first opened through HistoryDB (migrating it to the
-        current schema, however old it is), then every run, tuning context and
-        tuner session is copied in with fresh ids and remapped references.
-        Tuning contexts deduplicate by (co_hash, bios_version). The source
-        file is not modified beyond its schema migration. All-or-nothing:
-        one transaction, rolled back on any error.
+        a copy of the source is first opened through HistoryDB (migrating it to
+        the current schema, however old it is), then every run, tuning context
+        and tuner session is copied in with fresh ids and remapped references.
+        Tuning contexts deduplicate by (co_hash, bios_version). The records of
+        the source file are not changed. All-or-nothing: one transaction, rolled
+        back on any error. The same source again adds nothing.
         """
-        other_path = Path(other_path)
-        HistoryDB(other_path).close()  # migrate source to the current schema
-        conn = self.__conn
-        conn.execute("ATTACH DATABASE ? AS src", (str(other_path),))
-        counts = {"contexts": 0, "runs": 0, "tuner_sessions": 0}
+        with as_user():
+            folder = tempfile.TemporaryDirectory(prefix="zenwatt-history-")
         try:
-            conn.execute("BEGIN")
-            maps: dict[str, dict[int, int]] = {}
+            copy = Path(folder.name) / "history.db"
+            fingerprint = self._copy_for_merge(Path(other_path), copy)
+            try:
+                HistoryDB(copy).close()  # migrate the copy to the current schema
+            except RuntimeError as e:  # its text names the copy
+                raise RuntimeError(f"{other_path} is damaged") from e
+            return self._merge_copy(copy, fingerprint)
+        finally:
+            with as_user():
+                folder.cleanup()
 
-            ctx_map: dict[int, int] = {}
-            for row in conn.execute("SELECT * FROM src.tuning_contexts ORDER BY id").fetchall():
-                cur = conn.execute(
-                    """\
-                    INSERT OR IGNORE INTO tuning_contexts
-                        (created_at, bios_version, co_offsets_json, co_hash,
-                         pbo_scalar, boost_limit_mhz, notes,
-                         ppt_limit_w, tdc_limit_a, edc_limit_a)
-                    VALUES (?,?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        row["created_at"],
-                        row["bios_version"],
-                        row["co_offsets_json"],
-                        row["co_hash"],
-                        row["pbo_scalar"],
-                        row["boost_limit_mhz"],
-                        row["notes"],
-                        row["ppt_limit_w"],
-                        row["tdc_limit_a"],
-                        row["edc_limit_a"],
-                    ),
-                )
-                if cur.rowcount > 0:
-                    ctx_map[row["id"]] = cur.lastrowid
-                    counts["contexts"] += 1
-                else:  # already present — dedup to the existing context
-                    existing = conn.execute(
-                        "SELECT id FROM tuning_contexts WHERE co_hash=? AND bios_version=?",
-                        (row["co_hash"], row["bios_version"]),
-                    ).fetchone()
-                    ctx_map[row["id"]] = existing["id"]
-            maps["tuning_contexts"] = ctx_map
-
-            def copy_parent(table: str, cols: tuple[str, ...]) -> dict[int, int]:
-                id_map: dict[int, int] = {}
-                for row in conn.execute(f"SELECT * FROM src.{table} ORDER BY id").fetchall():
-                    vals = []
-                    for c in cols:
-                        v = row[c]
-                        if c == "context_id" and v is not None:
-                            v = ctx_map.get(v)  # orphan context -> ungrouped
-                        vals.append(v)
-                    placeholders = ",".join("?" * len(cols))
-                    cur = conn.execute(
-                        f"INSERT INTO {table} ({','.join(cols)}) VALUES ({placeholders})",
-                        vals,
-                    )
-                    id_map[row["id"]] = cur.lastrowid
-                return id_map
-
-            maps["runs"] = copy_parent(
-                "runs",
-                (
-                    "started_at",
-                    "finished_at",
-                    "status",
-                    "cpu_model",
-                    "physical_cores",
-                    "logical_cpus",
-                    "ccds",
-                    "is_x3d",
-                    "backend",
-                    "stress_mode",
-                    "fft_preset",
-                    "seconds_per_core",
-                    "cycle_count",
-                    "stop_on_error",
-                    "variable_load",
-                    "idle_stability_test",
-                    "max_temperature",
-                    "settings_json",
-                    "context_id",
-                    "bios_version",
-                    "total_cores",
-                    "cores_passed",
-                    "cores_failed",
-                    "total_seconds",
-                ),
-            )
-            counts["runs"] = len(maps["runs"])
-
-            maps["tuner_sessions"] = copy_parent(
-                "tuner_sessions",
-                (
-                    "created_at",
-                    "updated_at",
-                    "status",
-                    "bios_version",
-                    "cpu_model",
-                    "config_json",
-                    "context_id",
-                    "resume_crash_streak",
-                    "notes",
-                    "unattributed_crashes",
-                    "hunting_core",
-                    "validation_stage",
-                    "validation_index",
-                    "validation_half",
-                    "validation_dirty",
-                    "validation_requeue",
-                    "retest_json",
-                ),
-            )
-            counts["tuner_sessions"] = len(maps["tuner_sessions"])
-
-            for table, cols, remaps in self._MERGE_TABLES:
-                for row in conn.execute(f"SELECT * FROM src.{table} ORDER BY id").fetchall():
-                    vals = []
-                    skip = False
-                    for c in cols:
-                        v = row[c]
-                        if c in remaps and v is not None:
-                            v = maps[remaps[c]].get(v)
-                            if v is None and c != "run_id":
-                                skip = True  # orphaned child of a missing parent
-                                break
-                        vals.append(v)
-                    if skip:
-                        continue
-                    placeholders = ",".join("?" * len(cols))
-                    conn.execute(
-                        f"INSERT INTO {table} ({','.join(cols)}) VALUES ({placeholders})",
-                        vals,
-                    )
-
-            # journal has no id column — copy keyed rows directly
-            for row in conn.execute("SELECT * FROM src.tuner_co_journal ORDER BY session_id, core_id").fetchall():
-                new_sid = maps["tuner_sessions"].get(row["session_id"])
-                if new_sid is None:
-                    continue
-                conn.execute(
-                    "INSERT INTO tuner_co_journal (session_id, core_id, value, survived, updated_at) "
-                    "VALUES (?,?,?,?,?)",
-                    (new_sid, row["core_id"], row["value"], row["survived"], row["updated_at"]),
-                )
-
+    def _merge_copy(self, copy: Path, fingerprint: str) -> dict[str, int]:
+        conn = self.__conn
+        conn.execute("ATTACH DATABASE ? AS src", (str(copy),))
+        maps: dict[str, dict[int, int]] = {"tuning_contexts": {}, "runs": {}, "tuner_sessions": {}}
+        new_contexts = 0
+        # On the disk before the caller sets the source aside, also when the PC freezes right after.
+        conn.execute("PRAGMA main.synchronous=FULL")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            known = conn.execute("SELECT 1 FROM adopted_histories WHERE fingerprint=?", (fingerprint,)).fetchone()
+            for table, cols, refs in [] if known else self._merge_tables():
+                ids = maps.setdefault(table, {})
+                insert = f"INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})"
+                for row in conn.execute(f"SELECT * FROM src.{table} ORDER BY rowid").fetchall():
+                    vals = {c: row[c] for c in cols}
+                    for c, parent in refs.items():
+                        if vals[c] is not None:
+                            vals[c] = maps[parent].get(vals[c])  # orphan context or run -> none
+                    if any(parent == "tuner_sessions" and vals[c] is None for c, parent in refs.items()):
+                        continue  # what a deleted session left behind
+                    if table == "tuning_contexts":
+                        cur = conn.execute(f"INSERT OR IGNORE {insert}", tuple(vals.values()))
+                        if cur.rowcount == 0:  # already present — dedup to the existing context
+                            ids[row["id"]] = conn.execute(
+                                "SELECT id FROM tuning_contexts WHERE co_hash=? AND bios_version=?",
+                                (row["co_hash"], row["bios_version"]),
+                            ).fetchone()["id"]
+                            continue
+                        new_contexts += 1
+                    else:
+                        cur = conn.execute(f"INSERT {insert}", tuple(vals.values()))
+                    if "id" in row.keys():  # noqa: SIM118 - a Row's own "in" looks at the values
+                        ids[row["id"]] = cur.lastrowid
+            if not known:
+                conn.execute("INSERT INTO adopted_histories VALUES (?,?)", (fingerprint, self._now_iso()))
             conn.execute("COMMIT")
         except Exception:
-            conn.execute("ROLLBACK")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
         finally:
+            conn.execute("PRAGMA main.synchronous=NORMAL")
             conn.execute("DETACH DATABASE src")
-        return counts
+        return {"contexts": new_contexts, "runs": len(maps["runs"]), "tuner_sessions": len(maps["tuner_sessions"])}
 
     def delete_orphaned_contexts(self) -> int:
         """Delete tuning contexts that have no associated runs or tuner sessions."""
@@ -2092,8 +2009,4 @@ CREATE TABLE IF NOT EXISTS tuner_stretch_refs (
         self.__conn.close()
         if str(self._db_path) != ":memory:":
             # WAL sidecars may have been recreated (root-owned) during the run.
-            fix_sudo_ownership(
-                self._db_path,
-                self._db_path.with_name(self._db_path.name + "-wal"),
-                self._db_path.with_name(self._db_path.name + "-shm"),
-            )
+            fix_sudo_ownership(self._db_path, *self._sidecars())

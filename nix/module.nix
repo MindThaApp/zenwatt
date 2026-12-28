@@ -52,7 +52,7 @@ in
     ryzenSmu = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Whether to load the ryzen_smu kernel module (amkillam fork) for Curve Optimizer read/write via SMU. Supports Zen 1 through Zen 5.";
+      description = "Whether to load the ryzen_smu kernel module (amkillam fork) for SMU access. Supports Zen 1 through Zen 5; Curve Optimizer read/write needs Zen 3 or newer.";
     };
 
     # --- CPU hwmon drivers ---
@@ -108,7 +108,7 @@ in
     deviceAccess = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Whether to grant the deviceAccessUser access to MSR devices and SMU sysfs via a dedicated group, a udev rule for MSR and a systemd oneshot for the ryzen_smu files. No sudo required for monitoring and CO access. The oneshot includes `smn`, which is arbitrary SMN register access -- see SECURITY.md before enabling this for a user you would not trust with the SMU mailbox.";
+      description = "Whether to grant the deviceAccessUser access to MSR devices and SMU sysfs via a dedicated group, a udev rule for MSR and a systemd oneshot for the ryzen_smu files. No sudo required for CO access; reading MSR (clock stretch, per-core power) still needs root. The oneshot includes `smn`, which is arbitrary SMN register access -- see SECURITY.md before enabling this for a user you would not trust with the SMU mailbox.";
     };
 
     deviceAccessUser = lib.mkOption {

@@ -418,6 +418,11 @@ class TestMprimeBackend:
         assert "FATAL ERROR" in (tmp_path / "failed-results.txt").read_text()
         assert (tmp_path / "failed-prime.log").read_text() == "log"
 
+        (tmp_path / "results.txt").write_text("second failure")
+        backend.cleanup(tmp_path, preserve_on_error=True)
+        kept = {p.read_text() for p in tmp_path.glob("failed-results*")}
+        assert kept == {"FATAL ERROR: Rounding was 0.5", "second failure"}
+
     def test_prepare_removes_stale_run_files(self, tmp_path):
         """prepare() must clean leftovers (abort/hard crash skips cleanup) so a
         new run never inherits the previous run's errors or savefile."""
@@ -838,13 +843,10 @@ class TestFailClosedResultsRead:
         import os
 
         backend = MprimeBackend()
-        backend._last_work_dir = tmp_path
         results = tmp_path / "results.txt"
         results.write_text("FATAL ERROR: Rounding was 0.5, expected less than 0.4")
         os.chmod(results, 0o000)
         try:
-            passed, msg = backend.parse_output("", "", -15)
-            assert passed is False
-            assert "verdict unavailable" in msg
+            assert "verdict unavailable" in backend.poll_errors(tmp_path)
         finally:
             os.chmod(results, 0o644)  # let tmp_path cleanup succeed

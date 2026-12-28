@@ -127,7 +127,7 @@ class TestMonitorUpdateMatrix:
 
     def test_missing_hwmon_values_mark_stale(self, monkeypatch):
         tab = _tab()
-        tab._hwmon_fail_count = tab._STALE_THRESHOLD
+        tab._hwmon_fail_count = tab._vcore_fail_count = tab._STALE_THRESHOLD
         _drive(
             tab,
             monkeypatch,
@@ -154,3 +154,14 @@ class TestMonitorUpdateMatrix:
 
         monkeypatch.setattr(mt, "read_core_frequencies_dual", boom)
         tab._update()
+
+
+def test_a_lost_voltage_goes_stale_while_the_temperature_stays_live(monkeypatch):
+    tab = _tab()
+    _drive(tab, monkeypatch)
+    for _ in range(tab._STALE_THRESHOLD):
+        _drive(tab, monkeypatch, hwmon=_hwmon_data(vcore=None))
+    assert tab._vcore_label.styleSheet() == tab._stale_style()
+    assert tab._tctl_label.styleSheet() == tab._NORMAL_STYLE
+    _drive(tab, monkeypatch)
+    assert tab._vcore_label.styleSheet() == tab._NORMAL_STYLE

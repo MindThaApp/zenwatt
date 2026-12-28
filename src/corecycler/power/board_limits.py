@@ -46,10 +46,10 @@ def load(path: Path | None = None) -> dict[str, int]:
 
 
 def _store(known: dict[str, int], path: Path) -> None:
-    from corecycler.config.paths import atomic_write
+    from corecycler.config.paths import atomic_write, mkdir_for_user
 
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(path.parent)
         atomic_write(path, json.dumps(known, indent=2, sort_keys=True))
     except OSError as e:  # the write that reported it already happened
         log.info("Board limits not saved: %s", e)

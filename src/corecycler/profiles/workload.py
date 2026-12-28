@@ -44,13 +44,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 WORKLOADS_NAME = "workloads.json"
-MAX_LIMITS = (140, 140, 160)
-
-DEFAULT_RULES = [
-    {"pattern": "Cities2.exe", "profile": "Game CPU-heavy"},
-    {"pattern": "lm-studio|llama-server", "profile": "AI GPU"},
-]
-
 # Profile field -> ``apu set`` key, for the APU settings beside STAPM/Slow/Fast.
 APU_EXTRA = (
     ("stapm_time_s", "stapm_time"),
@@ -113,32 +106,8 @@ class WorkloadProfile:
         return self.stapm_w, self.slow_w, self.fast_w
 
 
-def _preset(name: str, fmax: int, igpu: int | None, limits: tuple[int, int, int], flat: bool = False, **kw):
-    return WorkloadProfile(
-        name,
-        fmax_mhz=fmax,
-        igpu_max_mhz=igpu,
-        stapm_w=limits[0],
-        slow_w=limits[1],
-        fast_w=limits[2],
-        flat_power=flat,
-        **kw,
-    )
-
-
-def seed_profiles() -> list[WorkloadProfile]:
-    return [
-        _preset("Game GPU-heavy", 4200, 2900, (120, 120, 120), True),
-        _preset("Game CPU-heavy", 4800, 2400, (120, 120, 120), True),
-        _preset("AI GPU", 3500, None, (120, 120, 120), True),
-        _preset("AI CPU", 4800, 1500, (120, 120, 140)),
-        _preset("Quiet", 3800, 1800, (45, 45, 55), mode="power-saving"),
-        _preset("Max", 4800, None, MAX_LIMITS),
-    ]
-
-
 def default_autoswitch() -> dict:
-    return {"enabled": False, "rules": [dict(r) for r in DEFAULT_RULES], "default": "Quiet"}
+    return {"enabled": False, "rules": [], "default": None}
 
 
 # --- the old store (read only, for the one-time copy into profile files) ----------
@@ -194,8 +163,6 @@ def read_legacy(base: Path | None = None) -> tuple[list[WorkloadProfile], dict] 
         raise ValueError(f"{path} is not a JSON object")
     raw = data.get("profiles") if isinstance(data.get("profiles"), list) else []
     profiles = [p for p in (_clean_profile(r) for r in raw) if p]
-    if not data.get("seeded") and not profiles:
-        profiles = seed_profiles()  # the old store seeded these on its first read
     auto = data.get("autoswitch") if isinstance(data.get("autoswitch"), dict) else default_autoswitch()
     return profiles, auto
 
@@ -592,9 +559,9 @@ def _follow_shadow(smu, s: Step) -> None:
     if smu is None or not hasattr(smu, "remember_co"):
         return
     if s.co_all is not None:
-        smu.remember_co(dict.fromkeys(smu.known_core_ids, s.co_all))
+        smu.remember_co(dict.fromkeys(smu.known_core_ids, s.co_all), smu.known_core_ids)
     elif s.co_cores is not None:
-        smu.remember_co({**smu.shadow_offsets(), **dict(s.co_cores)})
+        smu.remember_co({**smu.shadow_offsets(), **dict(s.co_cores)}, dict(s.co_cores), smu.co_unknown() is True)
 
 
 def _guard_refused(text: str) -> bool:
@@ -689,8 +656,11 @@ def apply(
     chip supports a per-core set (app_co): no ZenSMU, no password, and the CO
     shadow follows. Values below CO_SOFT_MIN are still asked about first. Every
     ZenSMU write that needs ``--allow-extreme`` goes in one privileged run."""
+    from corecycler import service as svc
+
     if (is_tuning or default_is_tuning)():
-        return ApplyReport(False, "A tuning session is running; profiles cannot be applied now", refused=True)
+        text = "A tuning session is running; profiles cannot be applied now"
+        return ApplyReport(False, svc.CLEANING_UP if svc.cleaning_up() else text, refused=True)
     results = list_results() if results is None else list(results)
     plan = plan_apply(profile, results, current, allow_unproven, card_max_mhz, cpu_base, capper)
     if plan.refused:
@@ -740,11 +710,41 @@ def apply(
         report.needs_extreme = soft
         report.message = "Values go past the safe limits; nothing was changed"
         return report
+    write = lambda: _write_all(  # noqa: E731
+        report, profile, zensmu, igpu, steps, direct, escalated, allow_extreme, cpu_base, capper, smu
+    )
+    if not any(s.co_all is not None or s.co_cores is not None or "--igpu" in (s.argv or ()) for s in steps):
+        return write()
+    # Core or iGPU values: the helper of a killed run, or the timed re-apply, must not write in between.
+    lock, why = svc.lock_for_a_write()
+    if why:
+        return ApplyReport(False, why, refused=True)
+    try:
+        return write()
+    finally:
+        if lock is not None:
+            lock.unlock()
+
+
+def _write_all(
+    report: ApplyReport,
+    profile: WorkloadProfile,
+    zensmu: ZenSmu,
+    igpu: IgpuClock,
+    steps: tuple[Step, ...],
+    direct: RyzenSMU | None,
+    escalated: set[int],
+    allow_extreme: bool,
+    cpu_base: Path | None,
+    capper: FreqCapper | None,
+    smu: RyzenSMU | None,
+) -> ApplyReport:
+    """The checked steps, in order; what was written goes back when one fails."""
     before_cores = core_limits.current(capper) if any(s.core_mhz is not None for s in steps) else {}
     co_cores = {c for s in steps if s.co_cores is not None and s.argv is None for c, _ in s.co_cores}
     co_before = _co_now(direct, co_cores) if co_cores else {}
     zen_co = any(s.argv is not None and (s.co_all is not None or s.co_cores is not None) for s in steps)
-    shadow_before = smu.shadow_offsets() if zen_co and hasattr(smu, "remember_co") else None
+    shadow_before = (smu.shadow_offsets(), smu.co_unknown() is True) if zen_co and hasattr(smu, "remember_co") else None
     smu_written = igpu_written = limits_written = co_written = False
     sent: set[int] = set()  # the extreme writes already sent as one batch
     for i, s in enumerate(steps):
@@ -827,6 +827,19 @@ def apply(
             report.message = f"{s.label} failed: {text}. " + notes
             return report
         report.done.append(s.label)
+    chosen = {c for s in steps if s.co_cores is not None for c in dict(s.co_cores)}
+    if smu is not None and any(s.co_all is not None for s in steps):
+        chosen |= set(smu.known_core_ids)
+    if chosen:  # the user's choice now, no longer what a tuning run left
+        from corecycler.tuner.cores_before import users_choice
+
+        users_choice(smu, chosen)
+    for s in steps:  # the same for the iGPU
+        args = list(s.argv or ())
+        if "--igpu" in args or args == list(CO_RESET):
+            from corecycler.tuner.igpu_tuner import left_dealt_with
+
+            left_dealt_with(int(args[args.index("--igpu") + 1]) if "--igpu" in args else 0)
     report.message = f"Applied {profile.name}"
     return report
 
@@ -840,7 +853,7 @@ def _roll_back(
     limits: bool,
     before_cores: dict[int, int],
     co: tuple[RyzenSMU, dict[int, int]] | None = None,
-    shadow: tuple[RyzenSMU, dict[int, int]] | None = None,
+    shadow: tuple[RyzenSMU, tuple[dict[int, int], bool]] | None = None,  # its values, and whether others are unknown
 ) -> tuple[bool, str]:
     """Undo only what this apply wrote: the firmware (ZenSMU rollback, and the
     Linux limit that stood for its Fmax), the CO sent through the app's own
@@ -859,7 +872,8 @@ def _roll_back(
         if not rb_ok and _guard_refused(text):
             rb_ok, _ = zensmu.run_write(list(ROLLBACK), allow_extreme=True)
         if rb_ok and shadow is not None:
-            shadow[0].remember_co(shadow[1])
+            offsets, unknown = shadow[1]
+            shadow[0].remember_co(offsets, unknown=unknown)
         # A Linux clock limit set by this apply must not outlive its Fmax.
         ok = fmax_floor.sync(zensmu, capper) and rb_ok
     if co is not None:

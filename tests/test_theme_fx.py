@@ -164,9 +164,9 @@ class TestAnimationIsPolite:
         theme_fx.set_mode("animated")
         host = QWidget()
         host.resize(300, 200)
-        state = {"busy": False, "front": True}
+        state = {"busy": False, "shown": True}
         fx = theme_fx.BackgroundFx(host, busy=lambda: state["busy"])
-        monkeypatch.setattr(fx, "_window_in_front", lambda: state["front"])
+        monkeypatch.setattr(fx, "_window_on_screen", lambda: state["shown"])
         fx.state = state
         fx.host = host
         yield fx
@@ -189,14 +189,25 @@ class TestAnimationIsPolite:
         fx.refresh()
         assert fx.animating
 
-    def test_stops_when_hidden_minimised_or_not_in_front(self, fx):
+    def test_stops_when_not_on_screen(self, fx):
         fx.refresh()
-        fx.state["front"] = False
+        fx.state["shown"] = False
         fx.refresh()
         assert not fx.animating
-        fx.state["front"] = True
+        fx.state["shown"] = True
         fx.refresh()
         assert fx.animating
+
+    def test_another_app_in_front_does_not_stop_it(self, fx, monkeypatch):
+        monkeypatch.undo()
+        style.apply_theme(_app(), "matrix")
+        theme_fx.set_mode("animated")
+        fx.host.show()
+        _app().processEvents()
+        monkeypatch.setattr(QWidget, "isActiveWindow", lambda self: False)
+        assert fx.should_animate()
+        fx.host.hide()
+        assert not fx.should_animate()
 
     def test_still_pattern_mode_never_starts_a_timer(self, fx):
         theme_fx.set_mode("pattern")

@@ -150,9 +150,15 @@ class ZenSmu:
         return proc.returncode, proc.stdout or "", proc.stderr or ""
 
     def run_write(
-        self, args: list[str], allow_extreme: bool = False, preview: bool = False, timeout: int = SET_TIMEOUT_S
+        self,
+        args: list[str],
+        allow_extreme: bool = False,
+        preview: bool = False,
+        timeout: int = SET_TIMEOUT_S,
+        prompt: bool = True,
     ) -> tuple[bool, str]:
-        """The one door for every zensmu write.
+        """The one door for every zensmu write. ``prompt`` False: nobody is there to type
+        a password, so wait no longer than the helper itself does.
 
         Always ``-y`` (the GUI confirms itself), never a shell, never in
         app dry-run mode. ``preview`` swaps ``-q`` for zensmu's own
@@ -169,7 +175,7 @@ class ZenSmu:
             routed = helper_write_argv(argv[1:])
             if routed is not None:
                 argv, stdin = routed
-                timeout += PROMPT_GRACE_S
+                timeout = timeout + PROMPT_GRACE_S if prompt else HELPER_WRITE_CAP_S + 5
         if self.dry_run:
             log.info("dry run: %s", " ".join(argv))
             return True, "dry run: nothing changed"
@@ -179,6 +185,10 @@ class ZenSmu:
             kw = {"input": stdin} if stdin is not None else {}
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False, **kw)
         except (OSError, subprocess.SubprocessError) as exc:
+            if argv[0] == "pkexec" and isinstance(exc, subprocess.TimeoutExpired):
+                from corecycler.access.setup import NO_ANSWER
+
+                return False, NO_ANSWER
             return False, f"zensmu failed: {exc}"
         msg = (proc.stderr or proc.stdout or "").strip()
         if not preview and "clamped" in msg:
@@ -187,6 +197,10 @@ class ZenSmu:
 
             board_limits.record(msg)
         if proc.returncode != 0:
+            from corecycler.access.setup import NOT_AUTHORIZED, refused
+
+            if argv[0] == "pkexec" and refused(proc.returncode, msg):
+                return False, NOT_AUTHORIZED
             return False, msg or f"zensmu exited with code {proc.returncode}"
         return True, msg or ("Planned operations shown" if preview else "Done")
 

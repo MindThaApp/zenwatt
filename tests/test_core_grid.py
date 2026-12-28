@@ -75,14 +75,29 @@ class TestGrid:
         assert grid._cells[0]._state == "warned"
 
     def test_testing_expands_then_collapses(self):
-        from corecycler.gui.widgets.core_grid import CELL_HEIGHT_ACTIVE, CELL_HEIGHT_NORMAL
+        from corecycler.gui.widgets.core_grid import BASE_WIDTH, CELL_HEIGHT_ACTIVE, CELL_HEIGHT_NORMAL
 
         grid = _grid(_topo())
+        grid.resize(BASE_WIDTH, 400)
+        grid._apply_scale()  # a hidden widget gets no resize event
         cell = grid._cells[0]
         grid.update_core_status(0, CoreTestStatus(core_id=0, state="testing"))
         assert cell.height() == CELL_HEIGHT_ACTIVE
         grid.update_core_status(0, CoreTestStatus(core_id=0, state="passed"))
         assert cell.height() == CELL_HEIGHT_NORMAL
+
+    def test_a_wider_list_shows_larger_text(self):
+        from corecycler.gui.widgets.core_grid import BASE_WIDTH, CELL_HEIGHT_NORMAL
+
+        grid = _grid(_topo())
+        cell = grid._cells[0]
+        grid.resize(BASE_WIDTH, 400)
+        grid._apply_scale()
+        small = cell._status_label.font().pointSizeF()
+        assert cell.height() == CELL_HEIGHT_NORMAL
+        grid.resize(BASE_WIDTH * 3 // 2, 400)
+        grid._apply_scale()
+        assert cell._status_label.font().pointSizeF() > small and cell.height() == CELL_HEIGHT_NORMAL * 3 // 2
 
     def test_telemetry_injection_while_testing(self):
         grid = _grid(_topo())

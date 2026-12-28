@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import TYPE_CHECKING
 
 from corecycler.engine.backends import register_backend
@@ -23,6 +24,13 @@ log = logging.getLogger(__name__)
 _PAGE_MB = 1
 _EMPTY_PAGES_NUMERATOR = 2
 _EMPTY_PAGES_DENOMINATOR = 5
+
+ERRORS = {
+    "miscompare": r"(?<!\b0 )miscompare",
+    "hardware error": r"(?<!\b0 )hardware error",
+    "hardware incident": r"(?<!\b0 )hardware incident",
+    "status: fail": r"status: fail",
+}
 
 ALLOCATION_REFUSALS: tuple[str, ...] = (
     "freepages < neededpages",
@@ -69,8 +77,9 @@ class StressapptestBackend(StressBackend):
         for refusal in ALLOCATION_REFUSALS:
             if refusal in lowered:
                 return False, f"stressapptest could not allocate its test memory ('{refusal}'): verdict unavailable"
-        for signature in ("miscompare", "hardware error", "hardware incident", "status: fail"):
-            if signature in lowered:
+        # A clean run ends with "Found 0 hardware incidents" and "0 miscompares".
+        for signature, pattern in ERRORS.items():
+            if re.search(pattern, lowered):
                 return False, f"stressapptest: '{signature}' — memory errors detected"
         if returncode in CRASH_SIGNALS:
             return False, f"stressapptest crashed with {CRASH_SIGNALS[returncode]} (exit {returncode})"

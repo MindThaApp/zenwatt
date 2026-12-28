@@ -4,20 +4,28 @@
 
 ## Quick start
 
-1. Launch ZenWatt (`corecycler` or `python src/corecycler/main.py`). Full monitoring
-   (clock stretch, per-core power, Curve Optimizer) needs access to the MSR and SMU
-   devices: grant it to your user once ([Device access](installation.md#device-access))
-   or launch with `sudo`. Without either it runs with reduced telemetry and a status-bar
-   warning.
+1. Launch ZenWatt from the app menu, or with `zenwatt` (`corecycler` on NixOS). It opens
+   read-only. Curve Optimizer and power changes need permission once: click **Set up
+   hardware access** in the status bar ([Device access](installation.md#device-access)).
+   Clock stretch and per-core power need a run as root.
 2. The CPU topology (cores, CCDs, SMT, X3D) is detected automatically.
-3. In the Configuration tab, select a backend -- use stress-ng if mprime is not
+3. In the **Stress Test** tab, select a backend -- use stress-ng if mprime is not
    installed. A backend that is not on PATH (mprime and y-cruncher are extracted
    tarballs, and `sudo` drops your shell's PATH) is not a dead end: ZenWatt offers
    any copy it finds and remembers the one you pick. `corecycler doctor` shows every
    tool and where it resolved from.
 4. The default preset is **Standard** (10 min/core, 1 cycle); adjust or pick another.
-5. Click **Start Test** and watch the core grid: each core lights up as it is tested,
+5. Click **▶ Start** and watch the core grid: each core lights up as it is tested,
    turning green (passed) or red (failed). The Results tab shows per-core detail.
+
+This guide writes commands as `corecycler ...`. After `install.sh` the command is `zenwatt ...`.
+
+### What counts as passed
+
+A core only passes when its whole test ran and nothing went wrong. A core counts as **not
+tested** when the test was stopped, when the stress tool quit early or could not run, or when
+the PC slept: sleep resets the Curve Optimizer and power values, so the run ends there. The
+Auto-Tuner then puts its values back and pauses.
 
 ### Test mode presets
 
@@ -52,14 +60,16 @@ per-step reboots.
 ## Curve Optimizer tab
 
 Direct SMU access for reading and writing per-core CO offsets at runtime (requires
-`ryzen_smu`). Reads all current offsets, per-core spinboxes, per-core and bulk Apply
-(each with a confirmation dialog), Reset to 0, Backup/Restore within a session, Dry Run
-(logs writes without touching hardware), and Save/Load CO Profile (JSON, shared with the
-Auto-Tuner's Export Profile and the History tab's "Load to CO Tab").
+`ryzen_smu`). **Read All CO** shows the current offsets; **Apply** (per core) and
+**Apply All New Values** ask before writing. **Reset All to 0**, **Backup Current CO** and
+**Restore Backup** work within a session, **Dry Run** logs writes without touching hardware,
+**Save CO Profile** and **Load CO Profile** use a JSON file shared with the Auto-Tuner's
+Export Profile and the History tab's "Load to CO Tab", and **Load tuning result** fills the
+new values from a saved result without writing them.
 
-All values written here are **volatile** and reset on reboot; set them in BIOS to make
-them permanent. For Zen 2 (no Curve Optimizer) the tab shows "Connected (no CO support)"
--- PBO limits and scalar are still accessible.
+All values written here are **volatile** and reset on reboot; set them in BIOS, or
+use a profile at boot, to make them permanent. For Zen 2 (no Curve Optimizer) the tab shows
+"Connected (no CO support)". PBO limits and scalar are in the Power & Clocks tab.
 
 ### Trust CO writes (CPUs without CO read-back)
 
@@ -101,7 +111,12 @@ unsupported ones stay greyed out with a note.
 - **Profiles**: every power, PBO and clock setting lives in a profile (see
   [Profiles](#profiles-power--clocks-tab)): apply it now, try editor values without saving, or
   use it at boot. "Use at boot" writes `/etc/zensmu/active.toml` and ZenWatt's systemd units so
-  the profile, its CPU clock limit and its iGPU startup cap apply at boot and after sleep; the
+  the profile, its CPU clock limit and its iGPU startup cap apply at boot. After sleep,
+  ZenWatt sets what was in force before the sleep again, also when you applied another profile since
+  the start: the CPU clock limits if the "Use at boot" profile has clock limits or Curve Optimizer
+  values, and the per-core Curve Optimizer if that profile has it. Three kinds of values are left out:
+  those from a tuning run that crashed, those proven under a session's own limits only, and those that
+  Rollback or Reset to boot set on a processor whose values cannot be read. OS power mode and Cores are only set by Apply. The
   iGPU re-check timer puts the cap back every N minutes when something reset it (0 turns it off).
   The enforced cap follows the profile applied last (Apply, Save & apply, auto-switch) until the
   next reboot: a profile's iGPU cap becomes the target, "Automatic" resets it to automatic and
@@ -109,7 +124,8 @@ unsupported ones stay greyed out with a note.
 - **Curve Optimizer**: where zensmu cannot read the offsets back, the tab says so instead of
   showing values. Offsets come from tuning results chosen in a profile.
 - **Curve Shaper**: Zen 5 only, per tier and temperature band, plus reset.
-- **Persistence**: shows the boot-profile status; save, enable, disable, enforce on/off.
+- **Persistence**: shows the boot-profile status; enable, disable, enforce on/off. **Use at
+  boot** in Profiles chooses what is saved.
   These apply at every boot, and zensmu's boot-loop crash guard blocks auto-apply after a
   crash during boot until it is cleared.
 - **Undo**: rollback, reset to the boot baseline, reset to stock.
@@ -152,11 +168,10 @@ The Auto-Tuner automates the entire PBO Curve Optimizer search via runtime SMU w
      and idle watch per core with all offsets live.
    - **Stage 6 -- all-core memory load** (`validate_memory`): one memory stressor
      (stressapptest) per core at once, all offsets live -- catches CO marginality
-     that only appears under memory-controller load. Every instance gets an equal share
-     of one budget read live at launch: `MemAvailable`, capped by what is left under any
-     cgroup memory limit (`memory.max` or `memory.high`) over the cgroup the stressors
-     run in, minus the larger of 1 GB and a tenth kept for the OS and the app; the
-     numbers are logged. Skipped with a log if no memory stress tool is installed or the
+     that only appears under memory-controller load. Every copy of the test gets
+     an equal share of the memory that is free at the start (`MemAvailable`, or what a
+     cgroup memory limit still allows if that is less). 1 GB or a tenth, whichever is
+     more, is kept for the system and the app; the numbers are logged. Skipped with a log if no memory stress tool is installed or the
      share falls below the 256 MB per-instance coverage floor; neither is a stability
      verdict.
    - **Stage 7 -- real-world soak** (`validate_soak`): no synthetic load; the kernel
@@ -239,8 +254,8 @@ current test; Abort stops the service, which reverts every core to its baseline.
 Tuning, Resume and Re-test hand the session to the service while the option is on.
 Only one tuner runs at a time: the window, a headless run and the service share one lock.
 
-The service runs as root with the same database, settings and logs as the app
-(`CORECYCLER_USER` names your user). It records the trust-CO-writes and re-apply settings
+The service runs as you, never as root, with the same database, settings and logs as the
+app, and needs the one-time hardware access setup. It records the trust-CO-writes and re-apply settings
 and the tool paths found when it was installed or last started from the app. Its output
 goes to the journal: `journalctl -u corecycler-tuner.service`.
 
@@ -256,11 +271,25 @@ service is `corecycler service`.
 Typed values are untested: each core searches from its value, a failure there counts as
 a failed start, and only stock (0) is treated as proven until the core confirms.
 
-**Session clocks and limits** sets Fmax, the STAPM/slow/fast power limits (all three or
-none) and the iGPU clock cap before the session starts (`"session_fmax_mhz"`,
-`"session_power_w"`, `"session_igpu_mhz"`; 0 or empty = leave as is). If one cannot be
+**Session clocks and limits** sets Fmax and the STAPM/slow/fast power limits (all three or
+none) before the session starts, or fills them from a profile (`"session_fmax_mhz"`,
+`"session_power_w"`; 0 or empty = leave as is). The iGPU clock is set in the iGPU Tuning
+tab, or with `"session_igpu_mhz"` in a `--config` file. If one cannot be
 applied, the session does not start. The values are recorded with the session and its
 tested setup, so the results are known to be proven at those clocks.
+
+**Abort** puts Fmax and the power limits back to what they were before the session, once every core
+is back at its own value. While a session is paused they stay set; Resume and then Abort puts them
+back. Limits over 100 W ask for the administrator password. A finished session keeps them,
+because its values were proven with them, and the page names the earlier values. Sleep or a restart
+resets them; resuming the session sets them again. If a limit that the session did not set itself is
+lower now than when the session started, the window asks first, and the background service waits and says why. If they could not be put back, a bar over the pages
+says so and offers **Put back**. Limits you changed since, or that cannot be read, are never overwritten.
+
+If ZenWatt closes unexpectedly during CPU tuning, a bar over the pages says at the next start which
+core values are still set. **Put back** sets the values from before the tuning, then its earlier Fmax
+and power limits. The bar does not appear after a restart, after a sleep that reset the values, or when you changed the values
+yourself.
 
 ### Editing resume values
 
@@ -318,12 +347,14 @@ NOT_STARTED -> COARSE_SEARCH -> FINE_SEARCH -> SETTLED -> CONFIRMING -> CONFIRME
 | Mix Segment Seconds | 20 | 10-300 | Longest segment of a mixed slot (`mix_segment_seconds`) |
 | Mix Workloads | all | ids | Which rotation members run: `mprime-sse`, `mprime-avx2`, `stress-ng-matrixprod`, `stress-ng-fft`, `stress-ng-int64`, `stress-ng-l1cache`, `y-cruncher` (`mix_workloads`) |
 | Test at Lower Clock Speeds | off | 10-100 % steps | Run confirm at clock caps, any list such as `[100, 80, 60, 40]` or `[100, 90, 75, 50, 30]` (`frequency_steps`) |
+| Clock wobble | off | 0-50 % | Moves the clock limit of the core under test at random (`clock_wobble_pct`) |
+| Clock sweep | off | from 10-100 % | Walks the clock limit between this and 100 % instead of fixed steps (`clock_sweep`, `clock_sweep_min_pct`) |
 | Time per Clock Step | 0 | 0, 10-3600 s | Seconds each step runs; 0 splits the confirm duration across the steps (`frequency_step_seconds`) |
 
 Abort on Consecutive Failures, Resume Crash Quarantine Threshold and Allow Missing
 Thermal Sensor are not in the panel: set them in the JSON that `corecycler tune
---config` loads. The Backoff Pre-Confirm Multiplier (2.0) and Midpoint Jump
-Threshold (3) use sensible defaults and are not exposed at all.
+--config` loads. The same file takes `backoff_preconfirm_multiplier` (2.0) and
+`midpoint_jump_threshold` (3).
 
 ### Mixed workload
 
@@ -459,7 +490,7 @@ it (all suggested tests). Without `--config F` the tested session's settings are
   `max_offset` or test fewer cores.
 
 During an active tuner session the config snapshot is taken at start, so mid-run UI
-changes have no effect; the Curve Optimizer tab and manual Start Test are locked to
+changes have no effect; the Curve Optimizer tab and manual **▶ Start** are locked to
 prevent SMU conflicts. Every session is saved in SQLite (config, per-core progress, and
 each test result); starting a new session never deletes old ones.
 
@@ -498,11 +529,11 @@ mode sustained-load tests miss entirely.
 The top of the Power & Clocks tab holds the one list of profiles. A profile is a named set of settings: STAPM, Slow and Fast PPT, Fmax, the iGPU clock cap (or automatic), the OS power mode, and in folded sections the other power limits (APU Slow PPT, SoC TDC/EDC, firmware mode), time constants and temperatures (STAPM and Slow PPT time, skin temperatures, Tjmax), PBO (PPT, TDC, EDC, scalar), cores and the tuned CPU and iGPU results. Every setting can be **Not set**, which leaves it on the chip as it is. The grey "now" label beside each setting shows what the chip runs right now.
 
 - **Tuning results** lists every tested setup the tuner saved (named "CPU @ <clock> MHz (<date>)") plus iGPU results and a built-in "Stock" for each. Rename and Hide only change a label in `~/.local/share/corecycler/profiles/results.json`; the tested data is never touched.
-- **Profiles** live in `~/.config/corecycler/zensmu-profiles/`: each is a ZenSMU TOML plus a `<name>.zenwatt.json` beside it for what ZenSMU cannot hold (CPU clock limit, iGPU clock, OS power mode, chosen results, cores). Six editable presets are created on first run (they start on Stock results until you pick tuned ones). Names are unique, and saving a profile never replaces a different one. Profiles from older versions (`~/.local/share/corecycler/profiles/workloads.json`) are copied in once on the first start; the old file is left as it was.
+- **Profiles** live in `~/.config/corecycler/zensmu-profiles/`: each is a ZenSMU TOML plus a `<name>.zenwatt.json` beside it for what ZenSMU cannot hold (CPU clock limit, iGPU clock, OS power mode, chosen results, cores). A new install has only the built-in Stock; use **New** or **Duplicate** to make your own, since good limits depend on the processor. Names are unique, and saving a profile never replaces a different one. Profiles from older versions (`~/.local/share/corecycler/profiles/workloads.json`) are copied in once on the first start; the old file is left as it was.
 - **Apply** sends the selected profile now; **Try now** sends the editor values without saving them; **Save**, **New**, **Duplicate**, **Rename**, **Delete** (to the Trash), **Export** and **Import** manage the files. **Use at boot** applies the selected profile at every boot and after sleep; **Stop at boot** turns that off.
 - A profile is **Proven** when its Fmax and iGPU cap stay within the clocks its chosen results were proven at (Stock is always fine; an automatic iGPU clock counts as the card maximum). Otherwise it is **Unproven**; hover the badge for the reasons.
 - **Apply** shows the planned steps and asks first. Lowering clocks applies power limits and clocks first and the core offsets last. Raising clocks applies the offsets first, then the clocks and limits, so deep offsets never meet a higher clock. If any step fails, the app rolls back. Unproven profiles need an extra "Apply anyway" confirmation, and nothing can be applied while a tuning session is running.
-- **Stock** is always the first entry. It is built in, read-only, and never saved as a file; Duplicate makes an editable copy. Its power limits are this PC's own firmware defaults: ZenWatt records them once per boot, from the first reading taken before anything wrote power settings (no boot profile that sets power values, no ZenWatt write this boot), and only when ZenWatt was opened within 10 minutes of the restart. Until a recording exists, Stock cannot be applied. Power changes made by other tools in that window cannot be seen, so a reading taken after one may be wrong. Stock used as the boot profile makes no power writes at all.
+- **Stock** is always the first entry. It is built in, read-only, and never saved as a file; Duplicate makes an editable copy. Its power limits are this PC's own firmware defaults: ZenWatt records them once per restart, if you open it within 10 minutes and nothing has set power values yet (no boot profile that does, no change by ZenWatt). Until a recording exists, Stock cannot be applied. Power changes made by other tools in that window cannot be seen, so a reading taken after one may be wrong. Stock used as the boot profile makes no power writes at all.
 - **Auto-switch** (off by default) applies a profile when a listed program starts or stops. Rules match a process name or command line (case-insensitive substring or `*` glob; separate alternatives with `|`). A change must hold for two checks (about 6 seconds) before it is applied. It never switches while tuning and never applies an Unproven profile.
 
 ## iGPU tuning
@@ -514,23 +545,26 @@ close. The search is therefore small and careful, and Start first shows a cautio
 needs **I understand** ticked.
 
 **What it needs.** zensmu with iGPU Curve Optimizer support, a GPU load tool and a
-readable kernel log. Loads, in this order for **Automatic**: `vkmark` (Vulkan, immediate
-present mode, headless when its headless window system is installed), `glmark2`
-(off-screen). `llama-bench` can be chosen as an AI-like load when it is on PATH and a
-model file is set. Nothing is installed or downloaded. `corecycler doctor` lists the
+readable kernel log. Loads, in this order for **Automatic**: `vkmark` (Vulkan, only
+when it can run without a window), `glmark2` (off-screen). `llama-bench` can be chosen as an AI-like load when it is on PATH and a
+model file is set that fits in the free memory. A load that turns out to run on another
+graphics card is stopped within seconds, or after half a minute when that card does not
+report its work. **Install** adds a missing load tool from your distribution's packages and
+**Download model** fetches a model file; both ask first. `corecycler doctor` lists the
 load tools it found and the kernel-log source (`journalctl -k`, else `/dev/kmsg`); with
 no load tool or no readable kernel log the mode is disabled.
 
 **The search.**
 
-- Starts at 0 (or the chosen start), steps by 2 (1-5) and never goes below -15. Each
+- Starts at 0 (or the chosen start), steps by 2 (1-5) and stops at -15. **Allow below
+  -15 (risky)** lowers that floor after a warning. Each
   value is soaked under GPU load (default 5 minutes). The best value is then confirmed
   under a mixed load (default 20 minutes): heavy bursts with idle gaps of 2-30 s,
   because load changes are where a marginal value fails.
 - On a failure the search backs off 2 from the failed value (toward 0) and confirms
   there; a failed confirm backs off again. A failure at 0 ends the session: that is not
   an undervolt problem.
-- A confirmed value is stored as an iGPU result (Results list in the ZenSMU tab) with
+- A confirmed value is stored as an iGPU result (**Tuning results** in the Power & Clocks tab) with
   the iGPU clock cap in force while it was tested (the card maximum when automatic), so
   workload profiles know the clock it is proven at.
 
@@ -575,7 +609,7 @@ search keeps the earlier session file as `igpu-tune-<n>.json`.
 
 ### Panic
 
-The red **Panic** button in the toolbar (always visible, no confirmation) and
+The red **Panic** button at the right end of the tab bar (shown while a test or tuning runs, no confirmation) and
 `corecycler panic` put everything back to stock:
 
 1. A record of what was live is saved first, in
@@ -594,21 +628,22 @@ fails, and the result dialog (or output) lists every step.
 
 ### Panic shortcut
 
-`sudo corecycler panic --install-sudoers` (or the **Panic shortcut** checkbox in the
-ZenSMU tab, which explains the rule and asks first) adds
+`sudo corecycler panic --install-sudoers` (or, in a run as root, the
+**Panic shortcut** box in the Power & Clocks tab, which explains the rule and asks first) adds
 `/etc/sudoers.d/corecycler-panic`. It lets only your user run exactly the panic command
 as root without a password; the file is checked with `visudo -c` before it is put in
 place, and an existing file the app did not write is never replaced or removed. The
 command then prints how to bind `sudo -n <command>` to a key in GNOME (Settings >
 Keyboard > Custom Shortcuts). `--remove-sudoers` (or unticking) removes it.
 
-If the Python or the app's files can be changed by your user (a virtualenv or source
-checkout in your home), the rule in effect lets your user run code as root; the
-installer warns when that is the case.
+If anyone but root can change the Python or the app's files (a virtualenv or source
+checkout in your home), the rule is refused: any program could run as root through it. If an
+earlier version added it, remove it with `--remove-sudoers`. With hardware access set up, bind
+`corecycler panic` instead; it needs no `sudo`.
 
 ### Restore last known good
 
-**Restore good** in the toolbar and `corecycler restore-good` apply only proven values:
+**Restore good** at the right end of the tab bar (on the testing tabs) and `corecycler restore-good` apply only proven values:
 from the newest panic record, else the newest session's confirmed values and its tested
 setup, never a value that was still under test. The recorded iGPU clock cap is applied
 too, and Fmax and power limits only when they differ from the recorded ones. The proven
@@ -637,9 +672,9 @@ than 25 MHz) opens a warning:
 
 Curve Optimizer values can be written but not read back on this CPU, so the only proof that a write works is a change in behaviour. The check loads one core and alternates Curve Optimizer 0 and a test value (default -30, never deeper than the core's proven value). It compares package power and the core's effective clock. A working undervolt draws less power at the same clock, or clocks higher at the same power.
 
-- In the app: ZenSMU tab, Curve Optimizer section, "Check undervolt is applied". It takes about a minute and asks before it writes anything.
+- In the app: Power & Clocks tab, Curve Optimizer section, "Check undervolt is applied". It takes about a minute and asks before it writes anything.
 - Command line: `corecycler co-check [--core N] [--offset -N] [--seconds N] [--rounds N] [--all-core]`. Exit code 0 means applied, 2 not applied, 3 unclear, 1 error.
 - It refuses while tuning runs, parks other cores with stored values at 0 during the test, and always restores the earlier values and stops the load.
-- Verdict: applied when power is at least 3% lower at an unchanged clock, or the clock is at least 1.5% higher, and the change is more than twice the round-to-round noise. Not applied when neither moves beyond noise. Otherwise unclear (for example a noisy machine or missing sensors).
+- Verdict: applied when power is at least 3% lower at an unchanged clock, or the clock is at least 1.5% higher, and the change is more than twice the normal difference between rounds (the noise). Not applied when neither moves beyond noise. Otherwise unclear (for example a noisy machine or missing sensors).
 - Sensors: the package energy counter (needs root) or ZenSMU telemetry for power; APERF through the msr module (or cpufreq) for the clock; the k10temp sensor for temperature.
 - `--all-core` loads every core and writes the same offset to all of them (capped at -20); the expected signal is a higher all-core clock at the power limit.

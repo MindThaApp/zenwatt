@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import math
 import os
+import sqlite3
 import time
 
 from pathlib import Path
 
 from corecycler.config.paths import unique_file, user_home
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMessageBox,
     QPushButton,
     QToolButton,
     QVBoxLayout,
@@ -94,7 +96,7 @@ class HistoryDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.addWidget(QLabel("Keep history for"))
         self.keep = QComboBox()
-        for d in KEEP_DAYS:
+        for d in sorted({*KEEP_DAYS, keep_days}):         # the time in force is always in the list
             self.keep.addItem("1 year" if d == 365 else f"{d} days", d)
         self.keep.setCurrentIndex(max(0, self.keep.findData(keep_days)))
         self.keep.currentIndexChanged.connect(self._set_keep)
@@ -120,9 +122,32 @@ class HistoryDialog(QDialog):
         self.redraw()
 
     def _set_keep(self) -> None:
-        self.keep_days = self.keep.currentData()
-        self.recorder.set_keep_days(self.keep_days)
+        days = self.keep.currentData()
+        try:
+            minutes, first = self.recorder.older_than(days)
+            agreed = not minutes or self._may_delete(minutes, first)
+            if agreed:
+                self.recorder.set_keep_days(days)
+        except sqlite3.Error as e:                        # locked by another program, read-only, damaged
+            agreed = False
+            QMessageBox.warning(self, "History", f"The history file could not be changed: {e}.\n\n"
+                                                 "Nothing was deleted, and the time to keep it stays as it was.")
+        if not agreed:
+            with QSignalBlocker(self.keep):
+                self.keep.setCurrentIndex(max(0, self.keep.findData(self.keep_days)))
+            return
+        self.keep_days = days
         self._show_disk()
+
+    def _may_delete(self, minutes: int, first: float) -> bool:
+        amount = f"{minutes} minute{'s' * (minutes != 1)}" if minutes < 120 else f"{minutes // 60:,} hours"
+        since = time.strftime("%Y-%m-%d", time.localtime(first))
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        return QMessageBox.question(
+            self, "Delete history",
+            f"Delete the sensor history older than {self.keep.currentText()}?\n\n"
+            f"That is {amount} of readings of all sensors, the oldest from {since}. This cannot be undone.",
+            yes | no, no) == yes
 
     def _show_disk(self) -> None:
         self.disk.setText(f"   {human_bytes(self.recorder.disk_bytes())} on disk")

@@ -39,7 +39,7 @@ class TestLiveChart:
         c.add_value(10)
         c.clear()
         assert not c._data
-        assert c._current == 0
+        assert c._current is None
 
     def test_paint_empty_does_not_crash(self):
         c = _chart()

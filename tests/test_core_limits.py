@@ -15,6 +15,7 @@ from corecycler.power.zenwatt_profile import Extras
 from corecycler.profiles import store
 from corecycler.profiles import workload as wl
 from corecycler.profiles.results import STOCK_CPU, STOCK_GPU, TuningResult, stock_result
+from tests import sample_profiles
 
 STOCKS = [stock_result("cpu"), stock_result("gpu")]
 MAX = 5_187_500
@@ -440,6 +441,7 @@ def panel(tmp_path, sysfs):
     ig.set_max.return_value = (True, "ok")
     ig.reset.return_value = (True, "ok")
     cap = FreqCapper(sysfs, tmp_path / "state" / "caps.json")
+    sample_profiles.write(tmp_path / "profiles")
     p = ProfilesPanel(
         zen,
         ig,
@@ -543,6 +545,7 @@ def test_fill_from_results_without_data_does_nothing_and_says_so(tmp_path, sysfs
     from corecycler.gui.profiles_panel import ProfilesPanel
 
     QApplication.instance() or QApplication([])
+    sample_profiles.write(tmp_path / "profiles")
     p = ProfilesPanel(
         MagicMock(),
         MagicMock(),
@@ -808,6 +811,7 @@ def test_the_editor_works_with_smt_off(tmp_path):
 
     QApplication.instance() or QApplication([])
     base = make_sysfs(tmp_path, cores=4, offline=range(4, 8), smt_control="off")
+    sample_profiles.write(tmp_path / "profiles")
     p = ProfilesPanel(
         MagicMock(),
         MagicMock(),
@@ -850,6 +854,15 @@ def test_fill_after_clear_uses_the_profile_baseline(panel, tmp_path):
     assert "nothing filled" in panel._status.text()  # Fmax 3900 already below the proven 4000
 
 
+def test_clear_also_drops_limits_of_cores_that_have_no_box(panel, tmp_path):
+    store.create(tmp_path / "profiles", wl.WorkloadProfile("Mine", core_max_mhz={1: 3500, 99: 3600}))
+    panel.reload("Mine")
+    panel._clear_core_limits()
+    assert panel._from_editor().core_max_mhz is None
+    panel._core_edits[1] = 3900  # a limit set after Clear counts
+    assert panel._from_editor().core_max_mhz == {1: 3900}
+
+
 def test_the_boxes_start_at_the_real_floor(tmp_path):
     from PySide6.QtWidgets import QApplication
 
@@ -859,6 +872,7 @@ def test_the_boxes_start_at_the_real_floor(tmp_path):
     base = make_sysfs(tmp_path)
     (base / "cpu5" / "cpufreq" / "scaling_min_freq").write_text("1200000\n")
     assert core_limits.floor_mhz(base) == {0: 625, 1: 1200, 2: 625, 3: 625}
+    sample_profiles.write(tmp_path / "profiles")
     p = ProfilesPanel(
         MagicMock(),
         MagicMock(),

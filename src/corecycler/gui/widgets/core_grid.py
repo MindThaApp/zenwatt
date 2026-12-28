@@ -27,6 +27,9 @@ CELL_HEIGHT_ACTIVE = 38
 
 _STATUS_WIDTH = 92
 _TIME_WIDTH = 48
+_HEADER_WIDTH = 32
+BASE_WIDTH = 200  # the list width these sizes are made for; a wider list shows larger text
+MAX_SCALE = 1.6
 
 
 class CoreCell(QWidget):
@@ -43,6 +46,7 @@ class CoreCell(QWidget):
         self._co_offset: int | None = None
         self._errors: int = 0
         self._elapsed: float = 0
+        self._scale = 1.0
 
         self.setFixedHeight(CELL_HEIGHT_NORMAL)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -60,7 +64,7 @@ class CoreCell(QWidget):
 
         self._header_label = QLabel(header)
         self._header_label.setFont(font_mono(8, bold=True))
-        self._header_label.setFixedWidth(32)
+        self._header_label.setFixedWidth(_HEADER_WIDTH)
         self._header_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         row1.addWidget(self._header_label)
 
@@ -91,6 +95,20 @@ class CoreCell(QWidget):
 
         self._apply_state_style()
 
+    def set_scale(self, scale: float) -> None:
+        """Text and row height for a wider list."""
+        if scale == self._scale:
+            return
+        self._scale = scale
+        self._header_label.setFont(font_mono(round(8 * scale), bold=True))
+        for label in (self._status_label, self._detail_label, self._time_label, self._telemetry_label):
+            label.setFont(font_mono(round(7 * scale)))
+        self._header_label.setFixedWidth(round(_HEADER_WIDTH * scale))
+        self._status_label.setFixedWidth(round(_STATUS_WIDTH * scale))
+        self._time_label.setFixedWidth(round(_TIME_WIDTH * scale))
+        height = CELL_HEIGHT_ACTIVE if self._state == "testing" else CELL_HEIGHT_NORMAL
+        self.setFixedHeight(round(height * scale))
+
     def _refresh_labels(self) -> None:
         if self._tuner_phase:
             text = phase_label(self._tuner_phase)
@@ -118,10 +136,10 @@ class CoreCell(QWidget):
         self._refresh_labels()
 
         if self._state == "testing" and prev_state != "testing":
-            self.setFixedHeight(CELL_HEIGHT_ACTIVE)
+            self.setFixedHeight(round(CELL_HEIGHT_ACTIVE * self._scale))
             self._telemetry_label.setVisible(True)
         elif self._state != "testing" and prev_state == "testing":
-            self.setFixedHeight(CELL_HEIGHT_NORMAL)
+            self.setFixedHeight(round(CELL_HEIGHT_NORMAL * self._scale))
             self._telemetry_label.setVisible(False)
             self._telemetry_label.setText("")
 
@@ -213,6 +231,15 @@ class CoreGridWidget(QWidget):
         if topology:
             self.set_topology(topology)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_scale()
+
+    def _apply_scale(self) -> None:
+        scale = max(1.0, min(MAX_SCALE, self.width() / BASE_WIDTH))
+        for cell in self._cells.values():
+            cell.set_scale(scale)
+
     def _mode_button(self, text: str, icon: QStyle.StandardPixmap, tip: str) -> QPushButton:
         btn = QPushButton(self.style().standardIcon(icon), text)
         btn.setCheckable(True)
@@ -286,6 +313,7 @@ class CoreGridWidget(QWidget):
                 self._layout.addWidget(cell)
 
         self._layout.addStretch()
+        self._apply_scale()
         self._apply_filter()
 
     def update_core_status(self, core_id: int, status: CoreTestStatus) -> None:

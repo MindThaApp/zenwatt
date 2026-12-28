@@ -63,27 +63,40 @@ class GpuSource:
         pass
 
     def sample(self, now: float, pool: HwmonPool) -> list[Device]:
+        found = list(self._found())
+        names = [self._name(*f) for f in found]
         devices: list[Device] = []
+        for (card, dev, vendor), name in zip(found, names):
+            if names.count(name) > 1:                        # charts, alerts and exports show only the name
+                name += f" ({_slot(card, dev).removeprefix('0000:')})"
+            devices.append(self._sysfs_card(card, dev, vendor, name, pool))
+        return devices
+
+    def cards(self) -> dict[str, tuple[str, str]]:
+        """The kernel's number of each card -> (its id here, its name)."""
+        return {card: (f"gpu/{_slot(card, dev)}", self._name(card, dev, vendor)) for card, dev, vendor in self._found()}
+
+    def _found(self):
         base = self.roots.s("class", "drm")
         for card in list_dir(base):
             if not re.fullmatch(r"card\d+", card):
                 continue
             dev = os.path.join(base, card, "device")
             vendor = read_text(os.path.join(dev, "vendor"))
-            if vendor not in _VENDORS:
-                continue
-            devices.append(self._sysfs_card(card, dev, vendor, pool))
-        return devices
+            if vendor in _VENDORS:
+                yield card, dev, vendor
 
     def _name(self, card: str, dev: str, vendor: str) -> str:
+        card = _slot(card, dev)
         if card not in self._names:
             device_id = read_text(os.path.join(dev, "device")) or ""
             nice = pci_device_name(vendor, device_id, self.pci_ids)
             self._names[card] = nice or f"{_VENDORS[vendor]} GPU"
         return self._names[card]
 
-    def _sysfs_card(self, card: str, dev: str, vendor: str, pool: HwmonPool) -> Device:
-        p = f"gpu/{card}"
+    def _sysfs_card(self, card: str, dev: str, vendor: str, name: str, pool: HwmonPool) -> Device:
+        slot = _slot(card, dev)
+        p = f"gpu/{slot}"
         chips = pool.take_by_device(real(dev))
         groups = []
         hw = [r for c in chips for r in c.readings()]
@@ -121,8 +134,14 @@ class GpuSource:
         groups.append(Group("Fans", tuple(r for r in hw if r.kind == Kind.FAN)))
         groups.append(Group("Voltages", tuple(r for r in hw if r.kind == Kind.VOLT)))
 
-        return Device(p, self._name(card, dev, vendor), DeviceKind.GPU,
-                      f"{_VENDORS[vendor]} · {card}").with_groups(groups)
+        place = "" if slot == card else f" · {slot.removeprefix('0000:')}"
+        return Device(p, name, DeviceKind.GPU, f"{_VENDORS[vendor]} · {card}{place}").with_groups(groups)
+
+
+def _slot(card: str, dev: str) -> str:
+    """Where the card sits on the PCI bus: its number can change at the next start."""
+    slot = os.path.basename(real(dev))
+    return slot if re.fullmatch(r"[0-9a-f]{4,}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", slot) else card
 
 
 def base_card(dev: str) -> str:

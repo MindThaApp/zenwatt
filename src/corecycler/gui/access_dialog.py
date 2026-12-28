@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -27,8 +28,10 @@ from PySide6.QtWidgets import (
 )
 
 from corecycler import access
+from corecycler.access import leftovers
 from corecycler.access import setup as access_setup
 from corecycler.access import zenwatt_helper as helper
+from corecycler.power.igpu_boot import OWN_GRAPHICS_ONLY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,17 +49,22 @@ INTRO = (
     "  \u2022 create the group \u201czenwatt\u201d and add you ({user}) to it\n"
     "  \u2022 let that group write the CPU clock limit and core switches (cpufreq) and the AMD GPU "
     "clock files\n"
-    "  \u2022 install small root helper programs in /usr/local/lib/zenwatt. The group may run the "
-    "hardware one without a password: it only sends Curve Optimizer and power-limit commands from a "
-    "fixed list, with range checks, and zensmu writes within its safe limits\n\n"
+    "  \u2022 install small helper programs that run as administrator, in /usr/local/lib/zenwatt. The group "
+    "may run the one for the hardware without a password: it only takes Curve Optimizer and power-limit "
+    "commands from a fixed list, checks their range, and lets ZenSMU change settings within its safe limits\n\n"
     "After that ZenWatt runs as a normal app, with no password at startup. Settings beyond the safe "
     "limits ask for the administrator password every time (once per apply); boot services ask once "
     "and keep it for a few minutes."
 )
-UPDATE_INTRO = (
-    "This ZenWatt carries a different version of the hardware access helper than the one installed. "
-    "The installed one keeps working. Install this version only if you trust where this copy of "
-    "ZenWatt came from (a packaged install is the trusted source)."
+CARDS_TAKEN_BACK = 8  # the first helper version that leaves separate graphics cards alone
+UPDATE_LIMITS = (
+    "Most functions keep working. \u201cContinue automatically after a crash\u201d and values per core at boot "
+    "can be refused until the versions match."
+)
+NEWER_INTRO = (
+    "The installed hardware access helper is version {installed}, newer than version {own} of this ZenWatt. "
+    "{limits}\n\nThe best way is to update ZenWatt. To stay with this older one, choose Remove setup and then set up "
+    "hardware access again. That also removes the boot services, so set those again afterwards."
 )
 RESTART_INTRO = (
     "Hardware access is set up, but this login session started before you joined the group "
@@ -70,16 +78,49 @@ DONE_INTRO = "Hardware access is set up. ZenWatt can change hardware settings wi
 RELOGIN_NOTE = "Group membership takes effect at your next login. ZenWatt can restart itself now to use it right away."
 
 
-def source_text() -> str:
-    path, sha = access_setup.source_description()
-    return f"Installs helper version {helper.HELPER_VERSION} from:\n  {path}\nChecksum (SHA-256): {sha}"
+def update_intro(state: access.AccessState) -> str:
+    """What is different, what does not work until then, and whom to trust."""
+    installed, own = state.installed_version, helper.HELPER_VERSION
+    if state.installed_newer:
+        limits = UPDATE_LIMITS if state.ready else "ZenWatt is in read-only mode for your account."
+        return NEWER_INTRO.format(installed=installed, own=own, limits=limits)
+    if installed == own:
+        what = f"The installed hardware access helper is a different copy of version {own} than this ZenWatt's."
+    else:
+        have = f"version {installed}" if installed else "another version"
+        what = f"This ZenWatt needs version {own} of the hardware access helper, but {have} is installed."
+    if installed is None:
+        what += (
+            " An older one also lets your programs change the clocks of separate graphics cards, and an iGPU clock "
+            "limit used at boot can land on such a card; the update corrects both."
+        )
+    if installed and installed < CARDS_TAKEN_BACK:
+        what += (
+            " The installed one also lets your programs change the clocks of separate graphics cards; the update "
+            "takes that back."
+        )
+    if installed and installed < OWN_GRAPHICS_ONLY:
+        what += (
+            " If an iGPU clock limit is used at boot, it can land on a separate graphics card instead; the update "
+            "corrects that too."
+        )
+    return (
+        f"{what} {UPDATE_LIMITS}\n\nInstall this version only if you trust where this copy of ZenWatt came from "
+        "(a packaged install is the trusted source)."
+    )
 
 
-def details_text(state: access.AccessState) -> str:
+def source_text(sha: str | None = None) -> str:
+    path, now = access_setup.source_description()
+    text = f"Installs helper version {helper.HELPER_VERSION} from:\n  {path}\nChecksum (SHA-256): {sha or now}"
+    return text if access.source_protected() else f"{text}\n{access_setup.UNPROTECTED_NOTE}"
+
+
+def details_text(state: access.AccessState, sha: str | None = None) -> str:
     """Every file, rule and command the setup installs, and what works now."""
     files = "\n".join(f"  /{p}  group mode {g:o}" for p, g, _ in helper.PERM_FILES)
     gpu = "\n".join(
-        f"  /sys/class/drm/card*/device/{n}  group mode {g:o} (amdgpu only)" for n, g, _ in helper.GPU_FILES
+        f"  /sys/class/drm/card*/device/{n}  group mode {g:o} (processor graphics only)" for n, g, _ in helper.GPU_FILES
     )
     return (
         "Files that group zenwatt gets (owner stays root):\n"
@@ -93,12 +134,12 @@ def details_text(state: access.AccessState) -> str:
         "    Administrator password, kept for a few minutes.\n"
         f"  /{helper.UDEV_RULE} and /{helper.PERMS_UNIT} (re-apply the file permissions)\n"
         f"  /{helper.POLKIT_POLICY} and /{helper.POLKIT_RULES}\n\n"
-        "Not covered: the raw SMU mailbox stays root-only (only the helper's list reaches it).\n"
-        "MSR registers need the CAP_SYS_RAWIO capability, so clock-stretch and per-core MSR power\n"
-        "stay root-only, as do the RAPL energy counter (a power side channel) and dmidecode.\n"
+        "Still for the administrator only: direct access to the processor's settings (the group only gets\n"
+        "the helper's fixed list), clock stretch and power per core (the kernel asks for CAP_SYS_RAWIO),\n"
+        "the CPU's energy counter, and the details of the memory sticks (dmidecode).\n"
         "Hardware errors are read from the kernel journal.\n\n"
         "Undo: open this dialog from the status bar and choose Remove setup.\n\n"
-        + source_text()
+        + source_text(sha)
         + "\n\nWhat works now:\n  "
         + "\n  ".join([state.summary, *state.capability_lines()])
     )
@@ -113,7 +154,7 @@ class AccessSetupDialog(QDialog):
         reason: str = "",
         parent: QWidget | None = None,
         *,
-        run_setup: Callable[[], tuple[bool, str]] = access_setup.run_setup,
+        run_setup: Callable[[], tuple[bool, str]] | None = None,
         run_uninstall: Callable[[], tuple[bool, str]] = access_setup.run_uninstall,
         restart: Callable[[], None] | None = None,
         background: bool = True,
@@ -122,7 +163,8 @@ class AccessSetupDialog(QDialog):
         self.setWindowTitle("Hardware access")
         self.setMinimumWidth(560)
         self._state = state
-        self._run_setup = run_setup
+        sha = access.helper_sha256()  # shown below, and the only copy Set up installs
+        self._run_setup = run_setup or (lambda: access_setup.run_setup(expected_sha=sha))
         self._run_uninstall = run_uninstall
         self._restart = restart or restart_app
         self._background = background
@@ -131,7 +173,8 @@ class AccessSetupDialog(QDialog):
 
         lay = QVBoxLayout(self)
         if reason:
-            r = QLabel(f"To {reason}, ZenWatt needs hardware access.")
+            needs = "a matching hardware access helper" if state.ready and state.update_available else "hardware access"
+            r = QLabel(f"To {reason}, ZenWatt needs {needs}.")
             r.setWordWrap(True)
             r.setStyleSheet("font-weight: bold;")
             lay.addWidget(r)
@@ -143,7 +186,7 @@ class AccessSetupDialog(QDialog):
         self._note.setVisible(not state.ready and not state.needs_restart)
         lay.addWidget(self._note)
         offer = self._offers_install(state)
-        self._source = QLabel(source_text())
+        self._source = QLabel(source_text(sha))
         self._source.setWordWrap(True)
         self._source.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._source.setStyleSheet("font: 10px monospace;")
@@ -152,7 +195,7 @@ class AccessSetupDialog(QDialog):
         self._status = QLabel("")
         self._status.setWordWrap(True)
         lay.addWidget(self._status)
-        self._details = QPlainTextEdit(details_text(state))
+        self._details = QPlainTextEdit(details_text(state, sha))
         self._details.setReadOnly(True)
         self._details.setVisible(False)
         self._details.setMinimumHeight(260)
@@ -164,7 +207,9 @@ class AccessSetupDialog(QDialog):
         self.details_btn.clicked.connect(self._toggle_details)
         row.addWidget(self.details_btn)
         self.remove_btn = QPushButton("Remove setup")
-        self.remove_btn.setToolTip("Remove the rules, the helper and your group membership (admin password)")
+        self.remove_btn.setToolTip(
+            "Remove the boot services, the rules, the helper and your group membership (admin password)"
+        )
         self.remove_btn.clicked.connect(self._remove)
         self.remove_btn.setVisible(state.helper_installed and not state.is_root)
         row.addWidget(self.remove_btn)
@@ -186,7 +231,7 @@ class AccessSetupDialog(QDialog):
     @staticmethod
     def _offers_install(s: access.AccessState) -> bool:
         """Set up when nothing is installed; an update only as an offer (never pushed)."""
-        if s.needs_restart:
+        if s.needs_restart or s.installed_newer:
             return False
         if s.is_root:
             return not s.setup_done
@@ -202,8 +247,8 @@ class AccessSetupDialog(QDialog):
                 "crash-resume services run as your user in group zenwatt: set up hardware access "
                 "to use them."
             )
-        if s.ready and s.update_available:
-            return UPDATE_INTRO
+        if (s.ready and s.update_available) or (s.installed_newer and not s.needs_restart):
+            return update_intro(s)
         if s.ready:
             return DONE_INTRO
         if s.needs_restart:
@@ -287,7 +332,7 @@ class AccessSetupDialog(QDialog):
             return
         self._status.setText(
             "Hardware access removed. ZenWatt stays in read-only mode until it is set up again "
-            "(your group membership ends at the next login)."
+            "(your group membership ends at the next login).\n\nWhat stays:\n- " + "\n- ".join(leftovers.lines())
         )
         self.remove_btn.setVisible(False)
         self.setup_btn.setVisible(False)
@@ -321,8 +366,31 @@ def ensure_access(parent: QWidget | None, reason: str) -> bool:
         if not state.is_root and not state.cpufreq_writable:
             access_setup.repair_perms()
         return True
-    AccessSetupDialog(state, reason, parent).exec()
+    open_dialog(parent, reason, state)
     return access.detect().ready
+
+
+def open_dialog(parent: QWidget | None, reason: str = "", state: access.AccessState | None = None) -> None:
+    """Show the dialog; afterwards the main window's own note about it is brought up to date."""
+    AccessSetupDialog(state or access.detect(), reason, parent).exec()
+    refresh = getattr(parent.window(), "refresh_access_status", None) if parent is not None else None
+    if refresh is not None:
+        refresh()
+
+
+def offer_update(parent: QWidget, title: str, text: str, reason: str) -> None:
+    """Say what the other helper version prevents, and offer the dialog that can solve it."""
+    try:
+        new_login = access.detect().needs_restart
+    except Exception as e:  # unknown: the question still helps
+        log.info("hardware access state unreadable: %s", e)
+        new_login = False
+    if new_login:
+        first = "Restart ZenWatt or log in again" if access_setup.can_switch_group() else "Log out and in again"
+        text += f"\n\n{first} first: until then that window cannot solve this."
+    ask = QMessageBox.question(parent, title, f"{text}\n\nOpen Hardware access now?")
+    if ask == QMessageBox.StandardButton.Yes:
+        open_dialog(parent, reason)
 
 
 def read_only() -> bool:

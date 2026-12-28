@@ -7,12 +7,15 @@ or UPDATE against the WAL-mode SQLite database.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import sqlite3
 import time
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from corecycler.engine.scheduler import result_word, split_results
 from corecycler.history.context import capture_system_context, find_or_create_context
 from corecycler.history.db import (
     CoreResultRecord,
@@ -32,6 +35,22 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _keeps_going(write):
+    """A full disk must not take the test or the window down with it: the first
+    failed write is kept in ``save_error`` for the window to show."""
+
+    @functools.wraps(write)
+    def wrapped(self, *args, **kwargs) -> None:
+        try:
+            write(self, *args, **kwargs)
+        except sqlite3.Error as e:
+            if not self.save_error:
+                log.exception("test history not saved")
+            self.save_error = self.save_error or str(e)
+
+    return wrapped
+
+
 class TestRunLogger:
     """Records a single test run into the history database.
 
@@ -49,6 +68,7 @@ class TestRunLogger:
         smu: RyzenSMU | None = None,
     ) -> None:
         self._db = db
+        self.save_error = ""
         self._start_time = time.monotonic()
         self._active_result_ids: dict[int, int] = {}  # core_id → core_results.id
 
@@ -96,6 +116,7 @@ class TestRunLogger:
     # Signal handlers (wire to TestWorker signals)
     # ------------------------------------------------------------------
 
+    @_keeps_going
     def on_core_started(self, core_id: int, cycle: int) -> None:
         rec = CoreResultRecord(
             run_id=self._run_id,
@@ -114,6 +135,7 @@ class TestRunLogger:
             )
         )
 
+    @_keeps_going
     def on_core_finished(self, core_id: int, result: StressResult) -> None:
         result_id = self._active_result_ids.pop(core_id, None)
         if result_id is None:
@@ -130,7 +152,7 @@ class TestRunLogger:
         )
 
         event_type = "core_finish" if result.passed else "error"
-        state = "PASS" if result.passed else "FAIL"
+        state = result_word(result)
         msg = f"Core {core_id} {state}"
         if result.error_message:
             msg += f": {result.error_message}"
@@ -144,6 +166,7 @@ class TestRunLogger:
             )
         )
 
+    @_keeps_going
     def on_status_updated(self, core_id: int, status: CoreTestStatus) -> None:
         result_id = self._active_result_ids.get(core_id)
         if result_id is None:
@@ -153,6 +176,7 @@ class TestRunLogger:
             elapsed_seconds=status.elapsed_seconds,
         )
 
+    @_keeps_going
     def on_cycle_completed(self, cycle: int) -> None:
         self._db.insert_event(
             EventRecord(
@@ -162,6 +186,7 @@ class TestRunLogger:
             )
         )
 
+    @_keeps_going
     def on_test_completed(self, results_json: str) -> None:
         # Fail closed: a logging slot must never crash the GUI on a malformed or
         # unexpectedly-shaped results payload.
@@ -171,30 +196,32 @@ class TestRunLogger:
             return
         if not isinstance(results, dict):
             return
-        tested = {k: v for k, v in results.items() if v}  # only cores with results
-        total = len(tested)
-        passed = sum(
-            1
-            for r_list in tested.values()
-            if isinstance(r_list, list) and r_list and all(isinstance(r, dict) and r.get("passed") for r in r_list)
-        )
-        failed = total - passed
+        passed, failed, _fault = split_results(results)  # only cores with a verdict
         elapsed = time.monotonic() - self._start_time
 
         self._db.finish_run(
             self._run_id,
             status="completed",
-            total_cores=total,
-            cores_passed=passed,
-            cores_failed=failed,
+            total_cores=len(passed) + len(failed),
+            cores_passed=len(passed),
+            cores_failed=len(failed),
             total_seconds=elapsed,
         )
 
+    @_keeps_going
     def on_test_stopped(self) -> None:
         elapsed = time.monotonic() - self._start_time
+        done: dict[int, list[dict]] = {}
+        for r in self._db.get_core_results(self._run_id):
+            if r.passed is not None:  # a core that was still under test has no verdict
+                done.setdefault(r.core_id, []).append({"passed": r.passed, "error_type": r.error_type})
+        passed, failed, _fault = split_results(done)
         self._db.finish_run(
             self._run_id,
             status="stopped",
+            total_cores=len(passed) + len(failed),
+            cores_passed=len(passed),
+            cores_failed=len(failed),
             total_seconds=elapsed,
         )
         self._db.insert_event(
@@ -209,6 +236,7 @@ class TestRunLogger:
     # Telemetry recording (called from _poll_core_telemetry)
     # ------------------------------------------------------------------
 
+    @_keeps_going
     def record_telemetry_sample(
         self,
         core_id: int,
@@ -230,6 +258,7 @@ class TestRunLogger:
             ]
         )
 
+    @_keeps_going
     def update_core_telemetry_peaks(
         self,
         core_id: int,
@@ -259,6 +288,7 @@ class TestRunLogger:
     # Event helpers
     # ------------------------------------------------------------------
 
+    @_keeps_going
     def record_phase_change(self, core_id: int, phase: str) -> None:
         self._db.insert_event(
             EventRecord(
@@ -269,6 +299,7 @@ class TestRunLogger:
             )
         )
 
+    @_keeps_going
     def record_thermal_event(self, temperature: float) -> None:
         self._db.insert_event(
             EventRecord(
@@ -278,6 +309,7 @@ class TestRunLogger:
             )
         )
 
+    @_keeps_going
     def record_stall_event(self, core_id: int) -> None:
         self._db.insert_event(
             EventRecord(

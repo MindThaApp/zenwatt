@@ -87,6 +87,9 @@ def summary(device: Device) -> str:
         t = _first(device, Kind.TEMP)
         if t:
             parts.append(format_reading(t))
+        p = _first(device, Kind.POWER) if k == DeviceKind.CPU else None
+        if p:
+            parts.append(format_reading(p))
     elif k == DeviceKind.MEMORY:
         parts += [format_reading(r) for r in _by_suffix(device, "/ram/load", "/ram/used")]
     elif k == DeviceKind.STORAGE:
@@ -127,6 +130,9 @@ def overview_tiles(snap: Snapshot, custom: list[list[str]] | None = None) -> lis
         t = tiles(d)
         if d.kind in (DeviceKind.CPU, DeviceKind.GPU):
             out += [(d.id, ids) for ids in t[:2]]
+            p = _first(d, Kind.POWER) if d.kind == DeviceKind.CPU else None
+            if p:
+                out.append((d.id, [p.id]))
         elif t:
             out.append((d.id, t[0]))
     return out

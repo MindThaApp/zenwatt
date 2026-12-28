@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
-
 from PySide6.QtCore import QByteArray, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -55,22 +52,9 @@ def apply(palette: QPalette | None = None) -> str:
     KIND_COLORS = {Kind.TEMP: temp, Kind.LOAD: load, Kind.CLOCK: clock, Kind.POWER: power, Kind.FAN: fan,
                    Kind.FAN_PCT: fan, Kind.RATE: rate, Kind.DATA: data, Kind.VOLT: volt, Kind.CURRENT: volt,
                    Kind.INFO: g["MUTED"]}
-    STYLESHEET = _stylesheet(*_arrows(SCHEME))
+    from corecycler.gui.style import _arrow_files  # the app's private icon folder
+    STYLESHEET = _stylesheet(*_arrow_files(MUTED))
     return SCHEME
-
-
-def _arrows(name: str) -> tuple[str, str]:
-    """Up / down chevrons as SVG files: stylesheets can only take images from files."""
-    folder = os.path.join(tempfile.gettempdir(), f"corecycler-monitor-{os.getuid()}")
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    paths = []
-    for which, d in (("up", "M3 8l4-4 4 4"), ("down", "M3 5l4 4 4-4")):
-        path = os.path.join(folder, f"{which}-{name}-{MUTED.lstrip('#')}.svg")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="{d}" fill="none" '
-                    f'stroke="{MUTED}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>')
-        paths.append(path.replace(os.sep, "/"))
-    return paths[0], paths[1]
 
 
 def level_color(kind: str, value: float | None, reading_id: str | None = None) -> str:
@@ -104,7 +88,7 @@ QLabel#muted {{ color: {MUTED}; }}
 QLabel#h1 {{ font-size: 17pt; font-weight: 600; }}
 QLabel#h2 {{ font-size: 11pt; font-weight: 600; color: {MUTED}; }}
 QListWidget#sidebar {{ background: {PANEL}; border: none; border-right: 1px solid {BORDER}; outline: 0; }}
-QListWidget#sidebar::item {{ border-radius: 8px; margin: 2px 8px; }}
+QListWidget#sidebar::item {{ border-radius: 8px; margin: 2px 8px; padding: 0; }}
 QListWidget#sidebar::item:selected {{ background: {ACCENT_SOFT}; }}
 QListWidget#sidebar::item:hover:!selected {{ background: {PANEL_HI}; }}
 QTreeWidget {{ background: {PANEL}; border: 1px solid {BORDER}; border-radius: 10px; outline: 0;

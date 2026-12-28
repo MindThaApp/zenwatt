@@ -16,6 +16,7 @@ from corecycler import service as svc
 from corecycler.engine.backends import gpu_load as gl
 from corecycler.gui import igpu_tab as it
 from corecycler.tuner import igpu_tuner as igt
+from tests import sample_profiles
 from tests.test_igpu_tuning import Monitor, Zen
 
 
@@ -73,7 +74,8 @@ def _tab(zen=None, *, confirm=True, problems=(), answers=True, service=False):
         use_service=lambda: service,
         tuner_kw={
             "sleep": lambda _s: None,
-            "scan": lambda _s: None,
+            "scan": lambda _s, after=None: None,
+            "mark": lambda: 1.0,
             "boot_id": lambda: "b",
             "read_cap": lambda: None,
             "set_cap": lambda mhz: (True, "ok"),
@@ -208,6 +210,20 @@ def test_manual_igpu_co_refuses_while_tuning_and_applies_otherwise(monkeypatch):
     assert zen.values == [-5] and tab.last_igpu_co == -5
 
 
+def test_another_helper_version_offers_the_way_out(monkeypatch):
+    from corecycler import service_install
+
+    offered = []
+    too_old = (False, service_install.HELPER_TOO_OLD)
+    monkeypatch.setattr(service_install.TunerService, "start", lambda self, spec=None: too_old)
+    monkeypatch.setattr(service_install, "current_spec", lambda: None)
+    monkeypatch.setattr(it.access_dialog, "offer_update", lambda parent, title, text, reason: offered.append(text))
+    tab, _, _ = _tab(service=True)
+    tab.start()
+    assert len(offered) == 1 and service_install.HELPER_TOO_OLD in offered[0]
+    assert svc.take_request() is None
+
+
 def test_start_hands_over_to_the_service(monkeypatch):
     from corecycler import service_install
 
@@ -233,6 +249,131 @@ def test_a_leftover_value_of_this_boot_is_set_back_to_zero_at_start():
     tab, zen, _ = _tab()
     assert zen.values == [0] and "set back to 0" in tab.log_view.toPlainText()
     assert igt.load_state().inflight is not None  # still counted as failed on resume
+
+
+@pytest.mark.parametrize("at_zero", [True, False])
+def test_only_a_run_that_could_not_reset_the_igpu_is_reset_at_start(at_zero):
+    from corecycler.tuner.session_limits import POWER, LimitsBefore
+
+    LimitsBefore("igpu").remember(POWER)
+    LimitsBefore("igpu").igpu_left(at_zero)
+    tab, zen, _ = _tab()
+    assert zen.values == ([] if at_zero else [0])  # an applied result is the user's own
+    assert ("it is at 0 now" in tab.log_view.toPlainText()) is not at_zero
+
+
+@pytest.mark.parametrize("this_boot", [True, False])
+def test_a_run_that_left_the_igpu_off_zero_is_reset_at_start_once(this_boot):
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.status, st.not_at_zero = igt.PAUSED, igt.boot_id() if this_boot else "an-earlier-boot"
+    igt.save_state(st)
+    tab, zen, _ = _tab()
+    assert zen.values == ([0] if this_boot else [])
+    assert ("it is at 0 now" in tab.log_view.toPlainText()) is this_boot
+    if this_boot:
+        assert igt.load_state().not_at_zero == ""
+        assert _tab()[1].values == []
+
+
+def test_a_value_set_on_purpose_is_not_reset_at_the_next_start(monkeypatch):
+    tab, _, _ = _tab()
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.status, st.not_at_zero = igt.PAUSED, igt.boot_id()
+    igt.save_state(st)
+    monkeypatch.setattr(tab, "_ask", lambda *_a: True)
+    monkeypatch.setattr("corecycler.gui.igpu_tab.access_dialog.ensure_access", lambda *_a: True)
+    assert tab.apply_manual(-5)
+    assert _tab()[1].values == []
+
+
+@pytest.mark.parametrize("left", ["crash", "limits"])
+def test_a_value_of_the_users_own_is_not_reset_whatever_the_run_left(monkeypatch, left):
+    from corecycler.tuner.session_limits import POWER, LimitsBefore
+
+    tab, _, _ = _tab()
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    if left == "crash":
+        st.inflight = {"value": -12, "kind": igt.SOAK, "started": 1.0, "boot_id": igt.boot_id()}
+        igt.save_state(st)
+    else:
+        LimitsBefore("igpu").remember(POWER)
+        LimitsBefore("igpu").igpu_left(False)
+    monkeypatch.setattr(tab, "_ask", lambda *_a: True)
+    monkeypatch.setattr("corecycler.gui.igpu_tab.access_dialog.ensure_access", lambda *_a: True)
+    assert tab.apply_manual(-5)
+    assert _tab()[1].values == []
+    if left == "crash":
+        assert igt.load_state().inflight["value"] == -12  # still counted as failed on Resume
+    else:
+        assert LimitsBefore("igpu").load()["igpu_at_zero"] is None  # and the limits stay
+
+
+@pytest.mark.parametrize("left", ["zero failed", "crash"])
+def test_a_new_session_that_never_runs_does_not_forget_what_was_left(left):
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    if left == "crash":
+        st.inflight = {"value": -12, "kind": igt.SOAK, "started": 1.0, "boot_id": igt.boot_id()}
+    else:
+        st.not_at_zero = igt.boot_id()
+    igt.save_state(st)
+    igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    assert _tab()[1].values == [0]
+
+
+def test_a_run_that_ends_while_the_start_waits_is_not_overwritten(monkeypatch):
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.inflight = {"value": -12, "kind": igt.SOAK, "started": 1.0, "boot_id": igt.boot_id()}
+    st.clock_before = {"mhz": None, "boot_id": igt.boot_id()}
+    igt.save_state(st)
+    from corecycler import service as svc
+
+    real = svc.acquire_tuner_lock
+
+    def ends_meanwhile(*a, **k):
+        st.status, st.inflight, st.clock_before, st.result_value = igt.COMPLETED, None, None, -8
+        igt.save_state(st)
+        return real(*a, **k)
+
+    monkeypatch.setattr(svc, "acquire_tuner_lock", ends_meanwhile)
+    _, zen, _ = _tab()
+    now = igt.load_state()
+    assert now.status == igt.COMPLETED and now.inflight is None and zen.values == []
+
+
+def test_applying_a_profile_counts_as_the_users_own_value():
+    from corecycler.profiles import workload as wl
+
+    class Device:
+        def __getattr__(self, _name):
+            return lambda *_a, **_k: None
+
+        def available(self):
+            return True
+
+        def capabilities(self):
+            return frozenset({"igpu_co", "co"})
+
+        def run_write(self, _args, **_kw):
+            return True, "Done"
+
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.not_at_zero = igt.boot_id()
+    igt.save_state(st)
+    prof = wl.WorkloadProfile(name="p", gpu_result=None, cpu_result=None, igpu_set=False, co_igpu=-5)
+    kw = {"preview": False, "allow_unproven": True, "current": wl.CurrentState(), "card_max_mhz": 2900}
+    assert wl.apply(prof, Device(), Device(), [], is_tuning=lambda: False, **kw).ok
+    assert igt.load_state().not_at_zero == ""
+
+
+def test_panic_puts_the_igpu_at_zero_so_nothing_is_left():
+    from corecycler import panic
+
+    st = igt.new_session(igt.IgpuTuneConfig(), read_cap=lambda: None)
+    st.not_at_zero = igt.boot_id()
+    igt.save_state(st)
+    zen = type("Z", (), {"available": lambda _s: True, "run_write": lambda _s, _a: (True, "Done")})()
+    assert panic._reset_co(zen, None)[0]
+    assert igt.load_state().not_at_zero == ""
 
 
 def test_a_leftover_from_an_earlier_boot_needs_nothing():
@@ -315,6 +456,25 @@ class TestLoadChoices:
         tab._refresh_load_choices()
         assert "no tool installed" in tab.load_combo.itemText(0)
         assert not tab.install_btn.isHidden() and "vkmark" in tab.install_btn.toolTip()
+
+    def test_a_load_that_would_open_a_window_is_named_and_glmark2_offered(self):
+        tab, _, _ = _tab()
+        no = {gl.AUTO: gl.NEEDS_HEADLESS, gl.VKMARK: gl.NEEDS_HEADLESS, gl.GLMARK2: gl.NOT_INSTALLED}
+        tab._tool_problems = lambda _m: _problems(**no)
+        tab._refresh_load_choices()
+        assert "no tool installed" not in tab.load_combo.itemText(0)
+        assert "window" in tab.load_combo.itemData(0, it.Qt.ItemDataRole.ToolTipRole)
+        assert not tab.install_btn.isHidden() and "glmark2" in tab.install_btn.toolTip()
+
+    def test_the_reasons_are_looked_at_again_when_the_page_opens(self):
+        tab, _, _ = _tab()
+        tab._tool_problems = lambda _m: _problems(**{gl.LLAMA: gl.NEEDS_MEMORY})
+        tab._refresh_load_choices()
+        assert "free memory" in tab.load_combo.itemText(3)
+        tab._tool_problems = lambda _m: _problems()
+        tab.show()
+        tab.hide()
+        assert "free memory" not in tab.load_combo.itemText(3)
 
     def test_install_shows_only_while_the_selected_tool_is_missing(self):
         tab, _, _ = _tab()
@@ -476,6 +636,8 @@ class TestSessionBox:
 
         tab, _, _ = _tab()
         combo = tab.session_profile_combo
+        if wl.get_profile("Quiet") is None:
+            sample_profiles.write()
         tab._reload_session_profiles()
         idx = combo.findText("Quiet")
         assert idx > 0

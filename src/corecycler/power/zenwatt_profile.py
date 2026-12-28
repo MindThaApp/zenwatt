@@ -18,6 +18,7 @@ an existing file.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
@@ -31,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import fix_sudo_ownership, mkdir_for_user, user_home
+from corecycler.config.paths import as_user, in_users_hands, mkdir_for_user
 from corecycler.power import core_limits, os_power_mode
 from corecycler.power.zensmu import SIDECAR_SUFFIX, unique_path
 
@@ -154,6 +155,7 @@ class Steps:
     failed: tuple[str, str] | None = None
     skipped: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    needs_access: bool = False  # what failed is solved in the Hardware access window
 
     @property
     def ok(self) -> bool:
@@ -202,10 +204,103 @@ def run_steps_batched(
     return res
 
 
+# --- stop at boot ---------------------------------------------------------------
+
+def _try(fn: Callable[[], tuple[bool, str]]) -> str:
+    """'' when ``fn`` went through, else why not."""
+    try:
+        ok, msg = fn()
+    except Exception as e:
+        log.exception("a boot setting could not be switched off")
+        ok, msg = False, str(e)
+    return "" if ok else (msg.strip() or "failed")
+
+
+def stop_boot(zen, igpu_boot, boot_profile, run: Callable | None = None) -> tuple[bool, str]:
+    """Switch off everything a profile sets at boot; (all off, what to tell the user).
+
+    One part that fails, or ZenSMU being gone, never keeps the others on. What
+    is still set is asked from systemd afterwards, not taken from the results.
+    Only a password prompt that was not answered ends it early."""
+    from corecycler.access.leftovers import ZENSMU_UNITS, unit_on
+    from corecycler.access.setup import NO_ANSWER, NOT_AUTHORIZED
+    from corecycler.power.zensmu import PERSIST_ACTIONS
+    from corecycler.service import SERVICE_NAME
+    from corecycler.systemd_files import batched, one_refusal
+
+    run = run or subprocess.run
+    parts = (boot_profile, igpu_boot)
+    with one_refusal() as refusal:
+        why, err = batched(lambda: [_try(p.disable) for p in parts])
+        if err:  # the first failure ended the one run for all: now each on its own
+            why = [_try(p.disable) for p in parts]
+        refused = refusal()
+
+    def zensmu_units() -> dict[str, bool | None]:
+        return {u: unit_on(u, run) for u in ZENSMU_UNITS}
+
+    no_password = "the password was not given"
+
+    def persist(action: str) -> str:
+        why = _try(lambda: zen.run_write(list(PERSIST_ACTIONS[action])))
+        return no_password if why in (NOT_AUTHORIZED, NO_ANSWER) else why
+
+    apply_unit, enforce_unit = ZENSMU_UNITS
+    if not zen.available():
+        zen_why = dict.fromkeys(ZENSMU_UNITS, "ZenSMU is not installed")
+    elif refused:
+        zen_why = dict.fromkeys(ZENSMU_UNITS, no_password)
+    else:
+        zen_why = {apply_unit: persist("disable"), enforce_unit: ""}
+        refused = zen_why[apply_unit] == no_password
+        if refused:
+            zen_why[enforce_unit] = no_password
+        elif zensmu_units()[enforce_unit]:
+            zen_why[enforce_unit] = persist("enforce-disable")
+            refused = zen_why[enforce_unit] == no_password
+
+    left, unsure, notes = [], [], []
+    for part, reason in zip(parts, why, strict=True):
+        if on := part.units_on():
+            left.append(f"{part.sets()}: {reason or 'systemd still starts it'}. {_by_hand(on)}")
+        elif files := part.files_left():
+            names = ", ".join(str(f) for f in files)
+            notes.append(f"Not removed: {names} ({reason or 'unknown reason'}). Nothing starts it.")
+    state = zensmu_units()
+    if on := [u for u, is_on in state.items() if is_on]:
+        reasons = "; ".join(dict.fromkeys(filter(None, (zen_why[u].rstrip(".") for u in on))))
+        left.append(f"what ZenSMU saved: {reasons or 'systemd still starts it'}. {_by_hand(on)}")
+    if None in state.values():
+        unsure.append("what ZenSMU saved")
+    tuning = unit_on(SERVICE_NAME, run)
+    if tuning is None:
+        unsure.append("Continue automatically after a crash in the Auto-Tuner")
+    if tuning:
+        notes.append(
+            "An unfinished tuning still goes on by itself after a restart. To stop that, untick "
+            "Continue automatically after a crash in the Auto-Tuner."
+        )
+    if left or unsure:
+        head = ["The password was not given or not accepted."] if refused else []
+        if left:
+            head += ["Still set at boot:", *(f"- {line}" for line in left)]
+        if unsure:
+            head.append(f"systemd did not answer, so this could not be checked: {', '.join(unsure)}.")
+        else:
+            head.append("The rest is off.")
+    else:
+        head = ["Off at boot and after sleep. What is in force now stays until the PC sleeps or restarts."]
+    return not left and not unsure, "\n".join(head + notes)
+
+
+def _by_hand(units: list[str]) -> str:
+    return f"To stop that: sudo systemctl disable {' '.join(units)}"
+
+
 # --- use at boot ----------------------------------------------------------------
 
 
-def _sets_cpu_co(toml: Path) -> bool:
+def sets_cpu_co(toml: Path) -> bool:
     """True when the profile TOML sets a CPU Curve Optimizer (all-core or per-core)."""
     try:
         data = tomllib.loads(toml.read_text(encoding="utf-8"))
@@ -317,6 +412,13 @@ def set_boot(
         res.failed = ("Hardware access", HELPER_TOO_OLD)
         res.skipped = steps
         return res
+    if extras.igpu_set and extras.igpu_max_mhz is not None:
+        from corecycler.power.igpu_boot import CARD_REFUSALS
+
+        if (refusal := getattr(igpu_boot, "card_refusal", str)()) in CARD_REFUSALS:
+            res.failed = ("Hardware access", refusal)
+            res.skipped = steps
+            return res
     if co:
         with tempfile.TemporaryDirectory(prefix="zenwatt-boot-") as tmp:
             copy = zensmu_boot_copy(toml, Path(tmp))
@@ -324,8 +426,81 @@ def set_boot(
     return _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras, {}, smu)
 
 
+def _restore_boot(igpu_boot, boot_profile, spec, old_igpu, old, had_units: bool, smu) -> str | None:
+    """Set the boot files back to what they were; the reason when that failed."""
+
+    def igpu_step() -> tuple[bool, str]:
+        if igpu_boot.status() == old_igpu:
+            return True, ""
+        return igpu_boot.enable(old_igpu.mhz, old_igpu.check_minutes) if old_igpu.enabled else igpu_boot.disable()
+
+    co = old.core_co or {}
+    held = bool(co) and co_past_safe(co) is not None
+
+    def clock_step() -> tuple[bool, str]:
+        if old.name is None:
+            return boot_profile.disable()
+        if old.core_invalid or old.co_invalid:
+            return False, "the earlier boot record cannot be read"
+        return boot_profile.enable(
+            old.name,
+            old.source or "",
+            old.cpu_mhz,
+            old.igpu_mhz,
+            python=spec.python,
+            pythonpath=spec.pythonpath,
+            owner=spec.owner,
+            core_mhz=dict(old.core_mhz or {}),
+            has_co=had_units,
+            **({"core_co": co, "co_range": tuple(smu.commands.co_range), "extreme": held} if co and smu else {}),
+        )
+
+    if co and not smu:
+        return "the SMU driver that set its Curve Optimizer is not available"
+    def both() -> tuple[bool, str]:
+        """One part that fails must not keep the other from coming back."""
+        errors = [
+            f"{name}: {why}"
+            for name, (ok, why) in (("iGPU startup cap", igpu_step()), ("CPU clock limit at boot", clock_step()))
+            if not ok
+        ]
+        return not errors, "; ".join(errors)
+
+    res = run_steps_batched([("startup files", both)])
+    if not res.ok:
+        boot_profile.discard_pending()
+    elif held:
+        res = run_steps([("Curve Optimizer at boot", boot_profile.finish_pending)], res)
+    return None if res.ok else ": ".join(res.failed)
+
+
 def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras: Extras, co, smu) -> Steps:
     """set_boot's steps once every check passed (``co``: per-core CO for the clock units)."""
+
+    old_igpu, old_boot, had_units = igpu_boot.status(), boot_profile.status(), boot_profile.has_units()
+
+    def put_back(res: Steps) -> Steps:
+        """The boot files changed but a later part did not go through: bring the
+        earlier ones back, so the PC never starts on half of each profile."""
+        error = _restore_boot(igpu_boot, boot_profile, spec, old_igpu, old_boot, had_units, smu)
+        name, why = res.failed
+        if error:
+            from corecycler.power.boot_profile import HELPER_TOO_OLD
+            from corecycler.power.igpu_boot import CARD_REFUSALS
+
+            res.needs_access = any(text in error for text in (HELPER_TOO_OLD, *CARD_REFUSALS))
+            first = "open Hardware access to solve this, then " if res.needs_access else ""
+            error = error.replace(" Nothing was changed.", "")  # true for its own step only
+            # What is back is not "done". The cap's re-check target is not part of what is set at boot.
+            back = [igpu] if igpu_boot.status()[:3] == old_igpu[:3] else []
+            back += [clock, extreme_co] if boot_profile.status() == old_boot else []
+            res.applied = [n for n in res.applied if n not in back]
+            why += f". The earlier boot settings could not be put back ({error}): {first}use a profile at boot again"
+        else:
+            why += ". The earlier boot settings were put back"
+            res.applied = []
+        res.failed = (name, why)
+        return res
 
     def igpu_step() -> tuple[bool, str]:
         if not extras.igpu_set:
@@ -350,7 +525,7 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
             pythonpath=spec.pythonpath,
             owner=spec.owner,
             core_mhz=dict(extras.core_max_mhz),
-            has_co=_sets_cpu_co(toml),
+            has_co=sets_cpu_co(toml),
             **(
                 {"core_co": co, "co_range": tuple(smu.commands.co_range), "extreme": co_past_safe(co) is not None}
                 if co
@@ -377,6 +552,7 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
     )
     if co:
         clock += f", Curve Optimizer on {len(co)} core(s) through the app's driver"
+    extreme_co = "Curve Optimizer past the safe limit at boot"
     zen = "ZenSMU boot profile" + (" (without per-core Curve Optimizer)" if co else "")
     res = run_steps_batched([(igpu, igpu_step), (clock, clock_step)])
     held = co and co_past_safe(co) is not None  # its boot record goes after the batch (extreme program)
@@ -384,14 +560,18 @@ def _set_boot(toml, persist, igpu_boot, boot_profile, spec, keep_minutes, extras
         if held:
             boot_profile.discard_pending()
         res.skipped.append(zen)
-        return res
+        # a cancelled password changed nothing, so it needs no second one
+        same = (igpu_boot.status(), boot_profile.status()) == (old_igpu, old_boot)
+        return res if same else put_back(res)
     if held:
-        res = run_steps([("Curve Optimizer past the safe limit at boot", boot_profile.finish_pending)], res)
+        res = run_steps([(extreme_co, boot_profile.finish_pending)], res)
         if not res.ok:
             res.skipped.append(zen)
-            return res
+            return put_back(res)
     res = run_steps([(zen, persist)], res)
-    if res.ok and co:
+    if not res.ok:
+        return put_back(res)
+    if co:
         from corecycler.power.boot_profile import clear_co_guard
 
         clear_co_guard()  # chosen again: a guard tripped by an earlier set is cleared
@@ -469,9 +649,8 @@ def duplicate(toml: Path) -> tuple[bool, str, Path | None]:
     try:
         for src, dst in pairs:
             data = src.read_bytes()
-            with open(dst, "xb") as f:  # "x": never overwrite
+            with as_user(), open(dst, "xb") as f:  # "x": never overwrite
                 f.write(data)
-            fix_sudo_ownership(dst)  # only the file just created
     except OSError as e:
         return False, f"Could not duplicate: {e}", None
     return True, f"Duplicated as {dest.name}", dest
@@ -512,13 +691,6 @@ def trash(
 # --- export and import ----------------------------------------------------------
 
 
-def _under(path: Path, folder: Path) -> bool:
-    try:
-        return path.resolve().is_relative_to(folder.resolve())
-    except OSError:
-        return False
-
-
 def bundle_name(toml: Path) -> str:
     return toml.stem + BUNDLE_SUFFIX
 
@@ -540,22 +712,22 @@ def export_bundle(toml: Path, dest: Path, overwrite: bool = False) -> tuple[bool
     except OSError as e:
         return False, f"Could not read the profile: {e}"
     tmp = dest.with_name(f".{dest.name}.tmp")
-    try:
-        with open(tmp, "xb") as f:  # "x": a stray temp file of the same name is left alone
-            f.write(buf.getvalue())
-    except OSError as e:
-        return False, f"Could not write {dest.name}: {e}"
-    if _under(dest, user_home()):
-        fix_sudo_ownership(tmp)  # our new temp file; it becomes the export
-    try:
-        if overwrite:
-            os.replace(tmp, dest)
-        else:
-            os.link(tmp, dest)  # fails rather than overwrite a file made meanwhile
-    except OSError as e:
-        return False, f"Could not write {dest.name}: {e}"
-    finally:
-        tmp.unlink(missing_ok=True)  # only the temp file made above
+    # In the user's folders with only their rights: a link they placed leads nowhere new.
+    with as_user() if in_users_hands(dest) else contextlib.nullcontext():
+        try:
+            with open(tmp, "xb") as f:  # "x": a stray temp file of the same name is left alone
+                f.write(buf.getvalue())
+        except OSError as e:
+            return False, f"Could not write {dest.name}: {e}"
+        try:
+            if overwrite:
+                os.replace(tmp, dest)
+            else:
+                os.link(tmp, dest)  # fails rather than overwrite a file made meanwhile
+        except OSError as e:
+            return False, f"Could not write {dest.name}: {e}"
+        finally:
+            tmp.unlink(missing_ok=True)  # only the temp file made above
     return True, f"Exported to {dest}"
 
 
@@ -644,12 +816,10 @@ def import_profile(path: Path, directory: Path, zen, allow_extreme: bool = False
         mkdir_for_user(directory)
         dest = unique_path(directory, name)
         if extras is not None:
-            with open(sidecar_path(dest), "x", encoding="utf-8") as f:
+            with as_user(), open(sidecar_path(dest), "x", encoding="utf-8") as f:
                 f.write(sidecar_text(extras))
-            fix_sudo_ownership(sidecar_path(dest))  # only the file just created
-        with open(dest, "x", encoding="utf-8") as f:
+        with as_user(), open(dest, "x", encoding="utf-8") as f:
             f.write(toml_text)
-        fix_sudo_ownership(dest)
     except OSError as e:
         return False, f"Could not save the import: {e}", None
     return True, f"Imported as {dest.name} (not applied)", dest

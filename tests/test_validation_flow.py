@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
+from corecycler.engine.backends.stressapptest import StressapptestBackend
 from corecycler.history.db import HistoryDB
 from corecycler.tuner import persistence as tp
 from corecycler.tuner.state import TunerPhase
@@ -440,6 +442,6 @@ class TestMemoryValidationStage:
 
     def test_get_memory_backend_returns_none_without_stressapptest(self, db, topo_dual_ccd_x3d, mock_backend):
         eng = _make_engine(db, topo_dual_ccd_x3d, mock_backend)
-        # In the test/sandbox environment stressapptest is not installed, so the
-        # real availability check must yield None (not raise, not a CPU backend).
-        assert eng._get_memory_backend() is None
+        # The real availability check must yield None (not raise, not a CPU backend).
+        with patch.object(StressapptestBackend, "is_available", return_value=False):
+            assert eng._get_memory_backend() is None

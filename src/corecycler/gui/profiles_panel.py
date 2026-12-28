@@ -49,6 +49,7 @@ from corecycler.gui.zensmu_tab import (
     _APU_FIELDS,
     _PBO_FIELDS,
     ZenSmuTab,
+    _before_sleep,
     _load_remembered,
     _remember,
     _StockRow,
@@ -512,13 +513,16 @@ class ProfilesPanel(QGroupBox):
 
         v.addWidget(QLabel("Auto-switch"))
         self._auto = QCheckBox("Switch profiles automatically")
-        self._auto.setToolTip("Applies the matching proven profile when a listed program starts or stops.")
+        self._auto.setToolTip(
+            "Applies the matching proven profile when a listed program starts or stops, while ZenWatt is open."
+        )
         self._auto.clicked.connect(self._toggle_auto)
         v.addWidget(self._auto)
         self._rules = QTableWidget(0, 2)
         self._rules.setProperty("copyable_keep_selection", True)
         self._rules.setHorizontalHeaderLabels(["Process pattern", "Profile"])
         self._rules.horizontalHeader().setStretchLastSection(True)
+        self._rules.setColumnWidth(0, 220)
         fit_to_contents(self._rules, "power.auto_rules")
         v.addWidget(self._rules)
         drow = QHBoxLayout()
@@ -628,7 +632,7 @@ class ProfilesPanel(QGroupBox):
         self._cpu.setToolTip("The tuned CPU core offsets this profile applies (and keeps at boot).")
         self._gpu.setToolTip("The tuned iGPU offset this profile applies (and keeps at boot).")
         self._sections["co"].form.addRow("CPU result", self._cpu)
-        self._sections["co"].form.addRow("GPU result", self._gpu)
+        self._sections["co"].form.addRow("iGPU result", self._gpu)
         self._build_core_rows()
 
     def _sysfs(self) -> Path:
@@ -751,6 +755,7 @@ class ProfilesPanel(QGroupBox):
         merged = dict(prof.core_max_mhz or {})
         if self._core_cleared:  # Clear limits drops what the file held, invalid or not
             prof.core_max_error = None
+            merged = {}  # also limits of cores this PC does not have, which have no box here
         for core, mhz in self._core_edits.items():
             if mhz is None:
                 merged.pop(core, None)
@@ -787,13 +792,14 @@ class ProfilesPanel(QGroupBox):
 
     def _show_remembered(self) -> None:
         """The values the firmware cannot report: what was applied this boot, if anything."""
-        known = _load_remembered().get("apu", {})
+        known, old = _load_remembered().get("apu", {}), _before_sleep("apu")
         for key in (*_UNREADABLE, "mode"):
             v = known.get(key)
+            when = "set before sleep, may be reset" if key in old else "set this boot"
             if key == "mode":
-                text = f"{v} (set this boot)" if v in APU_MODES else "not readable"
+                text = f"{v} ({when})" if v in APU_MODES else "not readable"
             elif isinstance(v, int | float) and not isinstance(v, bool):
-                text = f"{v:g}{_SPEC[key][3]} (set this boot)"
+                text = f"{v:g}{_SPEC[key][3]} ({when})"
             else:
                 text = "not readable"
             self.set_now(**{key: text})
@@ -821,6 +827,10 @@ class ProfilesPanel(QGroupBox):
         """Grey out fields this CPU cannot set (unknown capabilities: all stay on)."""
         for key, w in self._rows_w.items():
             w.setEnabled(not caps or self._caps_of[key] in caps)
+
+    def switches_by_itself(self) -> bool:
+        """Auto-switch is on: it applies profiles while the app is open."""
+        return self._auto.isChecked()
 
     def set_pbo_details(self, text: str) -> None:
         self._sections["pbo"].toggle.setToolTip(text)

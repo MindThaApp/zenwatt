@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from corecycler.gui.style import duration_str, font_mono, phase_label, span_str, theme
 from corecycler.gui.widgets import table_item as _item
-from corecycler.gui.widgets.columns import resizable_columns
+from corecycler.gui.widgets.columns import fit_headers, resizable_columns
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout, refit
 from corecycler.gui.widgets.folded_table import FoldedTable
 from corecycler.history.db import RECOVERABLE_STATUSES
@@ -145,6 +145,7 @@ class HistoryTab(QWidget):
         self._context_table.setColumnWidth(2, 80)
         self._context_table.setColumnWidth(3, 50)
         self._context_table.setColumnWidth(4, 100)
+        fit_headers(self._context_table)
         self._context_table.setAlternatingRowColors(True)
         self._context_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._context_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -173,6 +174,7 @@ class HistoryTab(QWidget):
         self._runs_table.setColumnWidth(4, 70)
         self._runs_table.setColumnWidth(5, 75)
         self._runs_table.setColumnWidth(6, 40)
+        fit_headers(self._runs_table)
         self._runs_table.setAlternatingRowColors(True)
         self._runs_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._runs_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -227,6 +229,7 @@ class HistoryTab(QWidget):
         self._core_results_table.setColumnWidth(5, 80)
         self._core_results_table.setColumnWidth(6, 60)
         self._core_results_table.setColumnWidth(7, 120)
+        fit_headers(self._core_results_table)
         self._core_results_table.setAlternatingRowColors(True)
         self._core_results_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._core_results_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -551,6 +554,7 @@ class HistoryTab(QWidget):
         self._runs_table.setColumnWidth(4, 70)
         self._runs_table.setColumnWidth(5, 75)
         self._runs_table.setColumnWidth(6, 40)
+        fit_headers(self._runs_table)
 
         self._runs_table.setRowCount(len(runs))
         for row, run in enumerate(runs):
@@ -793,6 +797,7 @@ class HistoryTab(QWidget):
         self._runs_table.setColumnWidth(3, 60)
         self._runs_table.setColumnWidth(4, 80)
         self._runs_table.setColumnWidth(5, 100)
+        fit_headers(self._runs_table)
 
         self._runs_table.setRowCount(len(sessions))
         for row, sess in enumerate(sessions):
@@ -889,6 +894,7 @@ class HistoryTab(QWidget):
         self._core_results_table.setColumnWidth(4, 50)
         self._core_results_table.setColumnWidth(5, 80)
         self._core_results_table.setColumnWidth(6, 120)
+        fit_headers(self._core_results_table)
 
         sorted_cores = sorted(core_states.keys())
         self._core_results_table.setRowCount(len(sorted_cores))
@@ -1221,6 +1227,7 @@ class HistoryTab(QWidget):
         self._core_results_table.setHorizontalHeaderLabels(col_headers)
         resizable_columns(self._core_results_table)
         self._core_results_table.setColumnWidth(0, 50)
+        fit_headers(self._core_results_table)
 
         self._core_results_table.setRowCount(len(sorted_cores))
 

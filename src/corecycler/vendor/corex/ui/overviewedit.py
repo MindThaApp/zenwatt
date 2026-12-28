@@ -27,7 +27,7 @@ class OverviewDialog(QDialog):
     def __init__(self, snap: Snapshot, current: list[list[str]] | None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Customize the overview")
-        self.resize(560, 620)
+        self.resize(680, 640)
         self.chosen: list[list[str]] | None = current
         self._auto = current is None
         self._snap = snap
@@ -51,6 +51,7 @@ class OverviewDialog(QDialog):
 
         row = QHBoxLayout()
         self.list = QListWidget()
+        self.list.setWordWrap(True)
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.list.itemChanged.connect(self._changed)
@@ -96,6 +97,7 @@ class OverviewDialog(QDialog):
         self.list.clear()
         for (dev_id, name), ids, on in rows:
             item = QListWidgetItem(theme.icon(kinds.get(dev_id, "overview"), theme.ACCENT, 16), name)
+            item.setToolTip(name)
             item.setData(_IDS, ids)
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable |
                           Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)

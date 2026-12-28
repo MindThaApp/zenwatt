@@ -15,6 +15,7 @@ import grp
 import hashlib
 import os
 import pwd
+import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +66,24 @@ def installed_helper(root: Path = Path("/"), owner: int = 0) -> Path | None:
     return lib / "zenwatt-hw"
 
 
+def setup_files_present(root: Path = Path("/")) -> bool:
+    """False when a rule or unit of the setup is missing (it stopped halfway).
+    One in a folder this user cannot look into counts as present."""
+    for rel in helper.SETUP_FILES:
+        try:
+            (root / rel).lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            continue
+    return True
+
+
+def source_protected() -> bool:
+    """Only root can change the helper this app would install (a packaged install)."""
+    return helper.path_trusted(HELPER_SOURCE)
+
+
 def installed_sha256(root: Path = Path("/")) -> str | None:
     """Checksum of the installed helper with its role line undone, to compare
     with this app's copy."""
@@ -73,6 +92,15 @@ def installed_sha256(root: Path = Path("/")) -> str | None:
     except OSError:
         return None
     return hashlib.sha256(helper.unbake_role(data)).hexdigest()
+
+
+def installed_version(root: Path = Path("/")) -> int | None:
+    """The version number of the installed helper, read from it without running it."""
+    try:
+        found = re.search(rb"^HELPER_VERSION = (\d+)$", (root / helper.LIB_DIR / "zenwatt-hw").read_bytes(), re.M)
+    except OSError:
+        return None
+    return int(found[1]) if found else None
 
 
 def _writable(paths: list[Path]) -> bool:
@@ -84,7 +112,7 @@ class AccessState:
     """What the app may do right now, and what the setup would change."""
 
     is_root: bool
-    helper_installed: bool  # root-owned helper programs present
+    helper_installed: bool  # root-owned helper programs and the setup's rules present
     helper_current: bool  # and byte-identical to this app's copy
     group_exists: bool
     user_listed: bool  # user is a member in the group database
@@ -92,6 +120,7 @@ class AccessState:
     smu_present: bool
     cpufreq_writable: bool
     msr_readable: bool
+    installed_version: int | None = None  # of the helper; None: none installed, or it does not say
 
     @property
     def ready(self) -> bool:
@@ -110,6 +139,20 @@ class AccessState:
         return self.helper_installed and not self.helper_current
 
     @property
+    def installed_newer(self) -> bool:
+        """This is an older ZenWatt than the one that set up the access. Its helper is not
+        offered over the newer one: that would undo later protections, and leave boot
+        services behind that only the newer one removes."""
+        return self.update_available and (self.installed_version or 0) > helper.HELPER_VERSION
+
+    @property
+    def update_text(self) -> str:
+        """Another copy is only called an update where nobody but root could have changed it."""
+        if self.installed_newer:
+            return "the installed helper is newer than this ZenWatt"
+        return "helper update available" if source_protected() else "another helper version is installed"
+
+    @property
     def needs_restart(self) -> bool:
         """Setup is done, but this login session predates the group."""
         return not self.is_root and self.setup_done and not self.process_in_group
@@ -119,7 +162,7 @@ class AccessState:
         if self.is_root:
             return "Running as root: full hardware access"
         if self.ready:
-            extra = " (helper update available)" if self.update_available else ""
+            extra = f" ({self.update_text})" if self.update_available else ""
             return f"Hardware access set up (group zenwatt){extra}"
         if self.needs_restart:
             return "Read-only until ZenWatt restarts (new group zenwatt)"
@@ -159,7 +202,7 @@ def detect(
     euid = os.geteuid() if euid is None else euid
     groups = os.getgroups() + [os.getegid()] if groups is None else groups
     user = current_user() if user is None else user
-    inst = installed_helper(root, owner)
+    inst = installed_helper(root, owner) if setup_files_present(root) else None
     current = inst is not None and installed_sha256(root) == (expected_sha or helper_sha256())
     try:
         g = grp.getgrnam(GROUP)
@@ -181,7 +224,16 @@ def detect(
         smu_present=(root / helper.SMU / "smu_args").exists(),
         cpufreq_writable=_writable(cpufreq),
         msr_readable=msr_ok,
+        installed_version=installed_version(root) if inst is not None else None,
     )
+
+
+def in_group() -> bool:
+    """This process may run the hardware helper without a password prompt."""
+    try:
+        return grp.getgrnam(GROUP).gr_gid in (*os.getgroups(), os.getegid())
+    except KeyError:
+        return False
 
 
 def use_helper(root: Path = Path("/")) -> Path | None:

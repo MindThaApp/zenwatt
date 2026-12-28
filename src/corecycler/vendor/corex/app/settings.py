@@ -6,9 +6,10 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from corecycler.config.paths import atomic_write, fix_sudo_ownership, monitor_config_dir
+from corecycler.config.paths import atomic_write, mkdir_for_user, monitor_config_dir
 
 INTERVALS_S = (0.5, 1.0, 2.0, 5.0)
+KEEP_LONGEST = 365           # days of sensor history, the most the History window offers
 VIEW_MODES = ("list", "hybrid", "dashboard")
 
 
@@ -37,15 +38,25 @@ class Settings:
     history_days: int = 30
     alerts: dict[str, dict] = field(default_factory=dict)         # reading id -> {"above": x, "below": y}
 
+    cards_not_moved: dict | None = None                           # card_ids: these settings when it could not move them
+
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
         path = path or config_dir() / "settings.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return cls()
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict):
+            return cls(history_days=KEEP_LONGEST)         # the chosen time is unknown: delete nothing over that
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         s = cls(**known)
+        if type(s.history_days) is not int or s.history_days < 1:
+            s.history_days = KEEP_LONGEST
+        if not isinstance(s.cards_not_moved, dict):
+            s.cards_not_moved = None
         if s.interval_s not in INTERVALS_S:
             s.interval_s = 1.0
         if s.view_mode not in VIEW_MODES:
@@ -54,6 +65,5 @@ class Settings:
 
     def save(self, path: Path | None = None) -> None:
         path = path or config_dir() / "settings.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fix_sudo_ownership(path.parent)
+        mkdir_for_user(path.parent)
         atomic_write(path, json.dumps(asdict(self), indent=2, ensure_ascii=False))   # never a half-written file

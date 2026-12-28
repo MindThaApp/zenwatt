@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
                                QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider, QSpinBox, QToolButton,
                                QVBoxLayout, QWidget)
 
+from corecycler.config.paths import as_user, mkdir_for_user
 from corecycler.vendor.corex.app.settings import config_dir
 from corecycler.vendor.corex.ui import theme
 from corecycler.vendor.corex.ui.backgrounds import GalleryDialog
@@ -679,8 +680,10 @@ class WidgetEditor(QDialog):
             img = img.scaled(1600, 1600, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
         target = config_dir() / BACKGROUND_FILE
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not img.save(str(target), "PNG"):
+        mkdir_for_user(target.parent)
+        with as_user():
+            saved = img.save(str(target), "PNG")
+        if not saved:
             QMessageBox.warning(self, "Edit widget", f"Could not save the image in {target.parent}.")
             return
         self.art.restyle()                                 # same file name, new picture

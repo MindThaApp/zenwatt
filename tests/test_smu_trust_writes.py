@@ -113,6 +113,7 @@ class TestShadowPersistence:
         smu, _ = _smu(STRIX_HALO, shadow_path)
         smu.set_co_offset(2, -8)
         data = json.loads(shadow_path.read_text())
+        assert data.pop("asleep") is not None
         assert data == {"boot_id": "boot-A", "offsets": {"2": -8}}
         again, _ = _smu(STRIX_HALO, shadow_path)
         assert again.get_co_offset(2) == -8

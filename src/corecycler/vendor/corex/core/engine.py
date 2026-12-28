@@ -70,7 +70,8 @@ class Engine:
         devices += self._leftovers(pool.remaining())
         for extra in self.extras:
             try:
-                devices += extra.sample(now, pool)
+                for device in extra.sample(now, pool):
+                    self._add(devices, device)
             except Exception:               # one broken extra source must not hide the real sensors
                 log.exception("extra sensor source %r failed", extra)
 
@@ -102,6 +103,17 @@ class Engine:
                                         max=lo_hi[1] if lo_hi else None))
             groups.append(Group(g.name, tuple(readings)))
         return device.with_groups(groups)
+
+    @staticmethod
+    def _add(devices: list[Device], device: Device) -> None:
+        """Append a device, or put its groups into the one already listed under that id,
+        right after the temperatures."""
+        for i, known in enumerate(devices):
+            if known.id == device.id:
+                at = 1 if known.groups and known.groups[0].name == "Temperatures" else 0
+                devices[i] = known.with_groups(known.groups[:at] + device.groups + known.groups[at:])
+                return
+        devices.append(device)
 
     def _leftovers(self, chips: list[HwmonChip]) -> list[Device]:
         out = []

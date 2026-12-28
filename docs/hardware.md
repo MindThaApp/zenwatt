@@ -29,7 +29,7 @@ AMD-specific.
 | Zen 5 X3D (Granite Ridge) | 9800X3D, 9900X3D, 9950X3D | -50 to +10 | RSMU | PPT/TDC/EDC | Read/Write | V-Cache; same commands as Granite Ridge |
 | Zen 5 (Strix Point) | Ryzen AI 9 HX 370 | -50 to +10 | MP1 set, RSMU get | PPT/TDC/EDC | Read/Write | Heterogeneous 4+8c, two CCX (set 0x4B/0x4C, get 0xAF); per-core index space publicly unresolved, all-core validated |
 | Zen 5 (Krackan Point) | Ryzen AI 7 350, AI 5 330 | -50 to +10 | MP1 set, RSMU get | PPT/TDC/EDC | Read/Write | Heterogeneous 4+4c / 1+3c (models 0x60/0x68); Strix commands |
-| Zen 5 (Strix Halo) | Ryzen AI Max | -50 to +10 | MP1 set, RSMU get | PPT/TDC/EDC | Read/Write | Classic 8-core CCDs, Strix commands; CO tuning unverified on this die |
+| Zen 5 (Strix Halo) | Ryzen AI Max | -50 to +10 | MP1 set, RSMU get | PPT/TDC/EDC | Read/Write | Classic 8-core CCDs, Strix commands; CO read-back returns garbage, so turn on **Trust CO writes** |
 | Zen 5 (Shimada Peak) | TR 9980X, PRO 9995WX | -50 to +10 | RSMU | PPT/TDC/EDC | Read/Write | Model 0x08 (dump B00F81); different SMU addresses (`get_co=0xA3`) |
 
 On harvested or multi-CCD parts (5900X 6+6, 5600X 6-of-8, 9900X, ...) the SMU
@@ -51,7 +51,8 @@ bits 18:11 of SMN `0x5D448`; the desktop fuse address reads `0xFFFFFFFF` there. 
 slots whose PM table rows read all zero, so its cores 0-5 are slots 2-7.
 
 Reading an SMN register is a *write* of the address, so this needs write access to
-`/sys/kernel/ryzen_smu_drv/smn`, which `ryzen_smu` ships root-only -- the NixOS
+`/sys/kernel/ryzen_smu_drv/smn`, which `ryzen_smu` ships root-only. With the one-time setup ZenWatt's
+helper reads only the core-disable fuse and the file stays root-only; the NixOS
 module grants it to the `corecycler` group alongside the mailbox files, and
 [installation.md](installation.md#ryzen_smu-kernel-module) has the equivalent unit
 for other distros. If the fuse cannot be read, has no verified address for the die
@@ -59,7 +60,7 @@ for other distros. If the fuse cannot be read, has no verified address for the d
 disabled with an explicit reason (GUI banner, CLI stderr, tuner refuses to start)
 instead of ever writing to the wrong core. Discovery is gated per generation on the
 verified classic 8-slot-per-CCD layout; heterogeneous Zen 4c/5c dies (Phoenix2,
-Strix Point, Strix Halo) keep the legacy core-id addressing untouched.
+Strix Point, Krackan Point) and Strix Halo, whose core slots are not verified, keep the legacy core-id addressing untouched.
 
 All CO-capable generations support PBO scalar read/write (1.0x to 10.0x) and OC
 mode enable/disable through their own command dialect; on APUs the PPT/TDC/EDC
@@ -83,9 +84,10 @@ root or appropriate sysfs permissions.
 
 Curve Shaper is a Zen 5 feature that adjusts voltage across 5 frequency regions and 3
 temperature points (15 tuning parameters total), stacking on top of Curve Optimizer
-offsets. **Curve Shaper is BIOS-only** -- there are no known SMU commands to read or
-write it at runtime, so this tool cannot interact with it. Configure Curve Shaper in
-your BIOS alongside CO, then use this tool to validate the combined result.
+offsets. ZenWatt cannot write it through `ryzen_smu`. Where the separately installed
+[ZenSMU](https://github.com/brauliobo/zensmu) reports support for it, the **Power & Clocks**
+tab can set it per frequency tier and temperature band, and reset it; those values are gone
+after a reboot. You can also set it in your BIOS and use this tool to test the result.
 
 ## PBO Boost Override and BCLK
 

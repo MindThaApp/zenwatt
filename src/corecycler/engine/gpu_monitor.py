@@ -23,9 +23,13 @@ import select
 import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from corecycler.engine.detector import read_kernel_log
+from corecycler.engine.execution import make_preexec
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -33,6 +37,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 KERNEL, TEMPERATURE, MONITOR = "kernel", "temperature", "monitor"
+UNCLEAR = "unclear"  # a kernel line that names no card, on a PC where it can be another card's
 DEFAULT_TEMP_LIMIT_C = 95.0
 KMSG = Path("/dev/kmsg")
 
@@ -51,7 +56,7 @@ DEFAULT_PATTERNS: tuple[tuple[str, str], ...] = (
 
 @dataclass(frozen=True)
 class GpuWarning:
-    kind: str  # KERNEL | TEMPERATURE | MONITOR
+    kind: str  # KERNEL | UNCLEAR | TEMPERATURE | MONITOR
     label: str
     line: str
 
@@ -63,12 +68,27 @@ def compile_patterns(patterns: Iterable[tuple[str, str]] | None = None) -> list[
     return [(label, re.compile(rx, re.I)) for label, rx in (DEFAULT_PATTERNS if patterns is None else patterns)]
 
 
-def match_line(line: str, patterns: list[tuple[str, re.Pattern]] | None = None) -> str | None:
-    """The label of the first pattern the line matches, else None."""
+_FROM_CARD = re.compile(r"\bamdgpu ([0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])", re.I)
+
+
+def match_line(line: str, patterns: list[tuple[str, re.Pattern]] | None = None, card: str | None = None) -> str | None:
+    """The label of the first pattern the line matches, else None. ``card``: the
+    PCI address watched; a line that names another card is that one's trouble."""
+    named = _FROM_CARD.search(line)
+    if card and named and named.group(1).lower() != card.lower():
+        return None
     for label, rx in patterns if patterns is not None else compile_patterns():
         if rx.search(line):
             return label
     return None
+
+
+def kernel_warning(line: str, patterns, card: str | None, shared: bool) -> GpuWarning | None:
+    """The warning a kernel line gives. ``shared``: other cards use the same driver."""
+    label = match_line(line, patterns, card)
+    if label is None:
+        return None
+    return GpuWarning(UNCLEAR if card and shared and not _FROM_CARD.search(line) else KERNEL, label, line.strip())
 
 
 # --- kernel log sources -----------------------------------------------------------
@@ -91,6 +111,7 @@ class JournalSource:
             stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,
+            preexec_fn=make_preexec(),
         )
         yield from self._proc.stdout
 
@@ -179,18 +200,63 @@ def scan_since(
     patterns: list[tuple[str, re.Pattern]] | None = None,
     which: Callable[[str], str | None] = shutil.which,
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    after: float | None = None,
+    card: str | None = None,
+    shared: bool = False,
 ) -> GpuWarning | None | bool:
     """The first amdgpu failure line in this boot's kernel log since a time.
 
-    Returns the warning, None when the log is clean, or False when the log
-    could not be read (the caller then cannot rule a failure out).
+    ``after`` is :func:`log_mark` from that moment: only lines newer than it
+    count, so an earlier test's failure is never found again. Returns the
+    warning, None when the log is clean, or False when the log could not be
+    read (the caller then cannot rule a failure out). With ``shared``, a line
+    that names the card goes before one that names none.
     """
-    jc = which("journalctl")
-    if not jc:
+    compiled = patterns if patterns is not None else compile_patterns()
+    lines = _lines_since(since_epoch, which, run, after)
+    if lines is None:
         return False
+    found = [w for line in lines if (w := kernel_warning(line, compiled, card, shared))]
+    return next((w for w in found if w.kind == KERNEL), found[0] if found else None)
+
+
+def log_mark(
+    which: Callable[[str], str | None] = shutil.which,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+) -> float | None:
+    """The kernel's own time of the newest line in its log; 0 for an empty log, None when it cannot be read."""
+    jc = which("journalctl")
+    out = _journal(jc, ["-n", "1"], run) if jc else None
+    lines = out.splitlines() if out else read_kernel_log()
+    if lines is None:
+        return None
+    return max((t for t in map(_line_time, lines) if t is not None), default=0.0)
+
+
+def _line_time(line: str) -> float | None:
+    m = re.match(r"\s*(?:<\d+>)?\[?\s*(\d+(?:\.\d+)?)", line)
+    return float(m.group(1)) if m else None
+
+
+def _lines_since(since_epoch: float, which, run, after: float | None) -> list[str] | None:
+    jc = which("journalctl")
+    text = _journal(jc, ["--since", f"@{int(since_epoch)}"], run) if jc else None
+    if text is not None:
+        lines = text.splitlines()
+        return lines if after is None else [ln for ln in lines if (t := _line_time(ln)) is None or t > after]
+    lines = read_kernel_log()
+    if lines is None:
+        return None
+    if after is not None:
+        return [ln for ln in lines if (t := _line_time(ln)) is not None and t > after]
+    since = since_epoch - (time.time() - time.monotonic())
+    return [ln for ln in lines if (t := _line_time(ln)) is not None and t >= since]
+
+
+def _journal(jc: str, args: list[str], run: Callable[..., subprocess.CompletedProcess]) -> str | None:
     try:
         out = run(
-            [jc, "-k", "-b", "0", "--since", f"@{int(since_epoch)}", "-q", "--no-pager", "-o", "short-monotonic"],
+            [jc, "-k", "-b", "0", *args, "-q", "--no-pager", "-o", "short-monotonic"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -198,15 +264,8 @@ def scan_since(
         )
     except (OSError, subprocess.SubprocessError) as e:
         log.warning("kernel log scan failed: %s", e)
-        return False
-    if out.returncode != 0:
-        return False
-    compiled = patterns if patterns is not None else compile_patterns()
-    for line in out.stdout.splitlines():
-        label = match_line(line, compiled)
-        if label:
-            return GpuWarning(KERNEL, label, line.strip())
-    return None
+        return None
+    return out.stdout if out.returncode == 0 else None
 
 
 # --- temperature ---------------------------------------------------------------------
@@ -242,7 +301,10 @@ class GpuMonitor:
         temp_limit_c: float = DEFAULT_TEMP_LIMIT_C,
         patterns: Iterable[tuple[str, str]] | None = None,
         poll_s: float = 1.0,
+        card: str | None = None,
+        shared: bool = False,
     ) -> None:
+        self._card, self._shared = card, shared
         self._on_warning = on_warning
         self._source = source
         self._temp = temp_reader
@@ -284,9 +346,9 @@ class GpuMonitor:
             for line in self._source.lines():
                 if self._stop.is_set():
                     return
-                label = match_line(line, self._patterns)
-                if label:
-                    self.fire(GpuWarning(KERNEL, label, line.strip()))
+                warning = kernel_warning(line, self._patterns, self._card, self._shared)
+                if warning:
+                    self.fire(warning)
                     return
         except Exception as e:  # any reader fault: tuning must not continue blind
             if not self._stop.is_set():

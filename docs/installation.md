@@ -5,8 +5,8 @@
 The main [README](../README.md) covers the quick NixOS flake install. This page covers
 the full NixOS module, other distros, kernel modules, and stress backends.
 
-Full telemetry and the Curve Optimizer need access to MSR and SMU devices -- grant it to
-your user once and no `sudo` is needed, see [Device access](#device-access).
+The Curve Optimizer and power settings need permission once, and then no `sudo`: see
+[Device access](#device-access). Clock stretch and per-core power need a run as root.
 
 ## NixOS module
 
@@ -21,9 +21,10 @@ your user once and no `sudo` is needed, see [Device access](#device-access).
 }
 ```
 
-The module handles the package, kernel modules, udev rules for MSR access, a systemd
+The module handles the package, kernel modules, a udev rule for MSR, a systemd
 oneshot for SMU sysfs permissions, and the `corecycler` group. No manual kernel-module
-setup is needed.
+setup is needed. Reading MSR (clock stretch, per-core power) still needs a run as root: see
+[Device access](#device-access).
 
 Fuller example (AMD Zen 5 desktop, Nuvoton Super I/O, DDR5 temps):
 
@@ -44,7 +45,7 @@ services.corecycler = {
 |---|---|---|---|
 | `enable` | bool | `false` | Enable ZenWatt |
 | `unfreeBackends` | bool | `false` | Include mprime and y-cruncher (unfree). When false, stress-ng and stressapptest are bundled |
-| `ryzenSmu` | bool | `true` | Load [ryzen_smu](https://github.com/amkillam/ryzen_smu) for CO read/write via SMU (Zen 1-5) |
+| `ryzenSmu` | bool | `true` | Load [ryzen_smu](https://github.com/amkillam/ryzen_smu) for SMU access: CO read/write on Zen 3-5 (Zen 1 and 2 have no Curve Optimizer) |
 | `zenpower` | bool | `false` | Load [zenpower5](https://github.com/mattkeenan/zenpower5) instead of k10temp -- temps, SVI2 voltage (Zen 1-4), RAPL power. Blacklists k10temp |
 | `coretemp` | bool | `false` | Load in-tree coretemp for Intel CPU temperatures |
 | `nct6775` | bool | `false` | Load in-tree nct6775 for Nuvoton NCT6775-NCT6799 Super I/O (Vcore, fans, temps): ASUS, MSI, ASRock |
@@ -52,7 +53,7 @@ services.corecycler = {
 | `it87` | bool | `false` | Load out-of-tree [it87](https://github.com/frankcrawford/it87) for ITE Super I/O (Gigabyte) |
 | `cpuid` | bool | `false` | Load in-tree cpuid module for `/dev/cpu/*/cpuid` |
 | `spd5118` | bool | `false` | Load spd5118 + i2c_dev for DDR5 DIMM temperature monitoring |
-| `deviceAccess` | bool | `true` | Grant `deviceAccessUser` access to MSR/SMU sysfs without sudo |
+| `deviceAccess` | bool | `true` | Grant `deviceAccessUser` access to the SMU files without sudo. MSR still needs root |
 | `deviceAccessUser` | string | `""` | Username for device access (required when `deviceAccess` is true) |
 | `autoResume.enable` | bool | `false` | Resume the active tuner session after login, sudo-less via the device-access group |
 | `autoResume.delaySeconds` | int | `120` | Settle time after login before that resume runs |
@@ -85,14 +86,19 @@ launches are refused rather than run unpinned.
 ## Nix (any distro)
 
 ```bash
-nix run github:Daaboulex/linux-corecycler        # FOSS-only
-nix run github:Daaboulex/linux-corecycler#full   # with mprime
+nix run github:MindThaApp/zenwatt        # FOSS-only
+nix run github:MindThaApp/zenwatt#full   # with mprime and y-cruncher
 ```
 
 ## Other distros
 
 PySide6 is installed into a venv because `pip3 install` is blocked by PEP 668 on recent
-Ubuntu / Fedora / Mint; `sudo` must then use the venv's python.
+Ubuntu / Fedora / Mint. Start ZenWatt as your own user and click **Set up hardware access**
+in the status bar once; a run with `sudo` must use the venv's python.
+
+This guide writes commands as `corecycler ...`, the name the Nix package installs. After
+`install.sh` the command is `zenwatt ...`; from source it is
+`.venv/bin/python src/corecycler/main.py ...`.
 
 ### Arch Linux
 
@@ -105,23 +111,83 @@ yay -S y-cruncher           # AUR, optional -- unfree, secondary validation
 git clone https://github.com/amkillam/ryzen_smu.git
 cd ryzen_smu && make && sudo make install && sudo modprobe ryzen_smu
 
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler && sudo python src/corecycler/main.py
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+cd ~/zenwatt && python src/corecycler/main.py
 ```
 
 ### Ubuntu / Debian
 
 ```bash
-sudo apt install python3 python3-venv stress-ng stressapptest dmidecode build-essential linux-headers-$(uname -r)
-
-git clone https://github.com/amkillam/ryzen_smu.git
-cd ryzen_smu && make && sudo make install && sudo modprobe ryzen_smu
-
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler
-python3 -m venv .venv && .venv/bin/pip install PySide6
-sudo .venv/bin/python src/corecycler/main.py
+sudo apt update && sudo apt install -y git
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+~/zenwatt/install.sh
 ```
+
+Run `install.sh` as your normal user. It installs the system packages, builds
+[ryzen_smu](https://github.com/amkillam/ryzen_smu) through DKMS so kernel updates rebuild it,
+loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
+(`install.sh deps` first, then `smu`, `app`, `cores`, `fans`), and `install.sh uninstall` removes hardware access,
+the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
+It also says which settings stay: values in force now last until a restart, and ZenSMU, LACT and
+CoolerControl go on setting what you saved in them. To stop ZenSMU at start:
+`sudo systemctl disable zensmu-apply.service`, and the same for `zensmu-enforce.service` if you switched
+that on.
+The driver is pinned to a tested commit; set `RYZEN_SMU_REF` to a full commit id to build another.
+It is downloaded and built in a folder only root can change.
+
+If the script says to restart the PC, do that before the first per-core test. With Secure Boot on,
+the kernel can refuse the ryzen_smu driver; the script then prints how to enroll its signing key, and
+repeats it at the end. Do that before the restart, so one restart is enough.
+The script installs stress-ng and stressapptest. mprime and y-cruncher are separate downloads, so
+pick stress-ng as the backend if you do not have them. If a terminal does not find `zenwatt`, log
+out and back in once.
+
+ZenWatt runs through XWayland on Wayland desktops, for a normal title bar and a desktop widget
+that can stay on top. That needs `libxcb-cursor0` and the other `libxcb` packages the script
+installs; without them it falls back to native Wayland. `QT_QPA_PLATFORM=wayland` forces that.
+
+### Core locking
+
+Every stress process runs in a systemd scope locked to the cores under test. As a normal user
+that needs the `cpuset` controller, which many systems do not give to a login by default.
+Without it systemd ignores the lock, so ZenWatt refuses to start a test and says why.
+`install.sh cores` sets it up on Ubuntu and Debian. By hand, on any distro with systemd:
+
+```bash
+sudo mkdir -p /etc/systemd/system/user@.service.d
+printf '[Service]\nDelegate=cpu cpuset memory pids\n' \
+  | sudo tee /etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf
+sudo systemctl daemon-reload
+```
+
+Then restart the PC once. A run as root does not need this.
+
+### Fans
+
+The Fans tab uses the CoolerControl service. `install.sh fans` adds its package source and installs
+it on Ubuntu and Debian; for other systems see
+[its own guide](https://docs.coolercontrol.org/installation/). Then connect once: in CoolerControl
+open Access > Access Tokens, make a token with write access and paste it into the Fans tab. ZenWatt
+keeps it in `~/.config/corecycler/coolercontrol-token`, readable only by you.
+**Change token** on the Fans tab replaces it.
+
+If no fans show up, the board's sensor chip needs a driver. Many Gigabyte boards need the
+out-of-tree [it87](https://github.com/frankcrawford/it87) module. Graphics card fans are on the
+LACT tab instead; set each fan in one place only.
+
+### Graphics card (LACT) and power limits (ZenSMU)
+
+Both are optional and installed separately; without them only their own pages stop.
+
+- **LACT tab:** install [LACT](https://github.com/ilya-zlobintsev/LACT) and start its service. If the
+  tab says your user may not use it, set `daemon.admin_user` to your user name in
+  `/etc/lact/config.yaml` and restart `lactd`. Settings you keep are saved in LACT, so they return
+  after sleep and a restart, also when ZenWatt is closed or removed.
+- **Power & Clocks and iGPU Tuning tabs:** install [ZenSMU](https://github.com/brauliobo/zensmu). For use
+  without `sudo` its `zensmu` command must be a real file (no symlink) in `/usr/bin` or `/usr/local/bin`,
+  owned by root and writable only by root.
+  iGPU Tuning also needs a graphics load: `sudo apt install vkmark` on Ubuntu 26.04 and Debian 13, or
+  `sudo apt install glmark2-x11` on Ubuntu 24.04, whose vkmark cannot run without a window.
 
 ### Fedora
 
@@ -131,46 +197,51 @@ sudo dnf install python3 stress-ng stressapptest dmidecode kernel-devel gcc make
 git clone https://github.com/amkillam/ryzen_smu.git
 cd ryzen_smu && make && sudo make install && sudo modprobe ryzen_smu && cd ..
 
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+cd ~/zenwatt
 python3 -m venv .venv && .venv/bin/pip install PySide6
-sudo .venv/bin/python src/corecycler/main.py
+.venv/bin/python src/corecycler/main.py
 ```
 
 ### From source (any distro)
 
 ```bash
-git clone https://github.com/Daaboulex/linux-corecycler.git
-cd linux-corecycler
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+cd ~/zenwatt
+./install.sh deps    # Ubuntu and Debian only: python3-venv, the window libraries, stress tests
 python3 -m venv .venv && .venv/bin/pip install PySide6
-sudo .venv/bin/python src/corecycler/main.py
+.venv/bin/python src/corecycler/main.py
 ```
 
-Install stress backends and kernel modules separately (below). Requires Python 3.12+
-and PySide6 >= 6.7.
+Set up [core locking](#core-locking) before the first stress test. Install kernel modules, and on other
+distros the stress backends, separately (below). Requires Python 3.12+ and PySide6 >= 6.7. The one-time
+hardware access needs `pkexec`, which most desktops have.
 
 ## Device access
 
 Stress testing and temperature monitoring work as your own user. Everything that reads a
 model-specific register or the SMU needs permission on those devices:
 
-| Feature | Plain user | With device access | As root |
-|---|---|---|---|
-| Stress testing (per-core cycling) | Full | Full | Full |
-| Temperature, per-CCD temps, frequency | Full | Full | Full |
-| Package power | Via hwmon (zenpower) | Full | Full |
-| Per-core power (RAPL MSR) | N/A | Full | Full |
-| Clock stretch detection (APERF/MPERF) | N/A | Full | Full |
-| Vcore voltage | Via Super I/O or zenpower | Same | Same |
-| DIMM info (dmidecode) | N/A | N/A | Full |
-| Curve Optimizer (SMU read/write) | N/A | Full | Full |
-| Kernel error detection (MCE via dmesg) | Needs `kernel.dmesg_restrict=0` | Full | Full |
+| Feature | Plain user | One-time setup (group `zenwatt`) | By hand or NixOS (group `corecycler`) | As root |
+|---|---|---|---|---|
+| Stress testing (per-core cycling) | Full | Full | Full | Full |
+| Temperature, per-CCD temps, frequency | Full | Full | Full | Full |
+| Package power | Via hwmon (zenpower) or ZenSMU | Same | Same | Full |
+| Per-core power (RAPL MSR) | N/A | N/A | N/A (see below) | Full |
+| Clock stretch detection (APERF/MPERF) | N/A | N/A | N/A (see below) | Full |
+| Vcore voltage | Via Super I/O or zenpower | Same | Same | Same |
+| DIMM info (dmidecode) | N/A | N/A | N/A | Full |
+| Curve Optimizer (SMU read/write) | N/A | Full | Full | Full |
+| Power limits, clock limits, boot profile | N/A | Full; asks for the administrator password for power limits over 100 W, other values past the safe limits, and the boot profile | N/A | Full |
+| Kernel error detection (MCE) | Kernel journal or `dmesg` | Same | Full | Full |
 
-Two limits worth knowing. `dmidecode` reads the raw DMI table, which only root may open,
+Three limits worth knowing. The kernel opens `/dev/cpu/*/msr` only for a program with
+`CAP_SYS_RAWIO`, whatever the file's group is, so those two rows need a root run. `dmidecode` reads the raw DMI table, which only root may open,
 so the Memory tab's DIMM details need a root run whatever else you grant. And MCE
-detection shells out to `dmesg`: where `kernel.dmesg_restrict` is 1, a non-root run reads
-nothing and reports no kernel errors, so the sysctl below is part of device access, not an
-extra. Without access the status bar warns and unavailable data shows "N/A" rather than
+detection reads `dmesg`, or the kernel journal where `kernel.dmesg_restrict` is 1: that
+needs membership of `adm` or `systemd-journal`. With neither, no kernel error can be seen,
+so add yourself to `adm` and log in again, or set the sysctl under
+[Grant it to your user by hand](#grant-it-to-your-user-by-hand-no-sudo). Without access the status bar warns and unavailable data shows "N/A" rather than
 stale values.
 
 ### One-time setup from inside the app (recommended)
@@ -182,6 +253,11 @@ dialog, as does **Set up hardware access** in the status bar. The dialog lists w
 grants and why; **Set up** asks for the administrator password once (pkexec), **Not now**
 stays read-only. The same from a terminal: `corecycler access`, `corecycler access setup`,
 `corecycler access remove`.
+
+**Going back to an older ZenWatt:** choose **Remove setup** (or run `corecycler access remove`) *before* you
+switch, then set up again in the older one. Versions before 2026-12-26 offer their own older helper as an
+update, which undoes later protections and can leave boot services behind. Remove setup also removes ZenWatt's boot
+services, so turn on what you used at boot again afterwards.
 
 The setup installs:
 
@@ -196,13 +272,13 @@ Each helper program does one class of work and has its own polkit action:
 
 | Program | Does | Password |
 |---|---|---|
-| `zenwatt-hw` | SMU commands from a fixed list (Curve Optimizer, PPT/TDC/EDC, scalar, boost limit) with range checks per CPU generation; reads the core-fuse SMN addresses only; zensmu writes within its safe limits; the OS power mode; the iGPU re-check target (`/run/corecycler/igpu-target`: a clock in range or `auto`, nothing else) | none for group `zenwatt`, in any session |
-| `zenwatt-extreme` | zensmu writes with `--allow-extreme` | administrator, every time (one apply asks once) |
+| `zenwatt-hw` | SMU commands from a fixed list (Curve Optimizer, PPT/TDC/EDC, scalar, boost limit) with range checks per CPU generation; reads the core-fuse SMN addresses only; zensmu writes within its safe limits; the OS power mode; the iGPU re-check target (`/run/corecycler/igpu-target`: a clock in range, `auto`, `pause` or `resume`, nothing else) | none for group `zenwatt`, in any session |
+| `zenwatt-extreme` | zensmu writes and boot profiles with `--allow-extreme`; boot Curve Optimizer values below -35 | administrator, every time (one apply asks once) |
 | `zenwatt-admin` | boot services, the zensmu boot profile, setup and undo | administrator (kept for a few minutes) |
 
 Group `zenwatt` gets write access (owner stays root) to `cpuN/cpufreq/scaling_max_freq`,
-`cpuN/online` (the workload profile's Cores option) and, on amdgpu, `pp_od_clk_voltage` and
-`power_dpm_force_performance_level`. The SMU mailbox (`smu_args`, `rsmu_cmd`, `mp1_smu_cmd`,
+`cpuN/online` (the workload profile's Cores option) and, for the AMD graphics inside the processor only,
+`pp_od_clk_voltage` and `power_dpm_force_performance_level`. A separate graphics card gets none of this. The SMU mailbox (`smu_args`, `rsmu_cmd`, `mp1_smu_cmd`,
 `hsmp_smu_cmd`) and `smn` stay root-only: every SMU command goes through `zenwatt-hw`, so a
 program running as you can send only the listed commands with in-range values. `smt/control`
 stays root-only (SMT off switches the sibling threads off one by one) and so does the RAPL
@@ -227,15 +303,15 @@ The hardware action is open to group `zenwatt` in any session, local, remote or 
 group member can always start a process outside a seat (`systemd-run --user`, a service), so
 a session check would not be a boundary. The group itself is the boundary.
 
-Not covered: `/dev/cpu/*/msr` needs `CAP_SYS_RAWIO` in the kernel, not file permissions,
-so clock-stretch and per-core MSR power stay root-only; `dmidecode` stays root-only. MCE
+Still only for root: clock stretch and power per core (`/dev/cpu/*/msr`, for which the kernel
+asks for `CAP_SYS_RAWIO` whatever the file permissions), and `dmidecode`. MCE
 detection falls back from `dmesg` to the kernel journal (groups `adm`/`systemd-journal`).
 
 Security: any program running as you can then change CPU power and voltage settings within
 the helper's limits, like with other tuning tools.
 
 Group membership starts at the next login; the app offers to restart itself with `sg
-zenwatt` to use it at once. **Remove setup** in the same dialog undoes everything (rules,
+zenwatt` to use it at once. **Remove setup** in the same dialog undoes everything (boot services, rules,
 helper, permissions back to root, your group membership; the group is deleted only if the
 setup created it and nobody else is in it).
 
@@ -249,21 +325,19 @@ A launcher without sudo (`corecycler access launcher APP_DIR PYTHON` prints one)
 
 ```bash
 #!/bin/bash
-APP="$HOME/code/linux-corecycler/builds/stable"
-PY="$HOME/code/linux-corecycler/.venv/bin/python"
+APP="$HOME/zenwatt"
+PY="$HOME/zenwatt/.venv/bin/python"
 if [ -z "${ZENWATT_SG:-}" ] && command -v sg >/dev/null && ! id -nG | tr ' ' '\n' | grep -qx zenwatt \
    && getent group zenwatt | cut -d: -f4 | tr ',' '\n' | grep -qx "$(id -un)"; then
   export ZENWATT_SG=1
   exec sg zenwatt -c "$(printf '%q ' "$0" "$@")"
 fi
-cd "$APP" && exec env CORECYCLER_TRUST_CO_WRITES=1 QT_QPA_PLATFORM="xcb;wayland" \
-  CORECYCLER_Y_CRUNCHER_BIN="$HOME/apps/y-cruncher/y-cruncher" \
-  PYTHONPATH="$APP/src" "$PY" src/corecycler/main.py "$@"
+cd "$APP" && exec env PYTHONPATH="$APP/src" "$PY" src/corecycler/main.py "$@"
 ```
 
 Running as root (the old `sudo` launcher) keeps working unchanged. The password-free panic
 sudoers rule (`/etc/sudoers.d/corecycler-panic`) is legacy and can only be installed from a
-root run: it lets your user run the app's own Python as root. With the setup a shortcut can
+root run, when only root can change the app and its Python. With the setup a shortcut can
 run `corecycler panic` as you instead.
 
 ### Grant it to your user by hand (no sudo)
@@ -283,6 +357,9 @@ echo 'kernel.dmesg_restrict = 0' | sudo tee /etc/sysctl.d/99-corecycler-dmesg.co
 sudo sysctl --system && sudo udevadm control --reload && sudo modprobe msr
 ```
 
+The MSR rule alone does not give clock stretch or per-core power: the kernel still refuses
+those reads to a program that does not run as root.
+
 Then the SMU permissions oneshot, which is under
 [ryzen_smu kernel module](#ryzen_smu-kernel-module) because it has to be ordered after the
 module loads. Log out and back in for the group to take effect.
@@ -299,7 +376,8 @@ Running as root is supported: all persistent state (the history database at
 `~/.config/corecycler/`) always resolves to the INVOKING user, so root and
 non-root runs share one database, and files a root run creates are handed back
 to the user. History that an older version wrote to `/root` is adopted into
-the user database once at startup (the source is renamed `*.adopted`). The
+the user database once at startup under `sudo` (the source is renamed `*.adopted`;
+if it does not work, a note says why and the source stays where it is). The
 graphical session handshake (Wayland socket / X11 authority) and the desktop's
 appearance are derived from the invoking user's session automatically -- the
 appearance read-only, so nothing is written into their configuration; when no
@@ -327,7 +405,7 @@ None are required for basic stress testing; each unlocks more functionality.
 |---|---|---|---|
 | `msr` | In-tree | `/dev/cpu/N/msr` for APERF/MPERF and per-core RAPL | Clock stretch, per-core power |
 | `ryzen_smu` | Out-of-tree | SMU sysfs for CO read/write, PBO limits, PM table | Curve Optimizer tab, Auto-Tuner |
-| `zenpower` / `zenpower5` | Out-of-tree | Richer AMD hwmon (SVI2/SVI3 voltage, RAPL) than k10temp | Better voltage/power monitoring |
+| `zenpower` / `zenpower5` | Out-of-tree | Richer AMD hwmon than k10temp: package power, and SVI2 voltage on Zen 1-4 (no voltage on Zen 5) | Better voltage/power monitoring |
 | `nct6683` / `nct6775` | In-tree | Nuvoton Super I/O (Vcore via label scan) | Motherboard Vcore on Zen 5 |
 | `it87` | Out-of-tree | ITE Super I/O | Motherboard Vcore on Gigabyte boards |
 | `spd5118` + `i2c_dev` | In-tree | DDR5 DIMM temperature via the SPD hub | Live DIMM temperatures |
@@ -394,8 +472,8 @@ without asking.
 ## ryzen_smu kernel module
 
 Required for the Curve Optimizer tab and Auto-Tuner; not for stress testing. The
-[amkillam fork](https://github.com/amkillam/ryzen_smu) supports Zen 1 through Zen 5. On
-NixOS the module handles it when `ryzenSmu = true` (default). On other distros:
+[amkillam fork](https://github.com/amkillam/ryzen_smu) supports Zen 1 through Zen 5; Curve Optimizer itself needs Zen 3 or
+newer. On NixOS the module handles it when `ryzenSmu = true` (default). On other distros:
 
 ```bash
 git clone https://github.com/amkillam/ryzen_smu.git

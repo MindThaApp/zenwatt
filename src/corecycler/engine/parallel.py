@@ -7,7 +7,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING
 
-from corecycler.config.paths import resolve_work_dir
+from corecycler.config.paths import mkdir_for_user, resolve_work_dir
 from corecycler.engine.backends.base import StressResult
 from corecycler.engine.detector import ErrorDetector, MCEEvent
 from corecycler.engine.execution import Lane, Supervisor, ThermalWatch
@@ -57,7 +57,7 @@ class ParallelStress:
         self._stop_event.clear()
         self.observed_mce = []
         self.detector.reset()
-        self.work_dir.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(self.work_dir)
 
         cores = sorted(self.config.cores_to_test or self.topology.cores.keys())
         lanes: list[Lane] = []

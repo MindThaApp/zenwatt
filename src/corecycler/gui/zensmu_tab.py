@@ -10,12 +10,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import subprocess
 import tempfile
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -27,19 +28,23 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from corecycler import service as svc
+from corecycler.access.leftovers import ZENSMU_UNITS, unit_on
 from corecycler.config.paths import user_home
 from corecycler.config.settings import load_settings
+from corecycler.engine.execution import _suspended_seconds
 from corecycler.engine.freq_cap import FreqCapper
 from corecycler.gui import access_dialog
 from corecycler.gui.style import theme
 from corecycler.gui.widgets import limit_hint
 from corecycler.gui.widgets.fit import page_layout
-from corecycler.power import fmax_floor, os_power_mode, power_writes, stock_values, zenwatt_profile
+from corecycler.power import cpu_online, fmax_floor, os_power_mode, power_writes, stock_values, zenwatt_profile
 from corecycler.power.boot_profile import (
     HELPER_TOO_OLD,
     BootProfile,
@@ -47,7 +52,7 @@ from corecycler.power.boot_profile import (
     co_skip_note,
     summary_text,
 )
-from corecycler.power.igpu_boot import BootStatus, IgpuBoot, enforced_text
+from corecycler.power.igpu_boot import CARD_REFUSALS, BootStatus, IgpuBoot, enforced_text
 from corecycler.power.igpu_clock import IgpuClock, IgpuClockState
 from corecycler.power.limits_ranges import FMAX_MAX_MHZ, FMAX_MIN_MHZ, WATTS_MAX, WATTS_MIN
 from corecycler.power.zensmu import (
@@ -67,6 +72,8 @@ from corecycler.power.zensmu import (
     shaper_set_args,
 )
 from corecycler.profiles import board_defaults, store
+from corecycler.smu.driver import clear_shadow_file, forget_shadow_file, mark_co_unknown
+from corecycler.tuner.cores_before import CoresBefore, CoresReset, is_dry
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -75,9 +82,14 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+NOT_NOTED = (
+    "ZenWatt could not save this choice (is the disk full?). After sleep, earlier core values or those of the boot "
+    "profile may be set again, until you restart the PC."
+)
+UNKNOWN = "The core values set now cannot be read, so ZenWatt does not send them again after sleep."
 _BOOT_NOTE = (
-    "This applies at every boot. If the tune crashes during boot, zensmu's boot-loop crash guard "
-    "blocks auto-apply on the next boot until you clear it (zensmu profile clear-guard)."
+    "This applies at every boot. If the PC crashes while it starts, ZenSMU does not set these values at the next "
+    "boot, until you clear its crash guard (zensmu profile clear-guard)."
 )
 _NOT_SUPPORTED = " (not supported on this CPU)"
 _CO_READONLY_TIP = "Read-only. Set per-core values in the Curve Optimizer tab so automatic re-apply keeps them."
@@ -91,14 +103,14 @@ _APU_FIELDS = (
         WATTS_MIN,
         WATTS_MAX,
         " W",
-        "Long-term sustained APU power limit averaged over the STAPM window.",
+        "Long-term average power limit for the whole processor, its graphics included.",
     ),
     ("stapm_time", "STAPM time", 1, 3600, " s", "Window over which APU power averages down toward the STAPM limit."),
     ("slow", "Slow PPT", WATTS_MIN, WATTS_MAX, " W", "Medium-duration limit bridging the Fast burst and STAPM."),
     ("slow_time", "Slow PPT time", 1, 3600, " s", "Window governing Slow PPT averaging before it settles."),
     ("fast", "Fast PPT", WATTS_MIN, WATTS_MAX, " W", "Short-burst power ceiling for transient CPU and iGPU boost."),
     ("apu_slow", "APU Slow PPT", 1, 300, " W", "Slow PPT cap dedicated to the APU package."),
-    ("tdc_soc", "SoC TDC", 1, 300, " A", "Sustained VDDCR_SoC current ceiling (memory controller and fabric)."),
+    ("tdc_soc", "SoC TDC", 1, 300, " A", "Sustained SoC current limit (memory controller and chip links)."),
     ("edc_soc", "SoC EDC", 1, 500, " A", "Peak transient VDDCR_SoC current ceiling."),
     ("apu_skin", "APU skin temp", 20, 120, " C", "APU skin temperature limit capping chassis surface heat."),
     (
@@ -115,7 +127,7 @@ _PBO_FIELDS = (
     ("tdc", "TDC", 1, 600, " A", "Sustained VRM current ceiling.", "pbo_limits"),
     ("edc", "EDC", 1, 800, " A", "Peak transient VRM current ceiling.", "pbo_limits"),
     ("tctl", "Tctl max", 40, 115, " C", "Maximum junction temperature before throttling.", "pbo_limits"),
-    ("scalar", "Scalar", 1, 10, "x", "Boost voltage-duration multiplier (1x is stock).", "pbo_scalar"),
+    ("scalar", "Scalar", 1, 10, "x", "How long the CPU may hold a high boost voltage (1x is stock).", "pbo_scalar"),
     ("fmax", "Fmax", FMAX_MIN_MHZ, FMAX_MAX_MHZ, " MHz", "Maximum boost clock ceiling.", "fmax_boost_limit"),
 )
 
@@ -158,19 +170,39 @@ def _load_remembered() -> dict:
     return {k: v for k, v in data.items() if k in ("apu", "pbo") and isinstance(v, dict)}
 
 
+def _set_at() -> dict[str, dict]:
+    """Per group and key: how long the PC had slept in all when the value was set."""
+    try:
+        at = json.loads(_remembered_path().read_text(encoding="utf-8"))["asleep"]
+        return {g: dict(v) for g, v in at.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _before_sleep(group: str) -> set[str]:
+    """The remembered values set before the PC last slept: sleep may have reset them."""
+    at, now = _set_at().get(group, {}), _suspended_seconds()
+    return {
+        k for k in _load_remembered().get(group, {}) if not isinstance(at.get(k), int | float) or now - at[k] > 1
+    }
+
+
 def _remember(group: str, values: dict) -> None:
     """Add values the firmware accepted; firmware resets them at reboot, so they are keyed by boot."""
     values = {k: v for k, v in values.items() if v is not None}
     if not values:
         return
-    from corecycler.config.paths import atomic_write
+    from corecycler.config.paths import atomic_write, mkdir_for_user
 
     data = _load_remembered()
+    asleep = _set_at() if data else {}
     data.setdefault(group, {}).update(values)
+    data["asleep"] = asleep
+    asleep.setdefault(group, {}).update(dict.fromkeys(values, _suspended_seconds()))
     data["boot_id"] = _boot_id()
     path = _remembered_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_for_user(path.parent)
         atomic_write(path, json.dumps(data, indent=2, sort_keys=True))
     except OSError as e:
         log.info("ZenSMU values not remembered: %s", e)
@@ -194,9 +226,33 @@ def _extras_text(extras: zenwatt_profile.Extras) -> str:
             if not extras.igpu_set
             else (f", iGPU max clock {igpu} MHz" if igpu else ", iGPU clock automatic")
         )
-        + (f", OS power mode {os_power_mode.LABELS[extras.os_power_mode]}" if extras.os_power_mode else "")
         + (f", {len(extras.core_max_mhz)} per-core clock limit(s)" if extras.core_max_mhz else "")
     )
+
+
+def _after_sleep_text(units: bool, per_core_co: bool) -> str:
+    """What ZenWatt sets again after sleep with this boot profile, or ""."""
+    if not units:
+        return ""
+    what = "the CPU clock limits" + (" and per-core Curve Optimizer" if per_core_co else "")
+    return (
+        f"After sleep, ZenWatt sets {what} from before the sleep again, "
+        "also when you applied another profile since the start."
+    )
+
+
+def _not_at_boot_text(path: Path, extras: zenwatt_profile.Extras) -> str:
+    """The settings of this profile that only Apply sets, or ""."""
+    left = [f"OS power mode {os_power_mode.LABELS[extras.os_power_mode]}"] if extras.os_power_mode else []
+    try:
+        cores = json.loads(zenwatt_profile.sidecar_path(path).read_text(encoding="utf-8")).get("cores")
+    except (OSError, ValueError):
+        cores = None
+    if cores in cpu_online.MODES and cores != "all":
+        left.append(f"Cores {cpu_online.MODE_LABELS[cores]}")
+    if not left:
+        return ""
+    return f"Not set at boot: {' and '.join(left)}. Only Apply sets {'it' if len(left) == 1 else 'them'}."
 
 
 class _Spin(QDoubleSpinBox):
@@ -253,7 +309,7 @@ class _Spin(QDoubleSpinBox):
 def _fill_button(label: str, spin: QAbstractSpinBox) -> QPushButton:
     btn = QPushButton(label)
     btn.setFlat(True)
-    btn.setMaximumWidth(56)
+    btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)  # as wide as its word
     btn.setEnabled(False)
     btn.clicked.connect(lambda: _fill(btn, spin))
     return btn
@@ -325,6 +381,7 @@ class ZenSmuTab(QWidget):
     _sample = Signal(object)
     _slow = Signal(object)
     _caps_ready = Signal()
+    cores_changed = Signal()  # the core values, or the record of a run's, may be others now
 
     def __init__(
         self,
@@ -407,10 +464,6 @@ class ZenSmuTab(QWidget):
         summary = QHBoxLayout()
         self._boot_summary = QLabel("At boot: unknown")
         self._boot_summary.setWordWrap(True)
-        self._boot_summary.setToolTip(
-            "What ZenWatt applies at every boot and after sleep. It all comes from the profile used at boot "
-            "(Profiles > Use at boot); the iGPU re-check is the corecycler-igpu-clock-check timer."
-        )
         summary.addWidget(self._boot_summary, stretch=1)
         self._igpu_check = QSpinBox()
         self._igpu_check.setRange(0, 1440)
@@ -443,11 +496,10 @@ class ZenSmuTab(QWidget):
         self._igpu_enforced_lbl = QLabel("")
         self._igpu_enforced_lbl.setWordWrap(True)
         self._igpu_enforced_lbl.setToolTip(
-            "At boot the enforced iGPU cap is the boot profile's (/etc/corecycler/igpu-clock.conf). Apply, "
-            "Save & apply and auto-switch make it the applied profile's cap until the next reboot "
-            "(Automatic resets it, Not set leaves it; Try now pauses the re-check until the next Apply). "
-            "systemd applies it after sleep, and the corecycler-igpu-clock-check timer puts it back whenever "
-            "the live iGPU clock differs."
+            "At boot, the boot profile sets the iGPU clock limit. Applying a profile, also by auto-switch, replaces it "
+            "until the next restart: Automatic removes the limit, Not set leaves it as it is. The limit is set again "
+            "after sleep, and by a timed re-check (corecycler-igpu-clock-check) when the clock has changed. Try now "
+            "pauses that re-check until your next Apply."
         )
         outer.addWidget(self._igpu_enforced_lbl)
         self._live_igpu: int | None = None
@@ -470,8 +522,8 @@ class ZenSmuTab(QWidget):
         bottom = QHBoxLayout()
         self._extreme = QCheckBox("Allow extreme values")
         self._extreme.setToolTip(
-            "Let values past zensmu's conservative soft limits through (--allow-extreme). While checked, every "
-            "write asks for the admin password; STAPM, Slow and Fast above 100 W are allowed even when it is off."
+            "Allow values beyond ZenSMU's safe limits. While checked, every change asks for the admin password. "
+            "STAPM, Slow and Fast above 100 W are allowed even when this is off."
         )
         bottom.addWidget(self._extreme)
         self._status = QLabel("")
@@ -480,7 +532,7 @@ class ZenSmuTab(QWidget):
         outer.addLayout(bottom)
 
     def _build_panic_shortcut(self) -> None:
-        from corecycler.panic_shortcut import PanicSudoers
+        from corecycler.panic_shortcut import PanicSudoers, unsafe_rule
 
         box = QGroupBox("Panic shortcut")
         v = QVBoxLayout(box)
@@ -493,11 +545,15 @@ class ZenSmuTab(QWidget):
         self._panic_chk.setChecked(self._panic_sudoers.installed())
         self._panic_chk.toggled.connect(self._toggle_panic_shortcut)
         v.addWidget(self._panic_chk)
+        if warning := unsafe_rule(self._panic_sudoers):
+            self._panic_warning = QLabel(warning)
+            self._panic_warning.setWordWrap(True)
+            self._panic_warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v.addWidget(self._panic_warning)
         self._body.addWidget(box)
 
     def _toggle_panic_shortcut(self, checked: bool) -> None:
         from corecycler import panic_shortcut as ps
-        from corecycler.config.paths import invoking_uid
 
         def revert() -> None:
             self._panic_chk.blockSignals(True)
@@ -509,20 +565,20 @@ class ZenSmuTab(QWidget):
             self._say(msg)
             if not ok:
                 revert()
+            elif hasattr(self, "_panic_warning"):
+                self._panic_warning.hide()
             return
         user = ps.invoking_user()
         cmd = " ".join(ps.panic_command())
-        risky = ps.writable_by_user(ps.panic_command()[0], invoking_uid())
+        if found := ps.changeable_path(ps.panic_command()[0]):
+            revert()
+            self._say(ps.refusal(found))
+            return
         text = (
             f"This adds /etc/sudoers.d/corecycler-panic, which lets the user {user} run exactly this "
             f"command as root without a password:\n\n{cmd}\n\nNothing else is allowed. "
             "The file is checked with visudo before it is put in place."
         )
-        if risky:
-            text += (
-                f"\n\nNote: {', '.join(risky)} can be changed by {user}, so code placed there would run as "
-                "root through this rule."
-            )
         if QMessageBox.question(self, "Panic shortcut", text + "\n\nAdd it?") != QMessageBox.StandardButton.Yes:
             revert()
             return
@@ -554,7 +610,7 @@ class ZenSmuTab(QWidget):
         row = self._workload_panel.boot_row
         self._prof_boot_btn = self._button(
             "Use at boot",
-            "Apply the selected profile at every boot and after sleep: makes it ZenSMU's active profile "
+            "Apply the selected profile at every boot: makes it ZenSMU's active profile "
             "(/etc/zensmu/active.toml), sets the iGPU startup cap and the CPU clock limit from it. Replaces "
             "any startup cap or boot profile set before.",
             self._use_at_boot,
@@ -562,8 +618,8 @@ class ZenSmuTab(QWidget):
         )
         self._prof_noboot_btn = self._button(
             "Stop at boot",
-            "Apply nothing at boot: disables zensmu-apply.service, the iGPU startup cap and the CPU clock limit "
-            "service. The profile files stay.",
+            "Apply nothing at boot: disables ZenSMU's boot services, the iGPU startup cap and the service that sets "
+            "CPU clock limits and Curve Optimizer values. The profile files stay.",
             self._stop_at_boot,
             row,
         )
@@ -630,6 +686,7 @@ class ZenSmuTab(QWidget):
         from corecycler.gui.co_effect_dialog import CoEffectDialog
 
         CoEffectDialog(self).exec()
+        self.cores_changed.emit()  # it may have ended without putting the values back
 
     def _show_igpu_clock(self, st: IgpuClockState | None, heal: bool = False) -> None:
         """Show the live iGPU clock in the profile editor; with ``heal``, put a
@@ -687,7 +744,15 @@ class ZenSmuTab(QWidget):
 
     def _show_boot_summary(self) -> None:
         note = co_skip_note(self._boot_prof, self._last_persist)
-        self._boot_summary.setText(summary_text(self._boot_prof, self._boot, self._zensmu_on, note))
+        units = self._boot_prof.name is not None and self._boot_profile.has_units()
+        prof = self._boot_prof if units else self._boot_prof._replace(cpu_mhz=None, core_mhz=None, core_co=None)
+        self._boot_summary.setText(summary_text(prof, self._boot, self._zensmu_on, note))
+        again = _after_sleep_text(units, bool(self._boot_prof.core_co))
+        self._boot_summary.setToolTip(
+            "What ZenWatt applies at every boot. It all comes from the profile used at boot (Profiles > Use at boot). "
+            + (again + " " if again else "")
+            + "The iGPU re-check is the corecycler-igpu-clock-check timer."
+        )
         self._summary_stop_btn.setEnabled(bool(self._boot.enabled and self._boot.check_minutes))
 
     def _goto_boot(self) -> None:
@@ -710,6 +775,8 @@ class ZenSmuTab(QWidget):
             return
         ok, msg = self._igpu_boot.enable(boot.mhz, 0)
         self._say(msg)
+        if msg in CARD_REFUSALS:
+            access_dialog.offer_update(self, "Stop re-applying", msg, "change a boot service")
         if ok:
             self._boot = boot._replace(check_minutes=0)
             self._igpu_check.setValue(0)
@@ -754,6 +821,13 @@ class ZenSmuTab(QWidget):
         self._sh_reset_btn = self._button("Reset", "Reset every tier to 0 (shaper reset).", self._reset_shaper, row2)
         row2.addStretch()
         v.addLayout(row2)
+        note = QLabel(
+            "These margins reset when the PC sleeps or restarts, unless ZenSMU's boot service sets them again."
+        )
+        note.setWordWrap(True)
+        note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        note.setStyleSheet(f"color: {theme.COLOR_MUTED};")
+        v.addWidget(note)
 
     def _build_persist(self) -> None:
         box, v = self._group("Persistence")
@@ -788,7 +862,7 @@ class ZenSmuTab(QWidget):
         self._groups["undo"] = box
         row = QHBoxLayout()
         self._rollback_btn = self._button(
-            "Rollback", "Restore the SMU state from before the last change.", self._rollback, row
+            "Rollback", "Restore the state from before the last change made through ZenSMU.", self._rollback, row
         )
         self._reset_btn = self._button(
             "Reset to boot", "Restore the boot-time baseline snapshot.", self._reset_boot, row
@@ -816,6 +890,9 @@ class ZenSmuTab(QWidget):
         ok = self._zen.available()
         self._caps = caps
         self._missing.setVisible(not ok)
+        if not ok:  # the slow readings need ZenSMU; what ZenWatt itself sets at boot does not
+            self._boot_prof = self._boot_profile.status()
+            self._show_igpu_boot(self._igpu_boot.status())
 
         def gate(key: str, supported: bool) -> None:
             box = self._groups[key]
@@ -970,8 +1047,16 @@ class ZenSmuTab(QWidget):
     def _say(self, msg: str) -> None:
         self._status.setText(msg)
 
-    def _run_confirmed(self, title: str, args: list[str], extra: str = "", refresh_telemetry: bool = True) -> bool:
-        """Preview with zensmu --dry-run, confirm with the user, then write."""
+    def _run_confirmed(
+        self,
+        title: str,
+        args: list[str],
+        extra: str = "",
+        refresh_telemetry: bool = True,
+        cores: Callable[[], str] | None = None,
+    ) -> bool:
+        """Preview with zensmu --dry-run, confirm with the user, then write. ``cores``: the write
+        changes the core values; called after it, before anything else can set them, for a text to add."""
         if not access_dialog.ensure_access(self, "change hardware settings"):
             return False
         extreme = self._extreme.isChecked()
@@ -983,12 +1068,25 @@ class ZenSmuTab(QWidget):
         answer = QMessageBox.question(self, title, text)
         if answer != QMessageBox.StandardButton.Yes:
             return False
-        ok, msg = self._zen.run_write(args, allow_extreme=extreme)
-        self._say(msg or ("Done" if ok else "Failed"))
+        lock = None
+        if cores is not None:
+            lock, why = svc.lock_for_a_write()
+            if why:
+                self._say(f"Nothing was changed. {why}")
+                return False
+        try:
+            ok, msg = self._zen.run_write(args, allow_extreme=extreme)
+            note = cores() if ok and cores is not None and not is_dry(self._zen) else ""
+        finally:
+            if lock is not None:
+                lock.unlock()
+        self._say(" ".join(x for x in (msg or ("Done" if ok else "Failed"), note) if x))
         if ok:
             if refresh_telemetry:
                 self._poll()
             self._refresh_slow()
+        if cores is not None:
+            self.cores_changed.emit()
         return ok
 
     def _clock_capper(self) -> FreqCapper:
@@ -1082,26 +1180,31 @@ class ZenSmuTab(QWidget):
         if not ok:
             self._say(plan)
             return
-        text = f"Use {path.stem} at every boot and after sleep?\n\n"
+        text = f"Use {path.stem} at every boot?\n\n"
         if extras is None:
             text += (
                 "Warning: this profile has no ZenWatt settings file, so it sets no CPU clock limit and "
                 "leaves the iGPU startup cap as it is.\n\n"
             )
         else:
-            text += f"From its ZenWatt settings: {_extras_text(extras)}, kept at boot and after sleep.\n\n"
+            text += f"From its ZenWatt settings: {_extras_text(extras)}, set at every boot.\n\n"
+            if not_set := _not_at_boot_text(path, extras):
+                text += not_set + "\n\n"
         if co:
             text += (
-                f"Its per-core Curve Optimizer ({len(co)} cores) is applied at boot and after sleep by this app's "
+                f"Its per-core Curve Optimizer ({len(co)} cores) is applied at boot by this app's "
                 "own SMU driver, not by ZenSMU.\n\n"
             )
         if stock_panel is not None:
             text += (
                 "Stock at boot makes no power writes: this PC's firmware default stays in force. "
-                "It resets only the clock limit, Curve Optimizer, iGPU cap and OS power mode.\n\n"
+                "It resets only the clock limit, Curve Optimizer and iGPU cap.\n\n"
             )
         if self._boot_prof.name and self._boot_prof.name != path.stem:
             text += f"Replaces the boot profile {self._boot_prof.name}.\n\n"
+        clocks = extras is not None and (extras.cpu_clock_limit_mhz is not None or bool(extras.core_max_mhz))
+        if again := _after_sleep_text(clocks or bool(co) or zenwatt_profile.sets_cpu_co(path), bool(co)):
+            text += again + "\n\n"
         igpu_conf = " /etc/corecycler/igpu-clock.conf," if extras is not None and extras.igpu_set else ""
         text += (
             f"Writes /etc/zensmu/active.toml, /etc/corecycler/boot-profile.conf,{igpu_conf} "
@@ -1140,45 +1243,44 @@ class ZenSmuTab(QWidget):
                 smu=smu,
                 allow_extreme=past is not None,
             )
-            if res.failed and res.failed[1] == HELPER_TOO_OLD:
-                self._offer_access_update(HELPER_TOO_OLD)
+            if res.failed and res.failed[1] in (HELPER_TOO_OLD, *CARD_REFUSALS):
+                self._say(res.failed[1])
+                access_dialog.offer_update(self, "Use at boot", res.failed[1], "use this profile at boot")
                 return False
             self._say(res.message())
             self._boot = self._igpu_boot.status()
             self._drift_off = False
             self._refresh_slow()
+            if res.needs_access:
+                left = "The earlier boot settings could not be put back with the hardware access that is installed."
+                access_dialog.offer_update(self, "Use at boot", left, "use a profile at boot")
             return res.ok
 
         self._guarded(write, new_fmax=new_fmax, new_igpu=extras.igpu_max_mhz if extras else None)
-
-    def _offer_access_update(self, text: str) -> None:
-        """Say why, and offer the hardware access update (its own dialog installs it)."""
-        self._say(text)
-        ask = QMessageBox.question(self, "Use at boot", f"{text}\n\nOpen hardware access to install the update?")
-        if ask == QMessageBox.StandardButton.Yes:
-            from corecycler import access
-
-            access_dialog.AccessSetupDialog(access.detect(), "use per-core limits at boot", self).exec()
 
     def _stop_at_boot(self) -> None:
         if not access_dialog.ensure_access(self, "change boot services"):
             return
         text = (
-            "Apply nothing at boot?\n\nDisables zensmu-apply.service and removes the iGPU startup cap and the "
-            "CPU clock limit service. The profile files and the live settings stay."
+            "Apply nothing at boot?\n\nThis turns off everything ZenWatt and ZenSMU set at boot: power settings, the "
+            "iGPU clock limit, CPU clock limits and Curve Optimizer values. Your profiles and the settings in force "
+            "now stay.\n\nAutomatic profile switching and Continue automatically after a crash have their own "
+            "switches and stay as they are."
         )
         if QMessageBox.question(self, "Stop at boot", text) != QMessageBox.StandardButton.Yes:
             return
-        res = zenwatt_profile.run_steps_batched(
-            [
-                ("ZenSMU boot service off", lambda: self._zen.run_write(list(PERSIST_ACTIONS["disable"]))),
-                ("iGPU startup cap off", self._igpu_boot.disable),
-                ("CPU clock limit at boot off", self._boot_profile.disable),
-            ],
-            unbatched=("ZenSMU boot service off",),
-        )
-        self._say(res.message())
-        self._boot = self._igpu_boot.status()
+        ok, text = zenwatt_profile.stop_boot(self._zen, self._igpu_boot, self._boot_profile)
+        if self._workload_panel.switches_by_itself():
+            text += "\nSwitch profiles automatically is still on: it applies its profile when ZenWatt is open."
+        self._say(text)
+        self._boot, self._boot_prof = self._igpu_boot.status(), self._boot_profile.status()
+        if ok:
+            self._zensmu_on = False
+        elif not self._zen.available():  # its own status cannot be read any more
+            self._zensmu_on = unit_on(ZENSMU_UNITS[0], subprocess.run)
+        self._show_boot_summary()
+        if not ok:
+            QMessageBox.warning(self, "Stop at boot", text)
         self._refresh_slow()
 
     def _boot_source(self) -> str | None:
@@ -1195,17 +1297,74 @@ class ZenSmuTab(QWidget):
         )
 
     def _rollback(self) -> None:
-        if self._run_confirmed("Rollback", ROLLBACK, "Restores the state saved before the last change."):
+        text = (
+            "Restores the state from before the last change made through ZenSMU. This can also replace core values "
+            "that were set since then on another page."
+        )
+        if self._run_confirmed("Rollback", ROLLBACK, text, cores=self._cores_rolled_back):
             self._lift_fmax_limit(reset=False)
 
     def _reset_boot(self) -> None:
-        if self._run_confirmed("Reset to boot baseline", RESET_BASELINE, "Restores the boot-time snapshot."):
+        text = "Restores the boot-time snapshot."
+        if self._run_confirmed("Reset to boot baseline", RESET_BASELINE, text, cores=self._cores_at_boot_values):
             self._lift_fmax_limit(reset=True)
 
     def _reset_stock(self) -> None:
         text = "Reverts CO, Shaper, scalar, PBO and APU limits to factory."
-        if self._run_confirmed("Reset to stock", RESET_STOCK, text):
+        if self._run_confirmed("Reset to stock", RESET_STOCK, text, cores=self._cores_at_stock):
             self._lift_fmax_limit(reset=True)
+
+    def _cores_at_stock(self) -> str:
+        """The user's own choice now: nothing from before is sent or offered again."""
+        CoresReset().keep()
+        gone, note = (True, "") if clear_shadow_file() else self._forget()
+        if gone and not CoresBefore().zeroed():
+            return NOT_NOTED
+        return note
+
+    def _cores_at_boot_values(self) -> str:
+        CoresReset().keep()
+        now, note = self._note_live()
+        if now is not None and not CoresBefore().zeroed(now=now):
+            return NOT_NOTED
+        return note
+
+    def _cores_rolled_back(self) -> str:
+        """The state from before the last change can hold what a killed run tested."""
+        CoresReset().bring_back()
+        now, note = self._note_live()
+        if note == UNKNOWN and not CoresBefore().unknown():
+            return NOT_NOTED
+        return note
+
+    def _note_live(self) -> tuple[dict[int, int] | None, str]:
+        """ZenSMU set the cores: note what they hold ({}: it cannot be read; None: the old
+        values could not be removed either), and what to say about it."""
+        smu = self._smu() if self._smu is not None else None
+        if smu is not None and smu.trust_writes is not True and not is_dry(smu):
+            noted = smu.recorded_co()
+            boot = self._boot_profile.status().core_co or {}
+            cores = sorted(set(smu.known_core_ids) or (noted or {}).keys() | CoresBefore().cores() | boot.keys())
+            live = smu.get_co_offsets(cores) if cores else {}
+            if all(type(v) is int for v in live.values()):
+                now = {**(noted or {}), **live}
+                if live or noted is not None:
+                    smu.remember_co(now, live)
+                    if smu.recorded_co() != now:
+                        return live, NOT_NOTED
+                return live, ""
+        gone, note = self._forget()
+        return {} if gone else None, note or UNKNOWN
+
+    def _forget(self) -> tuple[bool, str]:
+        """(the noted values are gone, what to say): nothing from before is sent after sleep."""
+        smu = self._smu() if self._smu is not None else None
+        if smu is not None:
+            smu.forget_values()
+        if mark_co_unknown():
+            return True, ""
+        gone = forget_shadow_file()  # then only the boot profile's values are left to be sent
+        return gone, "" if gone and not self._boot_profile.status().core_co else NOT_NOTED
 
     def closeEvent(self, event) -> None:
         self._timer.stop()

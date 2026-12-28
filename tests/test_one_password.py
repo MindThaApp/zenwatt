@@ -56,7 +56,9 @@ def as_user(monkeypatch):
     """A desktop user with this app's helper installed; files live under a fake root."""
     monkeypatch.setattr(systemd_files.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(systemd_files, "_helper_can_batch", lambda: True)
+    monkeypatch.setattr(systemd_files.SystemdManaged, "helper_too_old", lambda _s: False)
     monkeypatch.setattr(systemd_files.SystemdManaged, "_via_helper", lambda self: not self._dry)
+    monkeypatch.setattr(IgpuBoot, "card_refusal", lambda _s: "")  # else the helper of this PC decides
 
 
 def _installed(root: Path, minutes: int = 5) -> None:
@@ -101,6 +103,23 @@ def test_stop_reapplying_is_one_privileged_call(tmp_path, as_user, qapp):
     assert "CHECK_MINUTES=0" in (tmp_path / h.IGPU_CONF).read_text()
     assert ["disable", "--now", h.IGPU_TIMER] in run.systemctl and ["daemon-reload"] in run.systemctl
     assert tab._boot.check_minutes == 0 and tab._igpu_check.value() == 0
+
+
+def test_stop_reapplying_through_an_old_helper_offers_the_update(tmp_path, as_user, qapp):
+    from corecycler.power.igpu_boot import WRONG_CARD
+
+    boot = MagicMock()
+    boot.enable.return_value = (False, WRONG_CARD)
+    tab = _tab(boot)
+    tab._igpu_clock.read.return_value = None
+    tab._boot = BootStatus(True, 2650, 5)
+    with (
+        patch("corecycler.gui.zensmu_tab.access_dialog.ensure_access", return_value=True),
+        patch("corecycler.gui.zensmu_tab.access_dialog.offer_update") as offer,
+        patch("corecycler.gui.zensmu_tab.QMessageBox.question", return_value=tab_yes()),
+    ):
+        tab._stop_igpu_recheck()
+    assert offer.call_args.args[2] == WRONG_CARD and tab._boot.check_minutes == 5
 
 
 def tab_yes():
@@ -183,6 +202,7 @@ def test_an_older_helper_gets_the_commands_one_by_one(tmp_path, monkeypatch):
     monkeypatch.setattr(systemd_files.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(systemd_files, "_helper_can_batch", lambda: False)
     monkeypatch.setattr(systemd_files.SystemdManaged, "_via_helper", lambda self: True)
+    monkeypatch.setattr(IgpuBoot, "card_refusal", lambda _s: "")
     run = Pkexec(tmp_path)
     IgpuBoot(tmp_path, run).enable(2700, 5)
     assert len(run.privileged()) > 1 and ["pkexec", ADMIN, "batch"] not in run.calls

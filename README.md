@@ -7,14 +7,14 @@ ZenWatt grew out of a fork of linux-corecycler by Daaboulex.
 Not affiliated with or endorsed by AMD. Ryzen is a trademark of Advanced Micro Devices, Inc.
 
 <!-- BEGIN generated:badges -->
-[![CI](https://github.com/Daaboulex/linux-corecycler/actions/workflows/ci.yml/badge.svg)](https://github.com/Daaboulex/linux-corecycler/actions/workflows/ci.yml)
+[![CI](https://github.com/MindThaApp/zenwatt/actions/workflows/ci.yml/badge.svg)](https://github.com/MindThaApp/zenwatt/actions/workflows/ci.yml)
 [![NixOS unstable](https://img.shields.io/badge/NixOS-unstable-78C0E8?logo=nixos&logoColor=white)](https://nixos.org)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 <!-- END generated:badges -->
 
 Per-core CPU stability testing and AMD PBO Curve Optimizer tuning for Linux -- a graphical tool that stress-tests one core at a time at full single-threaded boost, optionally reads and writes per-core Curve Optimizer offsets via the AMD SMU, and includes an **automatic crash-safe tuner** that searches each core's most aggressive stable undervolt for you. A Linux counterpart to [CoreCycler](https://github.com/sp00n/corecycler) (Windows).
 
-> **Status:** actively developed and tested on an **AMD Ryzen 9 9950X3D** (Zen 5, dual-CCD X3D, AM5). Other AMD Ryzen processors (Zen 2-5) should work but are less thoroughly tested; Intel CPUs are supported for stress testing only (no Curve Optimizer). Found a problem on other hardware? [Open an issue](https://github.com/Daaboulex/linux-corecycler/issues) with your CPU model.
+> **Status:** actively developed and tested on an **AMD Ryzen 9 9950X3D** (Zen 5, dual-CCD X3D, AM5). Other AMD Ryzen processors (Zen 2-5) should work but are less thoroughly tested; Intel CPUs are supported for stress testing only (no Curve Optimizer). Found a problem on other hardware? [Open an issue](https://github.com/MindThaApp/zenwatt/issues) with your CPU model.
 
 ## Windows version (beta)
 
@@ -26,12 +26,21 @@ A separate Windows app is in [`windows/`](windows/README.md): it reads the BIOS 
 
 This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-corecycler) adds support for AMD Strix Halo mobile APUs (Ryzen AI Max, e.g. the Ryzen AI Max+ 395) and a number of tuning and usability features. It is developed on a Ryzen AI Max+ 395 mini PC.
 
-> **Pre-release:** these additions have been exercised on one Strix Halo machine but have not yet completed a full end-to-end tuning run there. Use the Panic button (everything back to stock) if anything looks wrong, and remember every CO write resets on reboot.
+> **Pre-release:** these additions have been exercised on one Strix Halo machine but have not yet completed a full end-to-end tuning run there. Use the Panic button (everything back to stock) if anything looks wrong, and remember that a CO write lasts until a reboot, unless a profile is used at boot.
 
 - **Trust CO writes:** Strix Halo firmware does not read Curve Optimizer values back, so an opt-in mode keeps a per-boot record of what was written and re-applies it periodically.
 - **Power & Clocks tab:** one list of profiles holding APU power (STAPM, Slow/Fast PPT), time constants, temperatures, PBO limits, Fmax, iGPU clock and cores through [ZenSMU](https://github.com/brauliobo/zensmu), applied now, tried without saving, or used at boot, with the value in force beside every setting. Power boxes above the board's ceiling turn red and show the maximum, learned from ZenSMU clamp reports.
 - **Auto-switch:** applies a profile per running program.
 - **Auto-Tuner additions:** mixed workloads, clock-speed steps with per-step time and a run-time estimate, per-session power and clock limits, re-test only what changed, resume after abort or crash (also from the History tab), a background service that keeps tuning across a desktop crash, and Panic / Restore last known good buttons.
+- **LACT tab:** live values, power limit, voltage and clock offsets and fan control for the graphics card, through
+  [LACT](https://github.com/ilya-zlobintsev/LACT) if you have it installed. A change goes back by itself unless you
+  click Keep.
+- **Fans tab:** speeds of the CPU and case fans, and a fixed speed or a temperature curve for each, through
+  [CoolerControl](https://gitlab.com/coolercontrol/coolercontrol) if you have it installed. Every curve reaches full
+  speed at 90 °C, and **All fans automatic** gives them back to the BIOS.
+- **Monitor tab:** live values of the cores under test, a power overview, and every sensor with charts, alerts, a
+  report and a desktop widget that can stay on top.
+- **No `sudo`:** ZenWatt starts read-only, and a one-time setup lets it make hardware changes from a fixed list.
 - **iGPU tuning tab:** searches the iGPU Curve Optimizer offset with a GPU load and kernel-log monitor (floor -15 by default; lower only behind an explicit opt-in).
 - **Usability:** live clock, temperature and power on the core under test, per-core tables in two columns, mouse wheel never changes a value unless the box was clicked, and the app gets a normal window title bar under sudo.
 
@@ -40,9 +49,9 @@ This fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-cor
 
 | | |
 |---|---|
-| **Type** | Original project (no upstream) |
+| **Type** | Fork of [Daaboulex/linux-corecycler](https://github.com/Daaboulex/linux-corecycler) |
 | **License** | GPL-3.0-or-later |
-| **Platforms** | Linux (`x86_64`) |
+| **Platforms** | Linux (`x86_64`; `aarch64` without the unfree backends), Windows (`x64`, beta) |
 
 <!-- END generated:upstream -->
 
@@ -54,7 +63,7 @@ All-core tests (Prime95 all threads, Cinebench) cannot find this: under all-core
 
 Design principles:
 
-- **Safety first** -- CO writes go only through the SMU and are volatile (reset on reboot); BIOS PBO settings are never touched. The automatic tuner can never settle on a configuration that crashes the machine (see [Safety](#safety)).
+- **Safety first** -- CO writes go only through the SMU and are volatile (a reboot clears them); BIOS PBO settings are never touched. The automatic tuner can never settle on a configuration that crashes the machine (see [Safety](#safety)).
 - **Per-core, full-boost** -- one core under load at a time, the only way to expose per-core CO limits.
 - **Correctness over "did not crash"** -- instability is judged by MCE events and self-checking compute workloads, not merely the absence of a crash.
 - **Capability-driven** -- topology, sensors, and SMU support are probed; nothing is assumed.
@@ -63,21 +72,74 @@ Design principles:
 
 Read this before using the Curve Optimizer features. Full scope in [SECURITY.md](./SECURITY.md).
 
-- **CO writes are volatile** -- they live only in the CPU's runtime SMU state and **always reset on reboot**. There is no path to BIOS/UEFI NVRAM; a reboot fully restores your BIOS settings.
+- **CO writes are volatile** -- they live only in the CPU's runtime SMU state and a reboot clears them. There is no path to BIOS/UEFI NVRAM.
+- **What sets values again after a reboot, if you turned it on:**
+  - a profile you chose with **Use at boot**: its limits, clocks and CO, also after sleep;
+  - **Auto-switch**: applies its profile, with its CO, once ZenWatt is open;
+  - **Continue automatically after a crash**: an unfinished tuning goes on by itself. On NixOS `autoResume` does the same after login.
+- **To get only your BIOS values back** -- press **Stop at boot** in the Power & Clocks tab and check that it reports success, untick **Switch profiles automatically** there, and untick **Continue automatically after a crash** in the Auto-Tuner. On NixOS also set `autoResume.enable = false` and rebuild. Then reboot. ZenSMU, LACT and CoolerControl set again what you saved in them yourself.
 - **Your BIOS PBO settings are never modified** -- only the runtime SMU state changes, and only when you explicitly write a value.
-- **Stress testing changes nothing** -- it only runs workloads pinned to cores; it writes no CO, voltage, or frequency.
-- **CO is written in only two places** -- the Curve Optimizer tab (per-core, each write behind a confirmation dialog, with dry-run and backup/restore) and the Auto-Tuner. They are mutually exclusive -- the tab is locked while the tuner runs.
+- **A stress test writes no CO and no voltage** -- it runs workloads pinned to cores. If per-core clock limits are in force, it asks to lift them for the run and puts them back afterwards. The Auto-Tuner does change CO, and can lower clock limits during its tests.
+- **What writes CO** -- the Curve Optimizer tab (it asks before each write), the Auto-Tuner, iGPU Tuning, a profile you apply or that Auto-switch applies, the profile used at boot (at start and after sleep), the re-apply that comes with **Trust CO writes**, the check whether an undervolt is applied, the lower values offered when you raise a clock limit, the undo buttons in Power & Clocks, Panic (sets 0), Restore good, putting back values from before a tuning, and the matching commands in a terminal. While a tuning runs, the Curve Optimizer tab is locked and profiles are refused.
 - **The automatic tuner is crash-safe** -- a CO write-ahead journal records every value before it is applied, CO=0 (stock) is the only floor it trusts, and a resume-crash circuit breaker forces all cores to stock and quarantines a profile that keeps crashing -- so no sequence of crashes, reboots, or resumes can loop the machine into re-crashing. See [Crash safety](docs/usage.md#crash-safety).
 - **Thermal protection** -- a configurable temperature limit (default 95C) pauses testing; the tuner fails closed if no temperature sensor is readable.
 
 ## Installation
+
+### Ubuntu and Debian
+
+Needs Python 3.12 or newer (Ubuntu 24.04, Debian 13 or later). Run `install.sh` as your normal
+user, without `sudo`. The first line is there because a new Ubuntu has no `git`:
+
+```bash
+sudo apt update && sudo apt install -y git
+git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+~/zenwatt/install.sh
+```
+
+Do what the script lists at its end, in that order: with Secure Boot that can be a signing key to enroll, then a
+restart. Until the restart the per-core tests refuse to start. Then open **ZenWatt** from your app menu.
+
+The script asks for your password when it needs it, and runs five steps. You can also run them one at a time,
+`deps` first:
+
+| Command | Installs |
+|---|---|
+| `~/zenwatt/install.sh deps` | System packages, including the stress tests ZenWatt runs (stress-ng, stressapptest) |
+| `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
+| `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
+| `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
+| `~/zenwatt/install.sh fans` | CoolerControl, for the Fans tab |
+| `~/zenwatt/install.sh uninstall` | Nothing. Removes hardware access, the boot services, the menu entry and the `zenwatt` command |
+
+- **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
+  download is for Windows only.
+- **First test:** the script installs stress-ng and stressapptest, not mprime, which is the first choice in the
+  list. Pick **stress-ng** as the backend, or install mprime yourself.
+- **Not installed by the script:** ZenSMU (Power & Clocks and iGPU Tuning), a graphics load such as vkmark (iGPU
+  Tuning) and LACT. See [Graphics card and power limits](docs/installation.md#graphics-card-lact-and-power-limits-zensmu).
+- **`zenwatt: command not found`:** log out and back in once, so your terminal sees the new command.
+- **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT, CoolerControl or the stress tests; only the pages that
+  need them stop.
+- **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
+  Curve Optimizer and power changes.
+- **Fans tab:** connect it once with an access token from CoolerControl. See [Fans](docs/installation.md#fans).
+- **Secure Boot:** if the kernel refuses to load ryzen_smu, the script prints how to enroll its signing key. Do that
+  before you restart.
+- **Update:** `git -C ~/zenwatt pull && ~/zenwatt/install.sh app`
+- **After an upgrade of Ubuntu itself:** run `~/zenwatt/install.sh` again. It repairs what the upgrade broke and says
+  what it switched off.
+- **Close or quit:** closing the window keeps ZenWatt and its desktop widget running in the top bar. To stop it, choose
+  **Quit** from the top bar icon or press Ctrl+Q.
+
+### NixOS and other distros
 
 <!-- BEGIN generated:installation -->
 Add the flake input and enable the NixOS module:
 
 ```nix
 {
-  inputs.corecycler.url = "github:Daaboulex/linux-corecycler";
+  inputs.corecycler.url = "github:MindThaApp/zenwatt";
 }
 ```
 
@@ -87,7 +149,7 @@ Add the flake input and enable the NixOS module:
 
   services.corecycler = {
     enable = true;
-    deviceAccessUser = "your-username";  # required -- grants MSR/SMU access without sudo
+    deviceAccessUser = "your-username";  # required -- grants SMU access without sudo
   };
 }
 ```
@@ -96,8 +158,8 @@ The module handles the package, kernel modules (ryzen_smu and friends), udev rul
 permissions. Or run it directly:
 
 ```bash
-nix run github:Daaboulex/linux-corecycler        # FOSS-only
-nix run github:Daaboulex/linux-corecycler#full   # with mprime (unfree)
+nix run github:MindThaApp/zenwatt        # FOSS-only
+nix run github:MindThaApp/zenwatt#full   # with mprime and y-cruncher (unfree)
 ```
 
 Other distros (Arch, Ubuntu, Fedora, from source), the full module options, and backend
@@ -106,13 +168,13 @@ setup are in [docs/installation.md](docs/installation.md).
 
 ## Usage
 
-Launch with `corecycler`. Full telemetry and Curve Optimizer access need MSR and SMU
-permissions: grant them to your user once (`deviceAccessUser` on NixOS, a udev rule and a
-group elsewhere -- see [docs/installation.md](docs/installation.md#device-access)) and no
-`sudo` is needed. `sudo corecycler` also works and stays supported.
-Pick a backend and preset in the Configuration tab and click **Start Test**, or use the
+Launch ZenWatt from the app menu, or with `zenwatt` (`corecycler` on NixOS). Curve Optimizer and
+power changes need permission once: click **Set up hardware access** in the status bar, or set
+`deviceAccessUser` on NixOS (see [docs/installation.md](docs/installation.md#device-access)).
+After that no `sudo` is needed; running as root also works and stays supported.
+Pick a backend and preset in the **Stress Test** tab and click **▶ Start**, or use the
 **Auto-Tuner** tab to search every core's stable offset automatically. If a backend is
-reported as not found, `corecycler doctor` prints where it looked and what it found. The
+reported as not found, `zenwatt doctor` (`corecycler doctor` on NixOS) prints where it looked and what it found. The
 full guide -- manual tuning workflow, the Auto-Tuner, and reading results -- is in
 [docs/usage.md](docs/usage.md).
 
@@ -148,9 +210,9 @@ GPL-3.0-or-later. See [LICENSE](LICENSE).
 
 ## Credits
 
-The Hardware tab's sensor engine, dashboard, history, alerts and floating widget come from
+The **Monitor** tab's sensor engine, dashboard, history, alerts and floating widget come from
 [CoreX](https://github.com/Edewin/corex) by Edewin (version 2.3.1, MIT License), vendored under
-`src/corecycler/vendor/corex/` with its licence file. See *About the sensor engine* in the tab's menu.
+`src/corecycler/vendor/corex/` with its licence file. See *About the sensor engine* in the menu of its **All sensors** page.
 
 <!-- BEGIN generated:footer -->
 <!-- END generated:footer -->

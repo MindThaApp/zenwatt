@@ -64,7 +64,9 @@ def parse_metrics(blob: bytes) -> PowerSplit | None:
 
 
 def find_amdgpu_metrics(drm_root: str = DRM_ROOT) -> Path | None:
-    """The ``gpu_metrics`` file of the first card driven by amdgpu that has one (by driver, not by name)."""
+    """The ``gpu_metrics`` file of the card driven by amdgpu that has the power split: the processor's own
+    graphics, whichever number it has. Else the first card's (its split is then hidden)."""
+    first = None
     try:
         cards = sorted(c for c in os.listdir(drm_root) if re.fullmatch(r"card\d+", c))
     except OSError:
@@ -77,8 +79,29 @@ def find_amdgpu_metrics(drm_root: str = DRM_ROOT) -> Path | None:
             continue
         metrics = Path(dev) / "gpu_metrics"
         if driver == "amdgpu" and metrics.is_file():
-            return metrics
-    return None
+            if _header(metrics) == (FORMAT, CONTENT):
+                return metrics
+            first = first or metrics
+    return first
+
+
+def _header(metrics: Path) -> tuple[int, int] | None:
+    try:
+        with metrics.open("rb") as f:
+            _size, fmt, content = struct.unpack("<HBB", f.read(4))
+    except (OSError, struct.error):
+        return None
+    return fmt, content
+
+
+def is_graphics_card(dev: Path) -> bool | None:
+    """True for a separate graphics card, False for the graphics inside a processor, None when the amdgpu
+    device folder does not tell. Only cards have ``board_info``; before that file existed, format 1 of
+    ``gpu_metrics`` is the cards' and 2 and 3 are the processors'."""
+    if (dev / "board_info").exists():
+        return True
+    header = _header(dev / "gpu_metrics")
+    return None if header is None else header[0] == 1
 
 
 def read_split(path: Path) -> PowerSplit | None:

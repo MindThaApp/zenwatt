@@ -291,24 +291,24 @@ class TestSoakWorker:
         assert "corrected" in seen[0][2]
         assert json.loads(seen[0][6])[0]["cpu"] == 1
 
-    def test_a_quiet_watch_polls_until_its_duration_ends(self):
-        worker = _SoakWorker(0, 600)
+    def test_a_quiet_watch_polls_and_looks_once_more_at_the_end(self):
+        worker = _SoakWorker(0, 0.05)
         worker.detector = MagicMock()
         worker.detector.check_mce.return_value = []
-        worker._stop = _Ticks([False, False, True])
         seen = _collect(worker)
         worker.run()
         assert seen[0][1] is True
-        assert worker.detector.check_mce.call_count == 3
+        assert worker.detector.check_mce.call_args.kwargs == {"final": True}
 
-    def test_stopping_ends_the_watch(self):
+    def test_stopping_ends_the_watch_without_a_verdict(self):
         worker = _SoakWorker(0, 600)
         worker.detector = MagicMock()
         worker.detector.check_mce.return_value = []
         worker.stop()
         seen = _collect(worker)
         worker.run()
-        assert seen[0][1] is True
+        assert seen[0][1] is False
+        assert seen[0][3] == "startup"
 
     def test_a_broken_detector_is_an_apparatus_fault(self):
         worker = _SoakWorker(0, 10)
