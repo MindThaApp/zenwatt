@@ -668,6 +668,11 @@ class FansTab(ServicePage):
         fans = [b.fan for k, b in self._boxes.items() if b is driven.get(k)]
         self._apply([(f, cc.Plan()) for f in fans if f.controllable and f.plan.mode != cc.AUTO], [])
 
+    def reset_target(self) -> bool:
+        """All fans automatic would change something now. Asks CoolerControl: not for the window's thread."""
+        fans, _temps, state = self._client.look()
+        return not state.locked and any(f.controllable and f.plan.mode != cc.AUTO for f in fans)
+
     def _may_reset(self, driven: list[FanBox], edited: list[FanBox]) -> bool:
         text = (
             f"Give {', '.join(b.fan.name for b in driven)} back to the BIOS?\n\n"

@@ -958,3 +958,17 @@ def test_old_settings_file_without_core_list_field_loads():
     from corecycler.config.settings import AppSettings
 
     assert AppSettings().always_show_core_list is False
+
+
+def test_the_uninstall_question_leads_to_the_real_pages(window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(window._lact_tab, "show_card", shown.append)
+    places = {p.label: p for p in window._reset_places()}
+    for label, tab in (
+        ("Fans", window._fans_tab),
+        ("Graphics card", window._lact_tab),
+        ("Power & Clocks", window._zensmu_tab),
+    ):
+        places[label].open("target")
+        assert window._tabs.currentWidget() is tab
+    assert shown == ["target"]

@@ -8,6 +8,8 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 
 ### Changed (2026-12-29 uninstalling)
 
+- The question before uninstalling says that fan and graphics card settings are not reset, and has
+  buttons to the pages where they can be, for as far as there is something to set back.
 - The message after uninstalling says first that ZenWatt is uninstalled and that nothing else is
   needed. What stays on the PC comes next, and how to remove that too is marked as optional.
 

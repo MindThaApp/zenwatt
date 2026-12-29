@@ -9,6 +9,7 @@ import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
@@ -41,7 +42,7 @@ from corecycler.engine.scheduler import (
     split_results,
 )
 from corecycler.engine.topology import CPUTopology, detect_topology
-from corecycler.gui import core_limits_prompt
+from corecycler.gui import core_limits_prompt, uninstall_dialog
 from corecycler.gui.clock_raise_dialog import ClockGuard
 from corecycler.gui.config_tab import ConfigTab
 from corecycler.gui.fans_tab import FansTab
@@ -69,6 +70,9 @@ from corecycler.monitor.hwmon import HWMonReader
 from corecycler.monitor.msr import MSRReader
 from corecycler.profiles import results as tuning_results
 from corecycler.smu.reapply import start_reapplier
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -640,19 +644,16 @@ class MainWindow(QMainWindow):
 
         is_deb = Path(__file__).resolve().is_relative_to(Path("/usr/lib/zenwatt"))
         script = service_state.install_script()
-        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         if is_deb:
-            ans = QMessageBox.question(
-                self,
-                "Uninstall ZenWatt",
+            sure = uninstall_dialog.ask(
                 "ZenWatt is installed as a system package (.deb).\n\n"
                 "You can uninstall it from GNOME Software / App Center, or let ZenWatt run "
                 "'apt-get purge -y zenwatt' now (asks for your administrator password).\n\n"
                 "Uninstall the ZenWatt package now?",
-                yes | no,
-                no,
+                self._reset_places(),
+                self,
             )
-            if ans != yes:
+            if not sure:
                 return
             if shutil.which("pkexec") is None:
                 QMessageBox.information(
@@ -687,16 +688,14 @@ class MainWindow(QMainWindow):
             )
             return
 
-        ans = QMessageBox.question(
-            self,
-            "Uninstall ZenWatt",
+        sure = uninstall_dialog.ask(
             "Remove ZenWatt's hardware access, boot services, app menu entry, and the 'zenwatt' command?\n\n"
             "This may ask for your administrator password. Your saved settings and source folder are kept "
             "unless you delete them yourself.",
-            yes | no,
-            no,
+            self._reset_places(),
+            self,
         )
-        if ans != yes:
+        if not sure:
             return
         proc = subprocess.run(  # noqa: S603, S607
             ["/bin/bash", str(script), "uninstall"],
@@ -711,6 +710,41 @@ class MainWindow(QMainWindow):
             return
         self._say_uninstalled((proc.stdout or "").strip() or uninstall_text.DONE)
         QApplication.quit()
+
+    def _reset_places(self) -> list[uninstall_dialog.Place]:
+        """The pages with settings that uninstalling leaves in force."""
+
+        def open_page(tab: QWidget, then: Callable[[object], None]) -> Callable[[object], None]:
+            def show(target: object) -> None:
+                self._tabs.setCurrentWidget(tab)
+                then(target)
+
+            return show
+
+        fans, card, power = self._fans_tab, self._lact_tab, self._zensmu_tab
+        return [
+            uninstall_dialog.Place(
+                "Fans",
+                "Do not uninstall yet: open the Fans page, where All fans automatic gives the fans back to the BIOS",
+                lambda: fans.ask(fans.reset_target),
+                open_page(fans, lambda _t: None),
+            ),
+            uninstall_dialog.Place(
+                "Graphics card",
+                "Do not uninstall yet: open the Graphics card page, where Default and Apply set each limit back, "
+                "and Automatic sets the fan back",
+                lambda: card.ask(card.reset_target),
+                open_page(card, card.show_card),
+            ),
+            uninstall_dialog.Place(
+                "Power & Clocks",
+                "Do not uninstall yet: open the Power & Clocks page, where Stop at boot ends the settings that "
+                "ZenSMU would still apply at every start",
+                lambda: uninstall_dialog.on_thread(power.reset_target),
+                open_page(power, lambda _t: power.show_stop_at_boot()),
+                "ZenSMU also keeps applying its saved settings at every start.",
+            ),
+        ]
 
     def _say_uninstalled(self, text: str) -> None:
         """That it is done stands out; what stays and what is optional comes under it, all of it selectable."""

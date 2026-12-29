@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from corecycler import access
 from corecycler import service as svc
 from corecycler.access.leftovers import ZENSMU_UNITS, unit_on
 from corecycler.config.paths import user_home
@@ -792,6 +793,15 @@ class ZenSmuTab(QWidget):
         if self._boot_prof.source:
             self._workload_panel.select_path(self._boot_prof.source)
         self._prof_boot_btn.setFocus()
+
+    @staticmethod
+    def reset_target() -> bool:
+        """Stop at boot would end settings that outlive ZenWatt: ZenSMU's own boot service."""
+        return access.detect().ready and any(unit_on(u, subprocess.run) for u in ZENSMU_UNITS)
+
+    def show_stop_at_boot(self) -> None:
+        self.page_scroll.ensureWidgetVisible(self._prof_noboot_btn)
+        self._prof_noboot_btn.setFocus()
 
     def _stop_igpu_recheck(self) -> None:
         if not access_dialog.ensure_access(self, "change a boot service"):

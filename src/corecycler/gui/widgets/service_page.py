@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -102,6 +102,10 @@ class ServicePage(QWidget):
 
         with contextlib.suppress(RuntimeError):  # shut down
             self._pool.submit(job)
+
+    def ask(self, fn: Callable[[], object]) -> Future:
+        """*fn* on this page's own thread, between its readings."""
+        return self._pool.submit(fn)
 
     def _poll_every(self, ms: int) -> None:
         if self._poll.isActive():

@@ -431,6 +431,29 @@ class LactTab(ServicePage):
         self._sync_buttons()
         self.refresh()
 
+    def reset_target(self) -> str:
+        """The first card with a setting that can go back to its default now, or "". Asks LACT: not for the
+        window's thread."""
+        if self._is_busy() or self._client.state().locked:
+            return ""
+        for device in self._client.devices():
+            try:
+                data = self._client.read(device["id"])
+            except lact.LactUnavailable:  # LACT itself, not this card
+                raise
+            except lact.LactError:
+                continue
+            fan = lact.fan_state(data)
+            if any(s.is_set for s in lact.settings(data).values()) or (fan and fan["mode"] != lact.FAN_AUTO):
+                return device["id"]
+        return ""
+
+    def show_card(self, gpu: str) -> None:
+        """Choose this card, unless the user is in the middle of something on another one."""
+        if not (self._changes or self._applying or self._confirming or self._countdown_active()):
+            self._gpu = gpu
+            self.refresh()
+
     def _on_gpu_changed(self, _index: int) -> None:
         self._gpu = self.gpu_combo.currentData() or ""
         self._drop_changes()
