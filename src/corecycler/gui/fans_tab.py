@@ -614,6 +614,7 @@ class FansTab(ServicePage):
             entry=companion.entry_state(app),
         )
         self.app_row.show_offer(offer, "Wait until what ZenWatt is doing now is done" if self._applying else "")
+        self.connect_open_btn.setVisible(not offer.open_tip)
         self.connect_open_btn.setToolTip(
             "Opens CoolerControl's own window" if installed else f"Opens {cc.PAGE} in your browser"
         )
@@ -637,7 +638,12 @@ class FansTab(ServicePage):
             )
         lines.append(service_state.FANCONTROL if self._fancontrol else "")
         self.notices.show_lines(lines)
-        self.command_row.show_command(cc.UPDATE_COMMAND if old and shutil.which("apt") else "")
+        command = (
+            cc.update_command(desktop_app=shutil.which("coolercontrol") is not None)
+            if old and shutil.which("apt")
+            else ""
+        )
+        self.command_row.show_command(command)
 
     # -- changing -------------------------------------------------------
     def _on_edit(self) -> None:

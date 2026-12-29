@@ -525,6 +525,8 @@ class LactTab(ServicePage):
             )
         except OSError as e:
             self.app_row.say(f"Could not open LACT: {e}", bad=True)
+        else:
+            self.app_row.say("")
 
     def shutdown(self) -> None:
         self._countdown.stop()

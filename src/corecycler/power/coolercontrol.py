@@ -40,7 +40,16 @@ MIN_SPEED = 20  # percent; a fan set lower may stop
 PROFILE_PREFIX = "zenwatt-"
 
 TESTED = (5, 2)  # the CoolerControl this was made with
-UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade coolercontrold coolercontrol"
+UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade coolercontrold"
+
+
+def update_command(*, desktop_app: bool | None = None) -> str:
+    """Upgrade CoolerControl, including the desktop app only when it is installed."""
+    if desktop_app is None:
+        desktop_app = shutil.which("coolercontrol") is not None
+    return f"{UPDATE_COMMAND} coolercontrol" if desktop_app else UPDATE_COMMAND
+
+
 START_COMMAND = "sudo systemctl enable --now coolercontrold"
 TEXT = {
     NOT_INSTALLED: "CoolerControl is not installed. It controls the case and CPU fans; "

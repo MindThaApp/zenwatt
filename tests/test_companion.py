@@ -97,8 +97,40 @@ def test_under_sudo_it_is_the_menu_of_the_user_and_not_of_root(menu, monkeypatch
     monkeypatch.setattr(companion.os, "geteuid", lambda: 0)
     monkeypatch.setenv("XDG_DATA_HOME", "/root/.local/share")
     assert companion.user_entry(LACT) == menu
+    monkeypatch.setenv("XDG_DATA_HOME", f"{tmp_path / 'home'}/../other/.local/share")
+    assert companion.user_entry(LACT) == menu
+    monkeypatch.setenv("XDG_DATA_HOME", f"{tmp_path / 'home'}/sub/../data")
+    assert companion.user_entry(LACT) == tmp_path / "home/data/applications" / LACT.entry
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "home/data"))  # sudo -E
     assert companion.user_entry(LACT) == tmp_path / "home/data/applications" / LACT.entry
+
+
+def test_entry_state_checks_lexists_as_user(menu, monkeypatch):
+    import contextlib
+
+    active, checked = [False], []
+
+    @contextlib.contextmanager
+    def track_user():
+        active[0] = True
+        try:
+            yield
+        finally:
+            active[0] = False
+
+    real_lexists = os.path.lexists
+
+    def tracked_lexists(path):
+        checked.append((path, active[0]))
+        return real_lexists(path)
+
+    monkeypatch.setattr(paths, "as_user", track_user)
+    monkeypatch.setattr(companion.os.path, "lexists", tracked_lexists)
+    assert companion.entry_state(LACT) == SHOWN
+    menu.parent.mkdir(parents=True)
+    menu.write_text("mine")
+    assert companion.entry_state(LACT) == OWN
+    assert checked == [(menu, True), (menu, True)]
 
 
 @pytest.mark.parametrize("args", [["hide", "lact"], ["show", "lact"], ["show-all"], ["hide", "coolercontrol"], ["x"]])

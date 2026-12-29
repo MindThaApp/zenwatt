@@ -649,3 +649,32 @@ def test_the_menu_entry_can_be_switched_in_every_state(tab, monkeypatch, tmp_pat
     monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
     tab._show_unavailable(lact.LactUnavailable(lact.NOT_INSTALLED))
     assert menu.isHidden() and open_.isHidden()
+
+
+def test_open_lact_error_clears_on_success_or_when_open_disappears(tab, monkeypatch, tmp_path):
+    from corecycler.gui import lact_tab
+
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "empty"))
+    monkeypatch.setattr(lact.shutil, "which", lambda n: f"/usr/bin/{n}" if n == "lact" else None)
+    tab._show_app(answers=True)
+    should_fail = [True]
+
+    def fake_popen(*_a, **_k):
+        if should_fail[0]:
+            raise OSError("not executable")
+
+    monkeypatch.setattr(lact_tab.subprocess, "Popen", fake_popen)
+    tab._open_lact()
+    assert "Could not open LACT" in tab.app_row.note.text()
+    should_fail[0] = False
+    tab._open_lact()
+    assert tab.app_row.note.text() == ""
+
+    should_fail[0] = True
+    tab._open_lact()
+    assert "Could not open LACT" in tab.app_row.note.text()
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
+    tab._show_app(answers=False)
+    assert tab.app_row.note.text() == "" and tab.app_row.isHidden()
