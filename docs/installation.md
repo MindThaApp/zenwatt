@@ -292,7 +292,7 @@ Each helper program does one class of work and has its own polkit action:
 | Program | Does | Password |
 |---|---|---|
 | `zenwatt-hw` | SMU commands from a fixed list (Curve Optimizer, PPT/TDC/EDC, scalar, boost limit) with range checks per CPU generation; reads the core-fuse SMN addresses only; zensmu writes within its safe limits; the OS power mode; the iGPU re-check target (`/run/corecycler/igpu-target`: a clock in range, `auto`, `pause` or `resume`, nothing else) | none for group `zenwatt`, in any session |
-| `zenwatt-extreme` | zensmu writes and boot profiles with `--allow-extreme`; boot Curve Optimizer values below -35 | administrator, every time (one apply asks once) |
+| `zenwatt-extreme` | one fixed command that reads all CPU figures (`zensmu status --json`); zensmu writes and boot profiles with `--allow-extreme`; boot Curve Optimizer values below -35 | administrator, every time (one apply asks once) |
 | `zenwatt-admin` | boot services, the zensmu boot profile, setup and undo | administrator (kept for a few minutes) |
 
 Group `zenwatt` gets write access (owner stays root) to `cpuN/cpufreq/scaling_max_freq`,

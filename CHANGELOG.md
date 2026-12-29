@@ -6,6 +6,13 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Added (2026-12-29 Read all)
+
+- Power & Clocks: **Read all** reads every CPU figure ZenSMU offers after the administrator
+  password: power limits, factory limits, boost, temperatures, clocks, voltages, Curve Optimizer
+  per core and Curve Shaper. It changes nothing. A PC with hardware access already set up needs
+  the update of its helper (version 9) first; the button there says **Update access**.
+
 ### Added (2026-12-29 CoolerControl and LACT inside ZenWatt)
 
 - CoolerControl and LACT that ZenWatt installs no longer add icons to the app menu.

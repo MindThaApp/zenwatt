@@ -13,6 +13,7 @@ only its role's commands (the name it is started as decides nothing):
                      zensmu-capture | power-mode MODE
                      igpu-target MHZ|auto|pause|resume
   zenwatt-extreme  the same zensmu writes with --allow-extreme (admin password)
+                     zensmu-status (reads every CPU figure; takes no arguments)
                      zensmu-batch (one JSON argv per line on stdin: one password)
                      zensmu-persist-save [--enable] --allow-extreme
                        (the boot profile TOML on stdin)
@@ -50,7 +51,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-HELPER_VERSION = 8
+HELPER_VERSION = 9
 MARKER = "Managed by zenwatt-helper"
 GROUP = "zenwatt"
 
@@ -171,8 +172,8 @@ POLKIT_POLICY_TEXT = (
     + _action(
         ACTION_EXTREME,
         EXTREME_PATH,
-        "Apply CPU settings beyond the safe limits with ZenWatt",
-        "ZenWatt needs the administrator password to apply settings beyond the safe limits",
+        "Read all CPU figures or apply settings beyond the safe limits with ZenWatt",
+        "ZenWatt needs the administrator password to read all CPU figures or to apply settings beyond the safe limits",
     )
     + _action(
         ACTION_ADMIN,
@@ -1821,6 +1822,15 @@ def cmd_zensmu_capture(root: Path) -> int:
     return 0
 
 
+def cmd_zensmu_status(root: Path) -> int:
+    """``zensmu status --json``: every figure ZenSMU can read, and no write. The
+    command line is fixed; nothing of the caller's, stdin included, reaches zensmu."""
+    exe = find_tool("zensmu", root)
+    with _smu_locked(root):  # reads the SMU through the mailbox
+        r = subprocess.run([exe, "status", "--json"], stdin=subprocess.DEVNULL, check=False, timeout=RUN_TIMEOUT_S)
+    return r.returncode
+
+
 def dispatch(role: str, cmd: str, rest: list[str], root: Path) -> int:
     hw = role in ("hw", "extreme")
     if cmd == "perms" and not rest and role in ("hw", "admin"):
@@ -1830,6 +1840,8 @@ def dispatch(role: str, cmd: str, rest: list[str], root: Path) -> int:
         return _exec_smu([find_tool("zensmu", root), *validate_zensmu_args(rest, extreme=role == "extreme")], root)
     if cmd == "zensmu-batch" and role == "extreme" and not rest:
         return cmd_zensmu_batch(read_stdin(), root, extreme=True)
+    if cmd == "zensmu-status" and role == "extreme" and not rest:
+        return cmd_zensmu_status(root)
     if cmd == "system-install" and role == "extreme" and rest[:1] == ["boot-conf"]:
         print("\n".join(system_install(rest[0], rest[1:], root, caller().pw_name, extreme=True)))
         return 0

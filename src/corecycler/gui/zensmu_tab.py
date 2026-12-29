@@ -43,6 +43,7 @@ from corecycler.engine.freq_cap import FreqCapper
 from corecycler.gui import access_dialog
 from corecycler.gui.style import theme
 from corecycler.gui.widgets import limit_hint
+from corecycler.gui.widgets.cpu_figures_box import CpuFiguresBox
 from corecycler.gui.widgets.fit import page_layout
 from corecycler.power import cpu_online, fmax_floor, os_power_mode, power_writes, stock_values, zenwatt_profile
 from corecycler.power.boot_profile import (
@@ -411,6 +412,7 @@ class ZenSmuTab(QWidget):
         self._last_reading: PowerReading | None = None
         self._last_pbo: PboInfo | None = None
         self._last_persist: dict | None = None
+        self._fmax_held: int | None = None  # the Linux clock limit that stands for Fmax
         self._defaults_done = False
         power_writes.start_tracking()  # first start of this version: note the boot and the uptime
         self._zensmu_on: bool | None = None
@@ -419,6 +421,7 @@ class ZenSmuTab(QWidget):
         self._polling = False
         self._slow_polling = False
         self._caps: frozenset[str] = frozenset()
+        self._checking = False  # ZenSMU is still being asked what this CPU supports
         self._shown_boot_source: str | None = None
         self._setup_ui()
         self._sample.connect(self._on_sample)
@@ -430,6 +433,7 @@ class ZenSmuTab(QWidget):
         if capabilities is not None:
             self._apply_caps(capabilities, ZenInfo(caps=capabilities))
         else:
+            self._checking = available
             self._apply_caps(frozenset(), ZenInfo())
             if available:
                 threading.Thread(target=self._load_caps, daemon=True).start()
@@ -512,6 +516,7 @@ class ZenSmuTab(QWidget):
         self._groups: dict[str, QGroupBox] = {}
         self._build_workload_profiles()
         self._build_live()
+        self._build_figures()
         self._build_co()
         self._build_shaper()
         self._build_persist()
@@ -630,6 +635,7 @@ class ZenSmuTab(QWidget):
     def _after_profile_apply(self) -> None:
         """A profile went to the chip: read back what it runs now."""
         self._drift_off = self._boot.enabled
+        self._figures.settings_changed()
         self._poll()
         self._refresh_slow()
 
@@ -652,6 +658,33 @@ class ZenSmuTab(QWidget):
         self._os_mode.setEnabled(os_power_mode.available())
         self._os_mode.activated.connect(self._apply_os_mode)
         form.addRow("OS power mode", self._os_mode)
+
+    def _build_figures(self) -> None:
+        self._figures = CpuFiguresBox(self._zen)
+        self._figures.read.connect(self._show_read_pbo)
+        self._body.addWidget(self._figures)
+
+    def _show_read_pbo(self, pbo: PboInfo) -> None:
+        """A full reading also fills the profile editor's "now" and factory values. It is only
+        shown: this PC's defaults are never recorded from it."""
+        self._show_pbo_now(pbo)
+        if pbo.fmax_mhz is not None and not self._fmax_held:
+            self._workload_panel.set_now(fmax=f"{round(pbo.fmax_mhz)} MHz")
+        self._workload_panel.set_pbo_details(_describe_pbo(pbo, self._fmax_held))
+
+    def _show_pbo_now(self, pbo: PboInfo) -> None:
+        def num(v: float | None, unit: str) -> str | None:
+            return f"{v:g}{unit}" if v is not None else None
+
+        self._workload_panel.set_now(
+            ppt=num(pbo.ppt_w, " W"),
+            tdc=num(pbo.tdc_a, " A"),
+            edc=num(pbo.edc_a, " A"),
+            tctl=num(pbo.tctl_c, " C"),
+            scalar=num(pbo.scalar, "x"),
+        )
+        if pbo.fused:
+            self._workload_panel.refresh_stock(fused=pbo.fused)
 
     def _apply_os_mode(self, _index: int = 0) -> None:
         mode = self._os_mode.currentData()
@@ -884,6 +917,7 @@ class ZenSmuTab(QWidget):
             self._caps_ready.emit()
 
     def _on_caps_ready(self) -> None:
+        self._checking = False
         self._apply_caps(self._zen.capabilities(), self._zen.info())
 
     def _apply_caps(self, caps: frozenset[str], info: ZenInfo) -> None:
@@ -903,6 +937,7 @@ class ZenSmuTab(QWidget):
             box.setVisible(supported or not ok)
 
         gate("live", True)
+        self._figures.set_cpu(caps, bool(info.codename), self._checking)
         self._workload_panel.set_caps(caps)
         gate("co", "curve_optimizer_write" in caps)
         read_ok = "curve_optimizer_read" in caps
@@ -986,7 +1021,7 @@ class ZenSmuTab(QWidget):
         self._show_os_mode(data.get("os_power_mode"))
         pbo: PboInfo | None = data.get("pbo")
         # A Linux clock limit holds Fmax when the SMU sits at the floor; that limit is the clock in force.
-        limit = data.get("fmax_limit")
+        limit = self._fmax_held = data.get("fmax_limit")
         fmax = limit if limit is not None else (pbo.fmax_mhz if pbo is not None else None)
         # With the SMU Fmax unreadable and no Linux clock limit in force, the CPUs run unlimited.
         fmax_text = "no limit" if data.get("cpu_at_max") else None
@@ -995,18 +1030,8 @@ class ZenSmuTab(QWidget):
         mode = data.get("os_power_mode")
         self._workload_panel.set_now(fmax=fmax_text, os_mode=os_power_mode.LABELS.get(mode) if mode else None)
 
-        def num(v: float | None, unit: str) -> str | None:
-            return f"{v:g}{unit}" if v is not None else None
-
-        if pbo is not None:
-            self._workload_panel.set_now(
-                ppt=num(pbo.ppt_w, " W"),
-                tdc=num(pbo.tdc_a, " A"),
-                edc=num(pbo.edc_a, " A"),
-                tctl=num(pbo.tctl_c, " C"),
-                scalar=num(pbo.scalar, "x"),
-            )
-            self._workload_panel.refresh_stock(fused=pbo.fused)
+        # Not readable now: what an earlier Read all showed may have changed since.
+        self._show_pbo_now(pbo or PboInfo())
         self._last_pbo = pbo
         self._last_persist = data.get("persist")
         self._workload_panel.set_pbo_details(_describe_pbo(pbo, data.get("fmax_limit")))
@@ -1083,6 +1108,7 @@ class ZenSmuTab(QWidget):
         self._say(" ".join(x for x in (msg or ("Done" if ok else "Failed"), note) if x))
         if ok:
             if refresh_telemetry:
+                self._figures.settings_changed()
                 self._poll()
             self._refresh_slow()
         if cores is not None:

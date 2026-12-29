@@ -88,7 +88,7 @@ The recommended way is the one-time setup inside the app (group `zenwatt`):
 
 - Three root-owned copies of one helper in `/usr/local/lib/zenwatt/` do the privileged work, started through
   polkit: `zenwatt-hw` (a fixed list of commands with range checks, no password for the group), `zenwatt-extreme`
-  (values past the safe limits, administrator password every time) and `zenwatt-admin` (boot services and setup).
+  (values past the safe limits and one fixed reading of all CPU figures, administrator password every time) and `zenwatt-admin` (boot services and setup).
 - The SMU mailbox, `smn`, MSR and the RAPL counter stay root-only. Boot services run as the user, never as root,
   except the fixed iGPU clock script the helper writes itself.
 - Any program running as a member of the group can change CPU settings within the helper's limits.

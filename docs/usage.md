@@ -121,6 +121,11 @@ unsupported ones stay greyed out with a note.
   The enforced cap follows the profile applied last (Apply, Save & apply, auto-switch) until the
   next reboot: a profile's iGPU cap becomes the target, "Automatic" resets it to automatic and
   "Not set" leaves it. Try now pauses the re-check until the next Apply.
+- **CPU figures**: **Read all** asks for the administrator password each time and reads every figure
+  ZenSMU offers: power limits, factory limits, boost, temperatures, clocks, voltages, Curve
+  Optimizer per core and Curve Shaper, with the time of the reading. It changes nothing, and what
+  cannot be read says "not available". It also fills the "now" and Stock values in the profile
+  settings. It needs the hardware access setup; an older helper has to be updated first.
 - **Curve Optimizer**: where zensmu cannot read the offsets back, the tab says so instead of
   showing values. Offsets come from tuning results chosen in a profile.
 - **Curve Shaper**: Zen 5 only, per tier and temperature band, plus reset.

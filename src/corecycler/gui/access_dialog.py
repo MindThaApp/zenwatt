@@ -31,6 +31,7 @@ from corecycler import access
 from corecycler.access import leftovers
 from corecycler.access import setup as access_setup
 from corecycler.access import zenwatt_helper as helper
+from corecycler.power import cpu_figures
 from corecycler.power.igpu_boot import OWN_GRAPHICS_ONLY
 
 if TYPE_CHECKING:
@@ -104,6 +105,8 @@ def update_intro(state: access.AccessState) -> str:
             " If an iGPU clock limit is used at boot, it can land on a separate graphics card instead; the update "
             "corrects that too."
         )
+    if installed and installed < cpu_figures.HELPER_WITH_READ:
+        what += " Read all in Power & Clocks needs the update."
     return (
         f"{what} {UPDATE_LIMITS}\n\nInstall this version only if you trust where this copy of ZenWatt came from "
         "(a packaged install is the trusted source)."
@@ -129,7 +132,8 @@ def details_text(state: access.AccessState, sha: str | None = None) -> str:
         f"  {helper.HW_PATH}: SMU commands from a fixed list with range checks, the SMU core-fuse\n"
         "    read, zensmu writes within its safe limits, OS power mode, the iGPU re-check target\n"
         "    (a clock in range or automatic). Group zenwatt, no password.\n"
-        f"  {helper.EXTREME_PATH}: zensmu writes beyond the safe limits. Administrator password.\n"
+        f"  {helper.EXTREME_PATH}: zensmu writes beyond the safe limits, and one command that reads\n"
+        "    all CPU figures. Administrator password every time.\n"
         f"  {helper.ADMIN_PATH}: boot services, the zensmu boot profile, setup and undo.\n"
         "    Administrator password, kept for a few minutes.\n"
         f"  /{helper.UDEV_RULE} and /{helper.PERMS_UNIT} (re-apply the file permissions)\n"
