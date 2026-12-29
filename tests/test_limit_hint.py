@@ -57,3 +57,12 @@ def test_the_arrows_still_step_when_over_the_ceiling(tmp_path, monkeypatch):
     assert spin.value() == 141
     spin.stepBy(-10)
     assert spin.value() == 131
+
+
+def test_refresh_all_skips_deleted_rows(tmp_path, monkeypatch):
+    import shiboken6
+
+    _spin, row = _box(tmp_path, monkeypatch)
+    shiboken6.delete(row)
+    limit_hint.refresh_all()
+    assert row not in limit_hint._ROWS
