@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -157,6 +158,8 @@ class _Fit(QObject):
 
     def _run(self) -> None:
         self._pending = False
+        if not shiboken6.isValid(self.view):
+            return
         self.fit()
 
     def fit(self) -> None:

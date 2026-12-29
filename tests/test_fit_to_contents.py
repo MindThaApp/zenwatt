@@ -109,3 +109,15 @@ def test_page_layout_gives_one_scrolling_page(qapp):
     lay.addWidget(QWidget())
     assert tab.page_scroll.widget().layout() is lay
     assert tab.page_scroll.widgetResizable()
+
+
+def test_scheduled_refit_ignores_deleted_view(qapp):
+    import shiboken6
+
+    t = _table(rows=4)
+    ctl = t._fit
+    ctl.schedule()
+    assert ctl._pending
+    shiboken6.delete(t)
+    QApplication.processEvents()
+    assert not ctl._pending
