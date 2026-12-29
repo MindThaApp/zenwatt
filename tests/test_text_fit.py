@@ -26,11 +26,13 @@ NAMES = ("AMD Ryzen 9 7900X", "Example NVMe Drive 1024GB", "Example Board X670 P
 def app():
     app = QApplication.instance() or QApplication([])
     font, sheet = app.font(), app.styleSheet()
-    app.setFont(QFont("Ubuntu Sans", 11))
+    with style._no_collection():
+        app.setFont(QFont("Ubuntu Sans", 11))
     style.follow(app, "dark")
     yield app
-    app.setFont(font)
-    app.setStyleSheet(sheet)
+    with style._no_collection():
+        app.setFont(font)
+        app.setStyleSheet(sheet)
 
 
 def _snapshot() -> Snapshot:
