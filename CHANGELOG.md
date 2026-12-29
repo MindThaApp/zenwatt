@@ -6,6 +6,19 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Added (2026-12-29 CoolerControl and LACT inside ZenWatt)
+
+- CoolerControl and LACT that ZenWatt installs no longer add icons to the app menu.
+  `install.sh fans` installs only CoolerControl's service, and `install.sh card`
+  hides LACT's menu entry for you. What was installed before stays as it is.
+- Fans tab: **Install desktop app** adds CoolerControl's own app (`install.sh fans-app`).
+  Without it, **Open CoolerControl** opens its page in the browser.
+- Fans and Graphics card tabs: **Hide from app menu** and **Show in app menu**, also
+  for a CoolerControl app or LACT you had already. A menu file you made yourself is never
+  touched, and uninstalling ZenWatt shows the entries again.
+- **Open CoolerControl** is now also there when CoolerControl finds no fans or
+  has locked its settings.
+
 ### Fixed (2026-12-29 fan driver)
 
 - `install.sh fan-driver` asked for an it87 version that does not exist, so

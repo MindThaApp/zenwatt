@@ -135,9 +135,10 @@ the last two installs. You can also run them one at a time, `deps` first:
 | `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
 | `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
 | `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
-| `~/zenwatt/install.sh fans` | CoolerControl + motherboard fan driver + automatic API token, for the Fans tab |
+| `~/zenwatt/install.sh fans` | CoolerControl's service + motherboard fan driver + automatic API token, for the Fans tab |
+| `~/zenwatt/install.sh fans-app` | CoolerControl's own desktop app with its menu entry; optional, not part of the full install |
 | `~/zenwatt/install.sh fan-driver` | Motherboard fan sensor driver (`it87` DKMS on Gigabyte, `nct6683`/`nct6775` on MSI/ASUS/ASRock) |
-| `~/zenwatt/install.sh card` | LACT, for the Graphics card tab; asks first (`card yes` skips prompt) |
+| `~/zenwatt/install.sh card` | LACT, for the Graphics card tab, without a menu entry of its own; asks first (`card yes` skips prompt) |
 | `~/zenwatt/install.sh zensmu` | ZenSMU + `vkmark`/`glmark2-x11`, for Power & Clocks and iGPU Tuning (`zensmu yes` skips prompt) |
 | `~/zenwatt/install.sh uninstall` | Nothing. Removes hardware access, the boot services, the menu entry and the `zenwatt` command |
 
@@ -149,6 +150,9 @@ the last two installs. You can also run them one at a time, `deps` first:
 - **`zenwatt: command not found`:** log out and back in once, so your terminal sees the new command.
 - **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT, CoolerControl or the stress tests; only the pages that
   need them stop.
+- **One icon in the app menu:** CoolerControl and LACT that ZenWatt installs get none of their own; the Fans and Graphics card
+  tabs open them, and **Show in app menu** or **Install desktop app** there adds one. **Hide from app menu** also works for
+  copies you had already.
 - **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
   Curve Optimizer and power changes.
 - **Fans tab:** connect it once with an access token from CoolerControl. See [Fans](docs/installation.md#fans).
