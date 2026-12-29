@@ -48,8 +48,10 @@ class AppRow(QWidget):
             or f"Install {self.app.name}'s own window, with an icon in your app menu. "
             "ZenWatt works without it. Asks for your password"
         )
-        if offer.menu != self.menu_btn.text():  # changed outside this page: what was said is over
-            self.note.clear()
+        menu_changed = (offer.menu, offer.menu_works) != (self.menu_btn.text(), self.menu_btn.isEnabled())
+        open_gone = not offer.open_tip and self.note.text().startswith("Could not open")
+        if menu_changed or open_gone:  # changed outside this page: what was said is over
+            self.say("")
         self.menu_btn.setVisible(bool(offer.menu))
         self.menu_btn.setText(offer.menu)
         self.menu_btn.setToolTip(offer.menu_tip)

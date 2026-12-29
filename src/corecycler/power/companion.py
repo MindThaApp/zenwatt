@@ -38,7 +38,9 @@ APPS = {"coolercontrol": COOLERCONTROL, "lact": LACT}
 # -- the menu entry ---------------------------------------------------------
 def data_home() -> Path:
     """The data folder of the user who started ZenWatt, also under sudo, where XDG_DATA_HOME may be root's."""
-    home, named = paths.user_home(), Path(os.environ.get("XDG_DATA_HOME", ""))
+    home = Path(os.path.normpath(paths.user_home()))
+    raw = os.environ.get("XDG_DATA_HOME", "")
+    named = Path(os.path.normpath(raw)) if raw else Path()
     ours = os.geteuid() != 0 or home in named.parents
     return named if named.is_absolute() and ours else home / ".local/share"
 
@@ -77,7 +79,8 @@ def entry_state(app: App) -> str:
     path = user_entry(app)
     if _is_marked(path):
         return HIDDEN
-    return OWN if os.path.lexists(path) else SHOWN
+    with paths.as_user():
+        return OWN if os.path.lexists(path) else SHOWN
 
 
 def _hidden_text(text: str) -> str:

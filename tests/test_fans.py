@@ -601,9 +601,21 @@ def test_the_menu_entry_goes_and_comes_back(tab, pc_with):
     assert "no longer in your app menu" in tab.app_row.note.text()
     tab.app_row.menu_btn.click()
     assert not entry.exists() and tab.app_row.menu_btn.text() == "Hide from app menu"
+    assert "is in your app menu" in tab.app_row.note.text()
     entry.write_text("mine")
     tab._show_app()
     assert not tab.app_row.menu_btn.isEnabled() and "your own" in tab.app_row.menu_btn.toolTip()
+    assert tab.app_row.note.text() == ""
+
+
+def test_change_token_does_not_show_duplicate_open_button(tab, pc_with):
+    pc_with("coolercontrol")
+    opened(tab)
+    tab.token_btn.click()
+    assert not tab.connect_box.isHidden()
+    assert not tab.open_btn.isHidden() and tab.connect_open_btn.isHidden()
+    tab._show_problem(cc.FansUnavailable(cc.NO_TOKEN))
+    assert tab.open_btn.isHidden() and not tab.connect_open_btn.isHidden()
 
 
 @pytest.mark.parametrize("works", [True, False])
@@ -1340,8 +1352,15 @@ def test_a_too_old_service_is_only_shown(tab, service, monkeypatch):
     about(service, "5.1.9")
     service.settings = {"fan1": {"speed_fixed": 60}}
     assert not editing(tab) and nothing_can_be_changed(tab, service)
-    assert "5.1.9 is too old" in tab.notices.text() and tab.command.text() == cc.UPDATE_COMMAND
+    assert "5.1.9 is too old" in tab.notices.text() and tab.command.text() == cc.update_command(desktop_app=True)
     assert not tab.command_row.isHidden() and "1,500 RPM" in tab._boxes[BOARD, "fan1"].now.text()
+
+
+def test_too_old_update_command_omits_desktop_app_when_not_installed(tab, service, monkeypatch):
+    monkeypatch.setattr(fans_tab.shutil, "which", lambda n: "/usr/bin/apt" if n == "apt" else None)
+    about(service, "5.1.9")
+    opened(tab)
+    assert tab.command.text() == cc.UPDATE_COMMAND and "coolercontrol" not in tab.command.text().split()
 
 
 def test_a_newer_service_works_and_says_so(tab, service):
