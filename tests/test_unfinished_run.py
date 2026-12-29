@@ -662,7 +662,9 @@ def _real_driver(tmp_path, monkeypatch, chip):
     from tests.test_smu_trust_writes import OK, STRIX_HALO
 
     monkeypatch.setattr(driver_mod, "_read_boot_id", lambda path=None: "boot-A")
-    smu = driver_mod.RyzenSMU(STRIX_HALO, MagicMock(), dry_run=False, trust_writes=True, shadow_path=tmp_path / "co.json")
+    smu = driver_mod.RyzenSMU(
+        STRIX_HALO, MagicMock(), dry_run=False, trust_writes=True, shadow_path=tmp_path / "co.json"
+    )
     topo = MagicMock()
     topo.cores = {i: MagicMock(ccd=i // 8) for i in range(4)}
     monkeypatch.setattr(driver_mod, "encode_co_arg", lambda core, value, *_a, **_k: (core, value))

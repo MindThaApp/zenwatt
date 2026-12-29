@@ -134,7 +134,9 @@ def recommended_driver(board_vendor: str, board_name: str) -> tuple[str, str]:
         return "it87", DKMS
     if "micro-star" in vendor or "msi" in vendor:
         # Modern MSI AM4/AM5 boards (B550, B650, B850, X570, X670, X870, A520, A620) use NCT6687/NCT6683.
-        if re.search(r"\b[ABX][5678]\d0\b", board) or any(tag in board for tag in ("B550", "B650", "B850", "X570", "X670", "X870")):
+        if re.search(r"\b[ABX][5678]\d0\b", board) or any(
+            tag in board for tag in ("B550", "B650", "B850", "X570", "X670", "X870")
+        ):
             return "nct6683", INTREE
         return "nct6775", INTREE
     if "asus" in vendor or "asrock" in vendor:

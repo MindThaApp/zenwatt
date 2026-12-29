@@ -429,7 +429,8 @@ class MainWindow(QMainWindow):
         self._lact_tab = LactTab(is_busy=self._tuning_active)
         self._tabs.addTab(self._lact_tab, "Graphics card")
         self._tabs.setTabToolTip(
-            self._tabs.indexOf(self._lact_tab), "Power limit, clocks, voltage and fan of the graphics card, through LACT"
+            self._tabs.indexOf(self._lact_tab),
+            "Power limit, clocks, voltage and fan of the graphics card, through LACT",
         )
         self._fans_tab = FansTab()
         self._fans_tab.card_fans.connect(self._lact_tab.set_cooler_cards)
@@ -671,7 +672,9 @@ class MainWindow(QMainWindow):
             )
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-                QMessageBox.warning(self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed.")
+                QMessageBox.warning(
+                    self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed."
+                )
                 return
             with contextlib.suppress(OSError):
                 companion.show_all()  # the package cannot: it does not know whose app menu it was

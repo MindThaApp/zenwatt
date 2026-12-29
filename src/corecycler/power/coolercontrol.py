@@ -275,7 +275,9 @@ class CoolerControl:
             conn.request("POST", "/login", headers={"Authorization": f"Basic {creds}", "Accept": "application/json"})
             reply = conn.getresponse()
             status, raw = reply.status, reply.read()
-            cookies = "; ".join(c.split(";", 1)[0].strip() for c in reply.headers.get_all("Set-Cookie", []) if c.strip())
+            cookies = "; ".join(
+                c.split(";", 1)[0].strip() for c in reply.headers.get_all("Set-Cookie", []) if c.strip()
+            )
         except ConnectionRefusedError:
             raise FansUnavailable(NOT_RUNNING if self._installed() else NOT_INSTALLED) from None
         except (OSError, http.client.HTTPException) as e:

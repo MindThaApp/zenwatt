@@ -545,7 +545,10 @@ class FansTab(ServicePage):
             self.driver_install_btn.setVisible(can_run)
             self.driver_install_btn.setEnabled(not self._applying)
         self.driver_box.setVisible(show_driver)
-        command = {cc.NOT_INSTALLED: service_state.install_command("fans"), cc.NOT_RUNNING: cc.START_COMMAND}.get(self._state, "")
+        command = {
+            cc.NOT_INSTALLED: service_state.install_command("fans"),
+            cc.NOT_RUNNING: cc.START_COMMAND,
+        }.get(self._state, "")
         self.command_row.show_command(command)
         self.connect_box.setVisible(self._state == cc.NO_TOKEN)
         self._answers = isinstance(error, str)  # a text is about the fans: CoolerControl itself answered

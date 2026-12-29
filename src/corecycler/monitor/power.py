@@ -139,7 +139,8 @@ class PowerMonitor:
     def _energy_range_uj(self) -> int | None:
         """The value at which the counter starts again from 0."""
         try:
-            return int((self._package_path.parent / "max_energy_range_uj").read_text().strip())  # type: ignore[union-attr]
+            path = self._package_path.parent / "max_energy_range_uj"  # type: ignore[union-attr]
+            return int(path.read_text().strip())
         except (ValueError, OSError):
             return None
 
