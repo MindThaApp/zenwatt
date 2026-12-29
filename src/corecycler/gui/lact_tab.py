@@ -28,8 +28,9 @@ from PySide6.QtWidgets import (
 )
 
 from corecycler.gui.style import theme
+from corecycler.gui.widgets.app_row import AppRow
 from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, CommandRow, Notices, ServicePage
-from corecycler.power import lact, service_state
+from corecycler.power import companion, lact, service_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -90,6 +91,10 @@ class LactTab(ServicePage):
         page.addWidget(self.command_row)
         self.notices = Notices()
         page.addWidget(self.notices)
+        self.app_row = AppRow(companion.LACT)
+        self.app_row.open_clicked.connect(self._open_lact)
+        self.open_btn = self.app_row.open_btn
+        page.addWidget(self.app_row)
 
         self.content = QWidget()
         page.addWidget(self.content)
@@ -104,10 +109,6 @@ class LactTab(ServicePage):
         self.gpu_combo.currentIndexChanged.connect(self._on_gpu_changed)
         head.addWidget(self.gpu_combo)
         head.addStretch(1)
-        self.open_btn = QPushButton("Open LACT")
-        self.open_btn.setToolTip("Every other GPU setting, in LACT's own window")
-        self.open_btn.clicked.connect(self._open_lact)
-        head.addWidget(self.open_btn)
         box.addLayout(head)
 
         self.live_box = QGroupBox("Now")
@@ -259,6 +260,7 @@ class LactTab(ServicePage):
             self.message.setText(text)
         self.message.show()
         self.command_row.show_command(getattr(error, "command", ""))
+        self._show_app(answers=isinstance(error, str))  # a text is about the cards: LACT itself answered
         self.notices.hide()
         self.content.hide()
         self._changes.clear()
@@ -283,7 +285,7 @@ class LactTab(ServicePage):
             for d in devices:
                 self.gpu_combo.addItem(lact.card_label(d), d["id"])
             self.gpu_combo.setCurrentIndex(self.gpu_combo.findData(gpu))
-        self.open_btn.setVisible(shutil.which("lact") is not None)
+        self._show_app(answers=True)
         self.live_box.setVisible(readable)
         self.command_row.hide()
         self._show_service()
@@ -300,6 +302,10 @@ class LactTab(ServicePage):
             self._show_settings(data)
             self._shown = gpu
         self._sync_buttons()
+
+    def _show_app(self, answers: bool) -> None:
+        installed, entry = shutil.which("lact") is not None, companion.entry_state(companion.LACT)
+        self.app_row.show_offer(companion.offer(companion.LACT, installed=installed, opens=answers, entry=entry))
 
     def set_cooler_cards(self, names: tuple[str, ...]) -> None:
         """Cards whose fan CoolerControl drives; the Fans page tells."""
@@ -495,7 +501,7 @@ class LactTab(ServicePage):
                 ["lact", "gui"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
         except OSError as e:
-            self._say(f"Could not open LACT: {e}", bad=True)
+            self.app_row.say(f"Could not open LACT: {e}", bad=True)
 
     def shutdown(self) -> None:
         self._countdown.stop()

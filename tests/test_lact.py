@@ -17,7 +17,7 @@ from PySide6.QtCore import QDeadlineTimer
 from PySide6.QtWidgets import QApplication
 
 from corecycler.gui.lact_tab import LactTab
-from corecycler.power import lact
+from corecycler.power import companion, lact
 
 IGPU, CARD = "igpu", "card"
 CONFIG = {
@@ -626,3 +626,26 @@ def test_a_version_without_the_question_is_not_held_to_an_older_answer(tab, daem
     assert _told(tab)
     daemon.about = {}
     assert _told(tab) == "" and tab.settings_box.isEnabled()
+
+
+def test_the_menu_entry_can_be_switched_in_every_state(tab, monkeypatch, tmp_path):
+    system = tmp_path / "system/applications"
+    system.mkdir(parents=True)
+    (system / companion.LACT.entry).write_text("[Desktop Entry]\nName=LACT\n")
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(system.parent))
+    monkeypatch.setattr(lact.shutil, "which", lambda n: f"/usr/bin/{n}")
+    menu, open_ = tab.app_row.menu_btn, tab.open_btn
+    tab._show_app(answers=True)
+    assert menu.text() == "Hide from app menu" and not open_.isHidden() and tab.app_row.install_btn.isHidden()
+    menu.click()
+    assert companion.entry_state(companion.LACT) == companion.HIDDEN
+    tab._show_unavailable(lact.LactUnavailable(lact.NOT_RUNNING, lact.START_COMMAND))
+    assert menu.text() == "Show in app menu" and open_.isHidden()  # opening it would only show an error
+    menu.click()
+    assert companion.entry_state(companion.LACT) == companion.SHOWN
+    (system / companion.LACT.entry).unlink()
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
+    tab._show_unavailable(lact.LactUnavailable(lact.NOT_INSTALLED))
+    assert menu.isHidden() and open_.isHidden()

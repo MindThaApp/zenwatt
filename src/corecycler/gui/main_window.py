@@ -634,7 +634,7 @@ class MainWindow(QMainWindow):
         import shutil
         import subprocess
 
-        from corecycler.power import service_state
+        from corecycler.power import companion, service_state
 
         is_deb = Path(__file__).resolve().is_relative_to(Path("/usr/lib/zenwatt"))
         script = service_state.install_script()
@@ -670,6 +670,8 @@ class MainWindow(QMainWindow):
                 detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
                 QMessageBox.warning(self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed.")
                 return
+            with contextlib.suppress(OSError):
+                companion.show_all()  # the package cannot: it does not know whose app menu it was
             QMessageBox.information(self, "ZenWatt uninstalled", "ZenWatt has been uninstalled and will now close.")
             QApplication.quit()
             return
