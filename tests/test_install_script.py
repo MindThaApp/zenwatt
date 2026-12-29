@@ -16,8 +16,9 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parents[1] / "install.sh"
-FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrold")
+FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrol")  # the last also covers coolercontrold
 CARD = ("/usr/bin/lact", "/usr/local/bin/lact", "/etc/os-release", "/etc/lact/config.yaml", "/run/lactd.sock")
+LACT_ENTRY = "io.github.ilya_zlobintsev.LACT.desktop"
 REPO = "https://github.com/amkillam/ryzen_smu.git"
 pytestmark = pytest.mark.skipif(
     not (SCRIPT.exists() and shutil.which("bash") and shutil.which("git") and shutil.which("make")),
@@ -238,7 +239,7 @@ def _fans_pc(pc, fault: str) -> None:
     note = f'echo "$(basename "$0") $*" >> {pc.log}\n'
     pc.tool("curl", note + ("exit 22" if fault == "key" else "echo key"))
     pc.tool("dpkg", "echo amd64")
-    bad = {"update": '"$1" = update', "install": '"$*" = "install -y coolercontrol"'}.get(fault, "a = b")
+    bad = {"update": '"$1" = update', "install": '"$*" = "install -y coolercontrold"'}.get(fault, "a = b")
     pc.tool("apt-get", note + f"if [ {bad} ]; then exit 100; fi")
     pc.tool("systemctl", note + f'[ "$1" != "{fault}" ] || exit 1')
 
@@ -370,7 +371,7 @@ def _card_pc(pc, fault: str = "nothing") -> None:
     script = pc.app / "install.sh"
     good = hashlib.sha256(b"package\n").hexdigest()
     text, found = re.subn(r"\b[0-9a-f]{64}\b", good, script.read_text())
-    assert found == 3
+    assert found == 4  # three of LACT, one of ZenSMU
     script.write_text(text)
     note = f'echo "$(basename "$0") $*" >> {pc.log}\n'
     says = "changed" if fault == "checksum" else "package"
@@ -486,9 +487,130 @@ def test_uninstall_says_how_to_remove_lact_and_leaves_it(pc):
     assert "sudo apt remove lact" in r.stdout and "defaults" in r.stdout and _asked_for_nothing(pc)
 
 
+# --- the app menu, and CoolerControl's own window ---------------------------------
+
+
+def _menu_pc(pc) -> Path:
+    """LACT is in the system's app menu; returns where the user's own entry for it goes."""
+    src = pc.app / "src/corecycler"
+    for part in ("power/companion.py", "config/paths.py"):
+        for f in (src / part, src / "__init__.py", (src / part).with_name("__init__.py")):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("")
+        shutil.copy(SCRIPT.parent / "src/corecycler" / part, src / part)
+    system = pc.system / "usr/share/applications"
+    system.mkdir(parents=True)
+    (system / LACT_ENTRY).write_text("[Desktop Entry]\nName=LACT\n")
+    pc.env["XDG_DATA_DIRS"] = str(system.parent)
+    return pc.home / ".local/share/applications" / LACT_ENTRY
+
+
+@pytest.mark.parametrize("deb", [True, False])
+def test_a_lact_that_zenwatt_installs_gets_no_menu_entry_until_uninstall(pc, deb):
+    _card_pc(pc)
+    entry = _menu_pc(pc)
+    if deb:  # the package has no src folder
+        (pc.app / "src/corecycler").rename(pc.app / "corecycler")
+    r = pc.run("card yes")
+    assert r.returncode == 0 and "no icon in your app menu" in r.stdout and "app menu was not" not in r.stderr
+    assert "NoDisplay=true" in entry.read_text()
+    r = pc.run("uninstall")
+    assert r.returncode == 0 and "LACT is in your app menu again" in r.stdout and not entry.exists()
+
+
+def test_the_data_folder_named_by_the_user_is_used(pc, tmp_path):
+    _card_pc(pc)
+    entry = _menu_pc(pc)
+    data = tmp_path / "data"
+    assert pc.run("card yes", XDG_DATA_HOME=str(data)).returncode == 0
+    assert (data / "applications" / LACT_ENTRY).exists() and not entry.exists()
+
+
+def test_a_lact_that_was_there_keeps_its_menu_entry(pc):
+    _card_pc(pc)
+    entry = _menu_pc(pc)
+    (pc.system / "usr/bin").mkdir(parents=True, exist_ok=True)
+    (pc.system / "usr/bin/lact").write_text("theirs")
+    (pc.system / "usr/bin/lact").chmod(0o755)
+    assert "already installed" in pc.run("card yes").stdout and not entry.exists()
+
+
+def test_a_menu_entry_of_the_user_survives_install_and_uninstall(pc):
+    _card_pc(pc)
+    entry = _menu_pc(pc)
+    entry.parent.mkdir(parents=True)
+    entry.write_text("mine")
+    r = pc.run("card yes")
+    assert r.returncode == 0 and "is your own" in r.stdout and "no icon" not in r.stdout
+    assert pc.run("uninstall").returncode == 0 and entry.read_text() == "mine"
+
+
+def test_the_fans_step_installs_the_service_alone(pc):
+    _fans_pc(pc, "nothing")
+    assert pc.run("fans").returncode == 0
+    asked = [line.split()[2:] for line in pc.log.read_text().splitlines() if line.startswith("apt-get install")]
+    assert ["-y", "coolercontrold"] in asked and not any("coolercontrol" in a for a in asked)
+
+
+def _fans_app_pc(pc, fault: str = "", offered: bool = True) -> Path:
+    """CoolerControl's service is there; returns its desktop app, which apt can add."""
+    _fans_pc(pc, "nothing")
+    app = pc.system / "usr/bin/coolercontrol"
+    app.parent.mkdir(parents=True)
+    app.with_name("coolercontrold").write_text("")
+    app.with_name("coolercontrold").chmod(0o755)
+    put = f"echo > {app}; chmod 755 {app}"
+    result = {"apt": "exit 100", "other package": f"{put}; exit 100"}.get(fault, put)
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; [ "$*" != "install -y coolercontrol" ] || {{ {result}; }}')
+    pc.tool("apt-cache", f"echo '  Candidate: {'5.2.1' if offered else '(none)'}'")
+    return app
+
+
+@pytest.mark.parametrize("offered", [True, False])
+@pytest.mark.parametrize("fault", ["", "apt", "other package"])
+def test_the_desktop_app_is_added_and_a_failure_keeps_the_service(pc, fault, offered):
+    app = _fans_app_pc(pc, fault, offered)
+    r = pc.run("fans-app")
+    assert (r.returncode == 0) is (fault != "apt") is app.exists(), r.stderr
+    assert ("could not be installed" in r.stderr) is (fault == "apt")
+    assert (pc.system / SOURCE).exists() is (pc.system / KEY).exists() is (not offered and fault != "apt")
+    assert app.with_name("coolercontrold").exists()
+
+
+def test_a_failed_desktop_app_keeps_the_package_source_of_the_service(pc):
+    text = _fans_source(pc)
+    (pc.system / SOURCE).write_text(text)
+    shutil.rmtree(pc.system / "usr/bin", ignore_errors=True)
+    _fans_app_pc(pc, "apt", offered=False)
+    assert pc.run("fans-app").returncode != 0
+    assert (pc.system / SOURCE).read_text() == text and (pc.system / KEY).exists()
+
+
+def test_the_desktop_app_needs_the_service_and_is_installed_once(pc):
+    app = _fans_app_pc(pc)
+    app.write_text("theirs")
+    app.chmod(0o755)
+    r = pc.run("fans-app")
+    assert r.returncode == 0 and "already installed" in r.stdout and _asked_for_nothing(pc)
+    shutil.rmtree(app.parent)
+    r = pc.run("fans-app")
+    assert r.returncode != 0 and "install.sh fans" in r.stderr and _asked_for_nothing(pc)
+
+
+@pytest.mark.parametrize("desktop", [True, False])
+def test_uninstall_names_only_the_packages_that_are_there(pc, desktop):
+    app = _fans_app_pc(pc)
+    if desktop:
+        app.write_text("")
+        app.chmod(0o755)
+    said = pc.run("uninstall").stdout
+    assert ("sudo apt remove coolercontrol coolercontrold\n" in said) is desktop
+    assert ("sudo apt remove coolercontrold\n" in said) is not desktop
+
+
 def test_an_unknown_step_names_the_ones_there_are(pc):
     r = pc.run("crad")
-    assert r.returncode != 0 and " fans, card, uninstall" in r.stderr
+    assert r.returncode != 0 and " fans-app, fan-driver, card," in r.stderr
 
 
 # --- run again, stopped halfway, after an upgrade of the system ------------------
@@ -612,7 +734,7 @@ def test_a_package_source_left_by_a_stopped_run_is_taken_back(pc, part):
 
 
 @pytest.mark.parametrize("signal", ["INT", "HUP", "TERM"])
-@pytest.mark.parametrize("at", ["curl", "apt-get install -y coolercontrol", "mv", "installed"])
+@pytest.mark.parametrize("at", ["curl", "apt-get install -y coolercontrold", "mv", "installed"])
 def test_stopping_the_fans_step_leaves_nothing_behind(pc, at, signal):
     _fans_pc(pc, "nothing")
     group = '-- -"$(ps -o pgid= $$ | tr -d " ")"'
@@ -624,7 +746,7 @@ def test_stopping_the_fans_step_leaves_nothing_behind(pc, at, signal):
     if at == "installed":
         program.parent.mkdir(parents=True)
         stop = f"echo > {program}; chmod 755 {program}; {stop}"
-        at = "apt-get install -y coolercontrol"
+        at = "apt-get install -y coolercontrold"
     name, _, args = at.partition(" ")
     pc.tool(name, f'if [ -z "{args}" ] || [ "$*" = "{args}" ]; then {stop}; fi')
     # A test run in the background ignores Ctrl+C, and would hand that on.
@@ -821,7 +943,7 @@ def test_an_apt_error_of_another_package_stops_only_when_something_is_missing(pc
     program = pc.system / "usr/bin/coolercontrold"
     program.parent.mkdir(parents=True)
     got = f"echo > {program}; chmod 755 {program}" if works else ":"
-    body = f'[ "$1" != update ] || exit 0; [ "$*" != "install -y coolercontrol" ] || {{ {got}; }}; exit 100'
+    body = f'[ "$1" != update ] || exit 0; [ "$*" != "install -y coolercontrold" ] || {{ {got}; }}; exit 100'
     pc.tool("apt-get", body)
     r = pc.run("fans")
     assert (r.returncode == 0) is works and ("is running" in r.stdout) is works
@@ -941,7 +1063,7 @@ def test_uninstall_does_not_send_apt_after_a_lact_that_apt_did_not_install(pc):
         ("card yes", None, "curl"),
         ("card yes", None, "apt-get install -y /tmp/"),  # the package itself is complete by then
         ("all", "n\ny\n", "curl"),
-        ("all", "y\ny\n", "apt-get install -y coolercontrol"),
+        ("all", "y\ny\n", "apt-get install -y coolercontrold"),
     ],
 )
 def test_ctrl_c_stops_everything_that_comes_after_it(pc, step, keys, stops):

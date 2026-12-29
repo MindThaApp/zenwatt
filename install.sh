@@ -7,9 +7,10 @@
 #   ./install.sh smu        ryzen_smu kernel driver (Curve Optimizer on AMD Ryzen)
 #   ./install.sh app        ZenWatt itself, with its app menu entry
 #   ./install.sh cores      let your login lock a stress test to one core
-#   ./install.sh fans       CoolerControl + motherboard fan driver + auto-token
+#   ./install.sh fans       CoolerControl's service + motherboard fan driver + auto-token
+#   ./install.sh fans-app   CoolerControl's own desktop app, with its app menu entry (ZenWatt does not need it)
 #   ./install.sh fan-driver motherboard fan sensor driver (it87 on Gigabyte, nct6775/nct6683 on ASUS/MSI/ASRock)
-#   ./install.sh card       LACT, for the graphics card (asks first; "card yes" does not)
+#   ./install.sh card       LACT, for the graphics card, without an app menu entry (asks first; "card yes" does not)
 #   ./install.sh zensmu     ZenSMU + iGPU load tool (asks first; "zensmu yes" does not)
 #   ./install.sh uninstall  remove ZenWatt's hardware access, boot services, app menu entry and command
 set -euo pipefail
@@ -80,6 +81,19 @@ optional_step() {
   [ "$rc" -eq 0 ] || warn "$text"
 }
 
+# menu_entry hide|show NAME, menu_entry show-all: the app menu of this user, see companion.py. Never as root: that
+# would be root's own menu.
+menu_entry() {
+  local src
+  for src in "$APP_DIR/src" "$APP_DIR"; do # a checkout, the .deb package
+    [ -f "$src/corecycler/power/companion.py" ] || continue
+    PYTHONPATH="$src" python3 -B -P -m corecycler.power.companion "$@"
+    return
+  done
+  echo "the app menu was not changed: companion.py is not there" >&2
+  return 1
+}
+
 masked() { [ "$(systemctl is-enabled "$1" 2>/dev/null)" = masked ]; }
 
 start_it_yourself() {
@@ -131,7 +145,7 @@ drop_half_source() {
   local text
   [ -e "$FANS_LIST" ] || return 0
   text="$(fans_source)"
-  if unfinished "$FANS_LIST" "$text" && [ "$(tr -d '\0' <"$FANS_LIST")" != "$text" ]; then sudo rm -f "$FANS_LIST"; fi
+  if unfinished "$FANS_LIST" "$text" && [ "$(tr -d '\0' <"$FANS_LIST")" != "$text" ]; then run_root rm -f "$FANS_LIST"; fi
 }
 
 install_deps() {
@@ -363,10 +377,10 @@ warn_fans_source_off() {
 }
 
 # Runs as root from start to end, so that taking things back never needs the password again, also when the
-# terminal is closed. Whatever stops it takes back a source and key that brought no CoolerControl.
+# terminal is closed. Whatever stops it takes back a source and key that brought no PROGRAM, which PACKAGE holds.
 get_coolercontrol() {
   set -euo pipefail
-  list="$1" key="$2" key_url="$3" program="$4" text="$5" mine='' fetch='' theirs='' finished=''
+  list="$1" key="$2" key_url="$3" program="$4" text="$5" package="$6" mine='' fetch='' theirs='' finished=''
   key_named() { grep -RqsF -- "$key" "${list%/*}" "${list%.d/*}"; }
   take_back() {
     trap '' INT TERM HUP
@@ -404,11 +418,17 @@ get_coolercontrol() {
     echo "Using the package source that is already in $list"
   fi
   # apt reports an error too when a package of another program is only half installed.
-  if ! { apt-get update && apt-get install -y coolercontrol; } && [ ! -x "$program" ]; then
+  if ! { apt-get update && apt-get install -y "$package"; } && [ ! -x "$program" ]; then
     echo "error: CoolerControl could not be installed; see the messages above" >&2
     exit 1
   fi
   finished=yes
+}
+
+# add_coolercontrol PACKAGE PROGRAM
+add_coolercontrol() {
+  run_root bash -c "$(declare -f unfinished get_coolercontrol); get_coolercontrol \"\$@\"" get_coolercontrol \
+    "$FANS_LIST" "$FANS_KEY" "$FANS_REPO/coolercontrol-archive-keyring.gpg" "$2" "$(fans_source)" "$1"
 }
 
 board_fans_present() {
@@ -556,8 +576,8 @@ install_fans() {
     say "CoolerControl for the CPU and case fans (asks for your password)"
     command -v apt-get >/dev/null || die "this step needs apt. See https://docs.coolercontrol.org/installation/"
     if ! unfinished "$FANS_LIST" "$(fans_source)"; then warn_fans_source_off; fi
-    sudo bash -c "$(declare -f unfinished get_coolercontrol); get_coolercontrol \"\$@\"" get_coolercontrol \
-      "$FANS_LIST" "$FANS_KEY" "$FANS_REPO/coolercontrol-archive-keyring.gpg" /usr/bin/coolercontrold "$(fans_source)"
+    # Only the service. Its own window and app menu entry are the package coolercontrol, see install_fans_app.
+    add_coolercontrol coolercontrold /usr/bin/coolercontrold
     new=yes
   fi
   sudo systemctl enable --now coolercontrold
@@ -569,6 +589,38 @@ install_fans() {
     return
   fi
   say "CoolerControl is running. It changes no fan until you set one. Open ZenWatt's Fans tab to connect it."
+}
+
+apt_offers() { LC_ALL=C apt-cache policy "$1" 2>/dev/null | grep -q '^ *Candidate: [^(]'; }
+
+# The source that the fans step wrote is there, whole and with its key.
+fans_source_whole() {
+  [ -e "$FANS_KEY" ] && [ -r "$FANS_LIST" ] && [ "$(tr -d '\0' <"$FANS_LIST")" = "$(fans_source)" ]
+}
+
+# Also run by the Fans tab, as root.
+install_fans_app() {
+  [ -x /usr/bin/coolercontrold ] || die "CoolerControl's service is not installed yet. First run: $APP_DIR/install.sh fans"
+  if [ -x /usr/bin/coolercontrol ]; then
+    say "CoolerControl's desktop app is already installed."
+    return
+  fi
+  say "CoolerControl's desktop app (asks for your password)"
+  command -v apt-get >/dev/null || die "this step needs apt. See https://docs.coolercontrol.org/installation/"
+  [ "$(id -u)" -ne 0 ] || export DEBIAN_FRONTEND=noninteractive # no terminal to ask in
+  drop_half_source
+  asroot apt-get update || true
+  if apt_offers coolercontrol || fans_source_whole; then
+    # apt reports an error too when a package of another program is only half installed.
+    asroot apt-get install -y coolercontrol || [ -x /usr/bin/coolercontrol ] ||
+      die "CoolerControl's desktop app could not be installed; see the messages above"
+  elif fans_source_off; then
+    die "CoolerControl's package source is switched off. To switch it on, edit $FANS_LIST"
+  else
+    add_coolercontrol coolercontrol /usr/bin/coolercontrol
+  fi
+  [ "$(id -u)" -eq 0 ] || menu_entry show coolercontrol || true # the Fans tab does this itself
+  say "CoolerControl's desktop app is installed. ZenWatt's Fans tab opens it and can hide its app menu entry."
 }
 
 # Also a LACT in a folder of its own, known by its service.
@@ -650,6 +702,9 @@ install_card() {
   asroot apt-get install -y curl ca-certificates || true # without curl, the download below says so
   # shellcheck disable=SC2086 # the name and the checksum
   get_lact $package
+  if menu_entry hide lact; then
+    echo "LACT got no icon in your app menu: ZenWatt's Graphics card tab opens it, and can add the icon."
+  fi
   sudo systemctl enable --now lactd
   systemctl is-active --quiet lactd || die "LACT is installed but does not run. See: systemctl status lactd"
   if [ -n "$saved" ]; then
@@ -718,7 +773,7 @@ install_zensmu() {
 }
 
 uninstall_app() {
-  local told=
+  local told='' packages=coolercontrold
   # First, while its program is still here: root helpers, rules and boot services.
   if [ -e "$ADMIN_HELPER" ]; then
     say "Hardware access and boot services (asks for your password)"
@@ -730,6 +785,7 @@ uninstall_app() {
       pkexec "$ADMIN_HELPER" uninstall || die "hardware access was not removed, so nothing else was. Run this again."
     fi
   fi
+  menu_entry show-all || warn "a LACT or CoolerControl that ZenWatt hid may still be missing from your app menu"
   rm -f "$LAUNCHER" "$DESKTOP" "$ICON"
   echo "Removed the app menu entry and the zenwatt command."
   echo "Your settings and $APP_DIR are still there."
@@ -751,7 +807,9 @@ uninstall_app() {
     echo "So is the core locking setting. To remove it: sudo rm $CORES_CONF && sudo systemctl daemon-reload"
   fi
   if [ -x /usr/bin/coolercontrold ]; then
-    echo "So is CoolerControl. Set your fans to automatic first, then: sudo apt remove coolercontrol coolercontrold"
+    # apt stops at a name it does not know, so the desktop app is named only when it is there.
+    if [ -x /usr/bin/coolercontrol ]; then packages="coolercontrol coolercontrold"; fi
+    echo "So is CoolerControl. Set your fans to automatic first, then: sudo apt remove $packages"
   fi
   if [ -x /usr/bin/lact ]; then
     echo "So is LACT. Set the graphics card back to its defaults first, then: sudo apt remove lact"
@@ -760,9 +818,10 @@ uninstall_app() {
   fi
 }
 
-if [ "${1:-}" != fan-driver ] || [ "${2:-}" != --as-root ]; then
-  [ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed"
-fi
+case "${1:-} ${2:-}" in
+"fan-driver --as-root" | "fans-app --as-root") ;; # run by the Fans tab, which asked for the password
+*) [ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed" ;;
+esac
 
 case "${1:-all}" in
 all | --all)
@@ -816,9 +875,10 @@ smu) install_smu ;;
 app) install_app ;;
 cores) install_cores ;;
 fans) install_fans ;;
+fans-app) install_fans_app ;;
 fan-driver) install_fan_driver ;;
 card) install_card "${2:-}" ;;
 zensmu) install_zensmu "${2:-}" ;;
 uninstall) uninstall_app ;;
-*) die "unknown step '$1' (use: --all, deps, smu, app, cores, fans, fan-driver, card, zensmu, uninstall, or nothing for everything)" ;;
+*) die "unknown step '$1' (use: --all, deps, smu, app, cores, fans, fans-app, fan-driver, card, zensmu, uninstall, or nothing for everything)" ;;
 esac

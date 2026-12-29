@@ -22,6 +22,7 @@ from corecycler.config import paths, settings
 from corecycler.power import service_state
 
 HOST, PORT = "127.0.0.1", 11987
+PAGE = f"http://{HOST}:{PORT}"  # the service's own page, with everything the desktop app has
 TIMEOUT_S = 8.0
 TOKEN_FILE = "coolercontrol-token"  # noqa: S105 (a file name)
 DEFAULT_USER = "CCAdmin"
@@ -39,7 +40,7 @@ MIN_SPEED = 20  # percent; a fan set lower may stop
 PROFILE_PREFIX = "zenwatt-"
 
 TESTED = (5, 2)  # the CoolerControl this was made with
-UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade coolercontrol"
+UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade coolercontrold coolercontrol"
 START_COMMAND = "sudo systemctl enable --now coolercontrold"
 TEXT = {
     NOT_INSTALLED: "CoolerControl is not installed. It controls the case and CPU fans; "
