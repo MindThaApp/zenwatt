@@ -772,49 +772,75 @@ install_zensmu() {
   fi
 }
 
+# What it prints on stdout is also the message at the end of an uninstall inside ZenWatt: that it is done comes
+# first, and what can be removed as well is clearly a choice. Progress goes to stderr.
 uninstall_app() {
-  local told='' packages=coolercontrold
+  local gone="the app menu entry and the zenwatt command" packages=coolercontrold menu='' src left stays=() extra=()
   # First, while its program is still here: root helpers, rules and boot services.
   if [ -e "$ADMIN_HELPER" ]; then
-    say "Hardware access and boot services (asks for your password)"
+    say "Removing hardware access and boot services (asks for your password)" >&2
     if [ -e "${ADMIN_HELPER%admin}hw" ] && [ -e "${ADMIN_HELPER%admin}extreme" ] &&
       "$VENV/bin/python" -c "import corecycler.cli" 2>/dev/null; then
-      "$VENV/bin/corecycler" access remove || die "hardware access was not removed, so nothing else was. Run this again."
-      told=1 # it also says which settings stay
+      # What it says stays is said below, once.
+      "$VENV/bin/corecycler" access remove >/dev/null ||
+        die "hardware access was not removed, so nothing else was. Run this again."
     else
-      pkexec "$ADMIN_HELPER" uninstall || die "hardware access was not removed, so nothing else was. Run this again."
+      pkexec "$ADMIN_HELPER" uninstall >&2 || die "hardware access was not removed, so nothing else was. Run this again."
     fi
+    gone="hardware access, its boot services, $gone"
   fi
-  menu_entry show-all || warn "a LACT or CoolerControl that ZenWatt hid may still be missing from your app menu"
+  menu=$(menu_entry show-all) || warn "a LACT or CoolerControl that ZenWatt hid may still be missing from your app menu"
   rm -f "$LAUNCHER" "$DESKTOP" "$ICON"
-  echo "Removed the app menu entry and the zenwatt command."
-  echo "Your settings and $APP_DIR are still there."
-  if [ -z "$told" ] && [ -f "$APP_DIR/src/corecycler/access/leftovers.py" ]; then
-    python3 -I "$APP_DIR/src/corecycler/access/leftovers.py" || true
-  fi
+
+  stays+=("Your ZenWatt settings and the folder $APP_DIR.")
+  for src in "$APP_DIR/src" "$APP_DIR"; do # a checkout, the .deb package
+    [ -f "$src/corecycler/access/leftovers.py" ] || continue
+    while IFS= read -r left; do stays+=("$left"); done < <(python3 -I "$src/corecycler/access/leftovers.py" || true)
+    break
+  done
   if compgen -G "/etc/systemd/system/corecycler-*" >/dev/null; then
-    echo "Some boot services are too. To list them: systemctl list-unit-files 'corecycler-*'"
-  fi
-  if [ -e /etc/sudoers.d/corecycler-panic ] || [ ! -x /etc/sudoers.d ]; then
-    echo "If you added the panic shortcut that needs no password, remove it: sudo rm /etc/sudoers.d/corecycler-panic"
+    stays+=("Some of ZenWatt's boot services. To list them: systemctl list-unit-files 'corecycler-*'")
   fi
   if command -v dkms >/dev/null && dkms status ryzen_smu 2>/dev/null | grep -q .; then
-    echo "So is the ryzen_smu driver. To remove it:"
-    echo "  sudo dkms remove $(smu_version) --all"
-    echo "  sudo rm $SMU_CONF"
+    stays+=("The ryzen_smu driver.")
+    extra+=("The ryzen_smu driver:" "    sudo dkms remove $(smu_version) --all" "    sudo rm $SMU_CONF")
   fi
   if [ -f "$CORES_CONF" ]; then
-    echo "So is the core locking setting. To remove it: sudo rm $CORES_CONF && sudo systemctl daemon-reload"
+    stays+=("The core locking setting.")
+    extra+=("The core locking setting:" "    sudo rm $CORES_CONF && sudo systemctl daemon-reload")
   fi
   if [ -x /usr/bin/coolercontrold ]; then
     # apt stops at a name it does not know, so the desktop app is named only when it is there.
     if [ -x /usr/bin/coolercontrol ]; then packages="coolercontrol coolercontrold"; fi
-    echo "So is CoolerControl. Set your fans to automatic first, then: sudo apt remove $packages"
+    stays+=("CoolerControl, with the fan settings saved in it.")
+    extra+=("CoolerControl (before removing CoolerControl, set your fans to automatic in it):"
+      "    sudo apt remove $packages")
   fi
   if [ -x /usr/bin/lact ]; then
-    echo "So is LACT. Set the graphics card back to its defaults first, then: sudo apt remove lact"
+    stays+=("LACT, with the graphics card settings saved in it.")
+    extra+=("LACT (before removing LACT, set the graphics card to its defaults in it):" "    sudo apt remove lact")
   elif lact_there; then
-    echo "So is LACT. Set the graphics card back to its defaults first, then remove it the way it was installed."
+    stays+=("LACT, with the graphics card settings saved in it.")
+    extra+=("LACT (before removing LACT, set the graphics card to its defaults in it):"
+      "    remove it the way it was installed")
+  fi
+  if [ -e /etc/sudoers.d/corecycler-panic ] || [ ! -x /etc/sudoers.d ]; then
+    extra+=("The panic shortcut that needs no password, if you added it:" "    sudo rm /etc/sudoers.d/corecycler-panic")
+  fi
+
+  echo "ZenWatt is uninstalled. You do not need to do anything else."
+  echo
+  echo "Removed: $gone."
+  if [ -n "$menu" ]; then echo "$menu"; fi
+  echo
+  echo "What stays on this PC:"
+  printf -- '- %s\n' "${stays[@]}"
+  if [ ${#extra[@]} -gt 0 ]; then
+    echo
+    echo "Optional, only if you want to remove these too:"
+    for left in "${extra[@]}"; do
+      case "$left" in "    "*) echo "$left" ;; *) echo "- $left" ;; esac
+    done
   fi
 }
 

@@ -634,7 +634,9 @@ class MainWindow(QMainWindow):
         import shutil
         import subprocess
 
-        from corecycler.power import companion, service_state
+        # Loaded now: the package's own files are gone once it is removed.
+        from corecycler.access import leftovers
+        from corecycler.power import companion, service_state, uninstall_text
 
         is_deb = Path(__file__).resolve().is_relative_to(Path("/usr/lib/zenwatt"))
         script = service_state.install_script()
@@ -672,7 +674,7 @@ class MainWindow(QMainWindow):
                 return
             with contextlib.suppress(OSError):
                 companion.show_all()  # the package cannot: it does not know whose app menu it was
-            QMessageBox.information(self, "ZenWatt uninstalled", "ZenWatt has been uninstalled and will now close.")
+            self._say_uninstalled(uninstall_text.after_package(leftovers.lines()))
             QApplication.quit()
             return
 
@@ -707,9 +709,18 @@ class MainWindow(QMainWindow):
             detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
             QMessageBox.warning(self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed.")
             return
-        summary = (proc.stdout or "ZenWatt was uninstalled.").strip()
-        QMessageBox.information(self, "ZenWatt uninstalled", summary)
+        self._say_uninstalled((proc.stdout or "").strip() or uninstall_text.DONE)
         QApplication.quit()
+
+    def _say_uninstalled(self, text: str) -> None:
+        """That it is done stands out; what stays and what is optional comes under it, all of it selectable."""
+        first, _, rest = text.partition("\n")
+        ok = QMessageBox.StandardButton.Ok
+        box = QMessageBox(QMessageBox.Icon.Information, "ZenWatt uninstalled", first, ok, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setInformativeText(f"{rest.strip()}\n\nZenWatt closes when you press OK.".strip())
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.exec()
 
     def _build_zoom_menu(self, menu: QMenu) -> None:
         zoom = getattr(QApplication.instance(), "_zoom", None)

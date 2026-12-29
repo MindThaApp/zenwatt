@@ -1053,7 +1053,26 @@ def test_uninstall_does_not_send_apt_after_a_lact_that_apt_did_not_install(pc):
     lact.write_text("")
     lact.chmod(0o755)
     r = pc.run("uninstall")
-    assert "So is LACT" in r.stdout and "apt remove lact" not in r.stdout
+    assert "- LACT, with" in r.stdout and "apt remove lact" not in r.stdout
+
+
+def test_uninstall_says_first_that_it_is_done_and_that_the_rest_is_a_choice(pc):
+    _installed(pc)
+    _fans_app_pc(pc)
+    lact = pc.system / "usr/bin/lact"
+    lact.write_text("")
+    lact.chmod(0o755)
+    pc.tool("pkexec", "echo removed a file")
+    r = pc.run("uninstall")
+    said = r.stdout
+    assert said.startswith("ZenWatt is uninstalled. You do not need to do anything else.\n"), r.stderr
+    done, stays, optional = said.partition("What stays on this PC:")[0], *said.split("What stays on this PC:")[1].split(
+        "Optional, only if you want to remove these too:"
+    )
+    assert "Removed: hardware access" in done and "- CoolerControl" in stays and "- LACT" in stays
+    assert "sudo apt" not in done + stays and "before removing CoolerControl, set your fans to automatic" in optional
+    assert "before removing LACT, set the graphics card to its defaults" in optional
+    assert "removed a file" not in said and "\n    sudo apt remove lact\n" in optional
 
 
 @pytest.mark.parametrize(

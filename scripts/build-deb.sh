@@ -99,7 +99,8 @@ remove | purge)
   if [ -x /usr/local/lib/zenwatt/zenwatt-admin ]; then
     /usr/local/lib/zenwatt/zenwatt-admin uninstall >/dev/null 2>&1 || true
   fi
-  echo "If ZenWatt hid LACT or CoolerControl from your app menu, delete these files to show them again:"
+  echo "Nothing else is needed to remove ZenWatt. Optional: if LACT or CoolerControl is missing from your app menu"
+  echo "because ZenWatt hid it, delete its file to show it again:"
   echo "  ~/.local/share/applications/io.github.ilya_zlobintsev.LACT.desktop"
   echo "  ~/.local/share/applications/org.coolercontrol.CoolerControl.desktop"
   ;;

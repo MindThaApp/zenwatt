@@ -42,14 +42,17 @@ def lines(
     if units:
         out.append(
             "ZenSMU is a separate program and still sets its saved voltage, power and clock settings at every "
-            "start. ZenWatt's own limits no longer go with them. To stop that: "
+            "start. ZenWatt's own limits no longer go with them. If you want to stop that: "
             f"sudo systemctl disable {' '.join(units)}"
         )
     if unit_on("lactd.service", run):
-        out.append("LACT still sets the graphics card settings you kept, after every start. Change them in LACT.")
+        out.append(
+            "LACT still sets the graphics card settings you kept, after every start. They can be changed in LACT."
+        )
     if unit_on("coolercontrold.service", run):
         out.append(
-            "CoolerControl still sets the fan speeds you applied, after every start. Change them in CoolerControl."
+            "CoolerControl still sets the fan speeds you applied, after every start. "
+            "They can be changed in CoolerControl."
         )
     if which("powerprofilesctl"):
         out.append("The desktop's power mode stays as it was last set.")

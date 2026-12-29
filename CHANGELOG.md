@@ -6,6 +6,11 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Changed (2026-12-29 uninstalling)
+
+- The message after uninstalling says first that ZenWatt is uninstalled and that nothing else is
+  needed. What stays on the PC comes next, and how to remove that too is marked as optional.
+
 ### Added (2026-12-29 Read all)
 
 - Power & Clocks: **Read all** reads every CPU figure ZenSMU offers after the administrator
