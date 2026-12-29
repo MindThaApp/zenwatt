@@ -1368,7 +1368,7 @@ class ZenSmuTab(QWidget):
     def _cores_rolled_back(self) -> str:
         """The state from before the last change can hold what a killed run tested."""
         CoresReset().bring_back()
-        now, note = self._note_live()
+        _, note = self._note_live()
         if note == UNKNOWN and not CoresBefore().unknown():
             return NOT_NOTED
         return note

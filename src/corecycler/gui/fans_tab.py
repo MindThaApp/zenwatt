@@ -219,7 +219,7 @@ class FanBox(QGroupBox):
     def _show_plan(self, plan: cc.Plan) -> None:
         self._shown = plan
         widgets = (self.mode, self.speed, self.source, *self.points.values())
-        blockers = [QSignalBlocker(w) for w in widgets]
+        _blockers = [QSignalBlocker(w) for w in widgets]
         self.mode.setCurrentIndex(self.mode.findData(plan.mode))
         # Wide enough for the speed it really has: a box would show another number instead.
         speeds = [cc.lowest(self.fan), self.fan.highest] + [plan.speed] * (plan.mode == cc.FIXED)
@@ -228,7 +228,7 @@ class FanBox(QGroupBox):
         for temp, spin in self.points.items():
             spin.setValue(plan.curve[temp])
         self.source.setCurrentIndex(self._first_choice() if plan.source is None else self._find_source(plan.source))
-        del blockers
+        del _blockers
 
     def _show_mode(self) -> None:
         mode = self.mode.currentData()
