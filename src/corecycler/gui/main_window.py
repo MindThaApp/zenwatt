@@ -620,9 +620,94 @@ class MainWindow(QMainWindow):
         )
         self._core_list_action.setChecked(self._settings.always_show_core_list)
         self._core_list_action.toggled.connect(self._on_always_show_core_list)
+        menu.addSeparator()
+        self._uninstall_action = menu.addAction("Uninstall ZenWatt...")
+        self._uninstall_action.setToolTip(
+            "Remove ZenWatt's hardware access, boot services, app menu entry and launcher"
+        )
+        self._uninstall_action.triggered.connect(self._on_uninstall_zenwatt)
         button.setMenu(menu)
         row.addWidget(button)
         self._settings_btn = button
+
+    def _on_uninstall_zenwatt(self) -> None:
+        import shutil
+        import subprocess
+
+        from corecycler.power import service_state
+
+        is_deb = Path(__file__).resolve().is_relative_to(Path("/usr/lib/zenwatt"))
+        script = service_state.install_script()
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        if is_deb:
+            ans = QMessageBox.question(
+                self,
+                "Uninstall ZenWatt",
+                "ZenWatt is installed as a system package (.deb).\n\n"
+                "You can uninstall it from GNOME Software / App Center, or let ZenWatt run "
+                "'apt-get purge -y zenwatt' now (asks for your administrator password).\n\n"
+                "Uninstall the ZenWatt package now?",
+                yes | no,
+                no,
+            )
+            if ans != yes:
+                return
+            if shutil.which("pkexec") is None:
+                QMessageBox.information(
+                    self,
+                    "Uninstall ZenWatt",
+                    "Run this command in a terminal to uninstall:\n\nsudo apt purge -y zenwatt",
+                )
+                return
+            proc = subprocess.run(  # noqa: S603, S607
+                ["pkexec", "apt-get", "purge", "-y", "zenwatt"],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+                QMessageBox.warning(self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed.")
+                return
+            QMessageBox.information(self, "ZenWatt uninstalled", "ZenWatt has been uninstalled and will now close.")
+            QApplication.quit()
+            return
+
+        if script is None:
+            QMessageBox.information(
+                self,
+                "Uninstall ZenWatt",
+                "ZenWatt was not installed with install.sh or the .deb package. "
+                "Remove it the same way you installed it (for example, via your NixOS configuration).",
+            )
+            return
+
+        ans = QMessageBox.question(
+            self,
+            "Uninstall ZenWatt",
+            "Remove ZenWatt's hardware access, boot services, app menu entry, and the 'zenwatt' command?\n\n"
+            "This may ask for your administrator password. Your saved settings and source folder are kept "
+            "unless you delete them yourself.",
+            yes | no,
+            no,
+        )
+        if ans != yes:
+            return
+        proc = subprocess.run(  # noqa: S603, S607
+            ["/bin/bash", str(script), "uninstall"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            QMessageBox.warning(self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed.")
+            return
+        summary = (proc.stdout or "ZenWatt was uninstalled.").strip()
+        QMessageBox.information(self, "ZenWatt uninstalled", summary)
+        QApplication.quit()
 
     def _build_zoom_menu(self, menu: QMenu) -> None:
         zoom = getattr(QApplication.instance(), "_zoom", None)

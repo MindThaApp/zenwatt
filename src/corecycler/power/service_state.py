@@ -9,10 +9,18 @@ from pathlib import Path
 OLDER, TESTED, NEWER, UNKNOWN = "older", "tested", "newer", "unknown"
 
 
+def install_script() -> Path | None:
+    """Path to install.sh in a source checkout or the .deb install directory, or None."""
+    for candidate in (Path(__file__).resolve().parents[3] / "install.sh", Path("/usr/lib/zenwatt/install.sh")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def install_command(step: str) -> str:
-    """The step of install.sh that adds a service, or an empty string outside a source folder."""
-    script = Path(__file__).resolve().parents[3] / "install.sh"
-    return f"{shlex.quote(str(script))} {step}" if script.is_file() else ""
+    """The step of install.sh that adds a service, or an empty string outside a source/deb install."""
+    script = install_script()
+    return f"{shlex.quote(str(script))} {step}" if script is not None else ""
 
 
 def compare(version: object, tested: tuple[int, int]) -> str:

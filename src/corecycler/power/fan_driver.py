@@ -143,8 +143,10 @@ def recommended_driver(board_vendor: str, board_name: str) -> tuple[str, str]:
 
 
 def _default_install_script() -> Path | None:
-    script = Path(__file__).resolve().parents[3] / "install.sh"
-    return script if script.is_file() else None
+    for candidate in (Path(__file__).resolve().parents[3] / "install.sh", Path("/usr/lib/zenwatt/install.sh")):
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def diagnose(root: Path = Path("/"), install_script: Path | None = None) -> DriverDiagnosis:

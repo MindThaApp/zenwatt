@@ -16,33 +16,46 @@ Per-core CPU stability testing and AMD PBO Curve Optimizer tuning for Linux -- a
 
 ## Install on Ubuntu or Debian
 
-For Ubuntu 24.04, Debian 13 or later. Open a terminal and run these three lines, one at a time, as your normal
-user (no `sudo` in front of the last two). Your password is asked for when it is needed.
+For Ubuntu 24.04, Ubuntu 26.04, Debian 13, or later.
+
+### Option 1 — `.deb` package (easiest; GUI install & uninstall)
+
+1. **Download:** [zenwatt_0.2.0_all.deb](https://github.com/MindThaApp/zenwatt/releases/download/v0.2.0/zenwatt_0.2.0_all.deb) ([release notes & checksums](https://github.com/MindThaApp/zenwatt/releases/tag/v0.2.0)).
+2. Double-click the `.deb` file to install with **GNOME Software** / **App Center**, or run:
+   ```bash
+   sudo apt install ./zenwatt_0.2.0_all.deb
+   ```
+3. *(Optional)* To also set up the `ryzen_smu` driver, core locking, CoolerControl + motherboard fan driver, LACT, and ZenSMU in one command:
+   ```bash
+   /usr/lib/zenwatt/install.sh --all
+   ```
+
+### Option 2 — All-in-one installer script (from source)
+
+Open a terminal and run as your normal user (no `sudo` in front of the last two lines):
 
 ```bash
 sudo apt update && sudo apt install -y git
-```
-
-```bash
 git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
+~/zenwatt/install.sh --all
 ```
 
-```bash
-~/zenwatt/install.sh
-```
+*(Run `~/zenwatt/install.sh` without `--all` if you want to be asked before adding CoolerControl, LACT, or ZenSMU.)*
 
-Then do what the script lists at its end, if anything, in that order (with Secure Boot that can be a signing key to
-enroll, then a restart). Open **ZenWatt** from your app menu.
-What each step installs, updating and uninstalling: [Installation](#ubuntu-and-debian). NixOS and other distros:
-[further down](#nixos-and-other-distros).
+Then do what the script lists at its end, if anything (for example, a restart for core locking, or MOK enrollment if Secure Boot is enabled). Open **ZenWatt** from your app menu.
+
+### Uninstall
+
+- **From the GUI:**
+  - If installed via `.deb`: open **GNOME Software** (or **App Center** / **Synaptic**) and click **Uninstall** on **ZenWatt** — or inside ZenWatt click **Settings → Uninstall ZenWatt...**.
+  - If installed via `install.sh`: inside ZenWatt click **Settings → Uninstall ZenWatt...**.
+- **From a terminal:**
+  - `.deb` install: `sudo apt purge -y zenwatt`
+  - Source install: `~/zenwatt/install.sh uninstall`
+
+More details (updating, per-step commands, removing optional drivers/companions): [Installation](#ubuntu-and-debian). NixOS and other distros: [further down](#nixos-and-other-distros).
 
 > **Status:** actively developed and tested on an **AMD Ryzen 9 9950X3D** (Zen 5, dual-CCD X3D, AM5). Other AMD Ryzen processors (Zen 2-5) should work but are less thoroughly tested; Intel CPUs are supported for stress testing only (no Curve Optimizer). Found a problem on other hardware? [Open an issue](https://github.com/MindThaApp/zenwatt/issues) with your CPU model.
-
-## Windows version (beta)
-
-A separate Windows app is in [`windows/`](windows/README.md): it reads the BIOS Curve Optimizer and PBO values per core (read-only) and runs a per-core stability test with your own copy of [CoreCycler](https://github.com/sp00n/corecycler). It never writes Curve Optimizer or other firmware settings.
-
-**Download:** [ZenWatt for Windows 0.1.0 (beta)](https://github.com/MindThaApp/zenwatt/releases/tag/windows-v0.1.0), a portable zip for Windows 10/11 x64. Unzip it and start `ZenWatt.exe`. It needs the [PawnIO](https://pawnio.eu/) driver to read CPU values; CoreCycler is downloaded separately. The exe is not code-signed, so SmartScreen may warn.
 
 ## What's different in this fork
 
@@ -117,20 +130,22 @@ the last two installs. You can also run them one at a time, `deps` first:
 
 | Command | Installs |
 |---|---|
+| `~/zenwatt/install.sh --all` | Everything below without prompting |
 | `~/zenwatt/install.sh deps` | System packages, including the stress tests ZenWatt runs (stress-ng, stressapptest) |
 | `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
 | `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
 | `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
-| `~/zenwatt/install.sh fans` | CoolerControl, for the Fans tab |
-| `~/zenwatt/install.sh card` | LACT, for the Graphics card tab; asks first |
+| `~/zenwatt/install.sh fans` | CoolerControl + motherboard fan driver + automatic API token, for the Fans tab |
+| `~/zenwatt/install.sh fan-driver` | Motherboard fan sensor driver (`it87` DKMS on Gigabyte, `nct6683`/`nct6775` on MSI/ASUS/ASRock) |
+| `~/zenwatt/install.sh card` | LACT, for the Graphics card tab; asks first (`card yes` skips prompt) |
+| `~/zenwatt/install.sh zensmu` | ZenSMU + `vkmark`/`glmark2-x11`, for Power & Clocks and iGPU Tuning (`zensmu yes` skips prompt) |
 | `~/zenwatt/install.sh uninstall` | Nothing. Removes hardware access, the boot services, the menu entry and the `zenwatt` command |
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
   download is for Windows only.
 - **First test:** the script installs stress-ng and stressapptest, not mprime, which is the first choice in the
   list. Pick **stress-ng** as the backend, or install mprime yourself.
-- **Not installed by the script:** ZenSMU (Power & Clocks and iGPU Tuning), a graphics load such as vkmark (iGPU
-  Tuning) and LACT. See [Graphics card and power limits](docs/installation.md#graphics-card-lact-and-power-limits-zensmu).
+- **`.deb` package:** you can rebuild it yourself anytime with `./scripts/build-deb.sh`.
 - **`zenwatt: command not found`:** log out and back in once, so your terminal sees the new command.
 - **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT, CoolerControl or the stress tests; only the pages that
   need them stop.
@@ -178,6 +193,14 @@ nix run github:MindThaApp/zenwatt#full   # with mprime and y-cruncher (unfree)
 Other distros (Arch, Ubuntu, Fedora, from source), the full module options, and backend
 setup are in [docs/installation.md](docs/installation.md).
 <!-- END generated:installation -->
+
+### Windows version (experimental / not fully tested)
+
+A separate Windows app is in [`windows/`](windows/README.md): it reads the BIOS Curve Optimizer and PBO values per core (read-only) and runs a per-core stability test with your own copy of [CoreCycler](https://github.com/sp00n/corecycler). It never writes Curve Optimizer or other firmware settings.
+
+> **Experimental:** the Windows build is early and has not been fully tested.
+
+**Download:** [ZenWatt for Windows 0.1.0 (beta)](https://github.com/MindThaApp/zenwatt/releases/tag/windows-v0.1.0), a portable zip for Windows 10/11 x64. Unzip it and start `ZenWatt.exe`. It needs the [PawnIO](https://pawnio.eu/) driver to read CPU values; CoreCycler is downloaded separately. The exe is not code-signed, so SmartScreen may warn.
 
 ## Usage
 
