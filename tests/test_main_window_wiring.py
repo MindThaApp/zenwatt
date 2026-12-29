@@ -108,6 +108,7 @@ def _shutdown_windows():
     while _built:
         win = _built.pop()
         win._hw_monitor_tab.shutdown()
+        win._igpu_tab.shutdown()
         win._lact_tab.shutdown()
         win._fans_tab.shutdown()
 

@@ -1769,6 +1769,7 @@ class MainWindow(QMainWindow):
             self._save_size,
             self._monitor_tab.stop_monitoring,
             self._hw_monitor_tab.shutdown,
+            self._igpu_tab.shutdown,
             self._lact_tab.shutdown,
             self._fans_tab.shutdown,
             self._msr.close if self._msr else None,

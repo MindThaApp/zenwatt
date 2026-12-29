@@ -168,6 +168,10 @@ class IgpuTab(QWidget):
         self._timer.start()
         self.refresh()
 
+    def shutdown(self) -> None:
+        """Stop the periodic status refresh timer."""
+        self._timer.stop()
+
     # --- layout ---
 
     def _build(self) -> None:
