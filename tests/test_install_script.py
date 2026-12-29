@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import os
+import pty
+import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).parents[1] / "install.sh"
 FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrold")
+CARD = ("/usr/bin/lact", "/usr/local/bin/lact", "/etc/os-release", "/etc/lact/config.yaml", "/run/lactd.sock")
 REPO = "https://github.com/amkillam/ryzen_smu.git"
 pytestmark = pytest.mark.skipif(
     not (SCRIPT.exists() and shutil.which("bash") and shutil.which("git") and shutil.which("make")),
@@ -23,7 +30,26 @@ def _git(folder: Path, *args: str) -> str:
     return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def _run(argv: list[str], env: dict[str, str], stdin=subprocess.DEVNULL, seconds: float = 60, cpu: int = 60):
+    """Like subprocess.run, whose timeout stops only the first program: a stand-in that hangs would run on for
+    ever. This stops all of them, and should the tests be killed first, no program gets more than *cpu*
+    seconds of processor time."""
+    limits = ["/bin/bash", "-c", f'ulimit -t {cpu}; exec "$@"', "limits"]
+    out = subprocess.PIPE
+    with subprocess.Popen(
+        [*limits, *argv], env=env, stdin=stdin, stdout=out, stderr=out, text=True, start_new_session=True
+    ) as p:
+        try:
+            said, errors = p.communicate(timeout=seconds)
+        except BaseException:
+            os.killpg(p.pid, signal.SIGKILL)  # its own group, and still there: it was not waited for
+            raise
+    return subprocess.CompletedProcess(argv, p.returncode, said, errors)
+
+
 class Pc:
+    limit: float = 60  # seconds for one run
+
     def __init__(self, tmp: Path):
         self.home, self.bin, self.app = tmp / "home", tmp / "bin", tmp / "app"
         self.log, self.system = tmp / "log", tmp / "system"
@@ -31,13 +57,15 @@ class Pc:
             d.mkdir()
         self.log.touch()
         text = SCRIPT.read_text()
-        for real in ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d", *FANS):
+        own = ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d")
+        for real in (*own, *FANS, *CARD):
             text = text.replace(real, str(self.system) + real)
         text = text.replace("/proc/cpuinfo", str(tmp / "cpuinfo"))
         (tmp / "cpuinfo").write_text("AuthenticAMD\n")
         etc = ("etc/modules-load.d", "etc/systemd/system", "etc/sudoers.d", "etc/apt/sources.list.d")
         for d in (*etc, "usr/share/keyrings"):
             (self.system / d).mkdir(parents=True)
+        self.system_is("ubuntu", "26.04")
         (self.app / "install.sh").write_text(text)
         note = f'echo "$(basename "$0") $*" >> {self.log}\n'
         self.tool("sudo", note + 'exec "$@"')
@@ -65,14 +93,21 @@ class Pc:
         (self.bin / name).write_text(f"#!/bin/bash\n{body}\n")
         (self.bin / name).chmod(0o755)
 
-    def run(self, step: str, **env: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["bash", str(self.app / "install.sh"), step],
-            env={**self.env, **env},
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+    def system_is(self, name: str, version: str) -> None:
+        (self.system / "etc/os-release").write_text(f'ID={name}\nVERSION_ID="{version}"\n')
+
+    def run(self, step: str, keys: str | None = None, **env: str) -> subprocess.CompletedProcess:
+        """*keys* is typed on a keyboard; None: there is no keyboard."""
+        keyboard, theirs = pty.openpty() if keys is not None else (None, subprocess.DEVNULL)
+        try:
+            if keys is not None:
+                os.write(keyboard, keys.encode())
+            argv = ["bash", str(self.app / "install.sh"), *step.split()]
+            return _run(argv, {**self.env, **env}, theirs, self.limit)
+        finally:
+            if keys is not None:
+                os.close(keyboard)
+                os.close(theirs)
 
 
 @pytest.fixture
@@ -213,7 +248,7 @@ def test_a_failed_fans_step_is_never_called_running(pc, fault):
     _fans_pc(pc, fault)
     alone = pc.run("fans")
     assert alone.returncode != 0 and "is running" not in alone.stdout
-    every = pc.run("all")  # the other steps are done, so only a warning
+    every = pc.run("all", "y\nn\n")  # the other steps are done, so only a warning
     assert every.returncode == 0 and "is running" not in every.stdout
     assert "CoolerControl was not set up" in every.stderr
     keys, sources = pc.system / "usr/share/keyrings", pc.system / "etc/apt/sources.list.d"
@@ -230,7 +265,7 @@ def test_a_failed_fans_step_keeps_a_package_source_that_was_there(pc):
 
 def test_the_fans_step_says_running_when_it_is(pc):
     _fans_pc(pc, "nothing")
-    r = pc.run("all")
+    r = pc.run("all", "y\nn\n")
     assert r.returncode == 0 and "CoolerControl is running" in r.stdout and "warning" not in r.stderr
     assert (pc.system / "usr/share/keyrings/coolercontrol-archive-keyring.gpg").read_text() == "key\n"
 
@@ -276,7 +311,7 @@ def test_the_full_install_ends_with_what_to_do_before_the_restart(pc, secure_boo
     script.write_text(text.replace('case "${1:-all}" in', skip + 'case "${1:-all}" in'))
     pc.tool("modprobe", f"exit {int(secure_boot)}")
     pc.tool("mokutil", f"echo SecureBoot {'enabled' if secure_boot else 'disabled'}")
-    r = pc.run("all")
+    r = pc.run("all", "y\nn\n")
     assert r.returncode == 0, r.stderr
     end = r.stdout[r.stdout.index("Last steps") :]
     assert ("mokutil --import" in end) is secure_boot
@@ -288,7 +323,172 @@ def test_the_full_install_ends_with_what_to_do_before_the_restart(pc, secure_boo
 
 def test_nothing_is_left_to_do_when_everything_works(pc):
     _fans_pc(pc, "nothing")
-    assert "Last steps" not in pc.run("all").stdout
+    assert "Last steps" not in pc.run("all", "y\nn\n").stdout
+
+
+# --- the two services: always asked ----------------------------------------------
+
+
+def _asked_for_nothing(pc) -> bool:
+    return not any(w in pc.log.read_text() for w in ("sudo", "curl", "apt-get", " enable "))
+
+
+@pytest.mark.parametrize("keys", [None, "n\nn\n", "\n\n", "maybe\nyesterday\n", "\x04\x04", "y\x04\x04y\x04\x04"])
+def test_without_a_yes_the_full_install_sets_up_neither_service(pc, keys):
+    _fans_pc(pc, "nothing")
+    r = pc.run("all", keys)
+    assert r.returncode == 0 and "warning" not in r.stderr and _asked_for_nothing(pc)
+    assert "install.sh fans" in r.stdout and "install.sh card" in r.stdout  # how to do it later
+
+
+def test_the_questions_come_before_the_long_work(pc):
+    _fans_pc(pc, "nothing")
+    script = pc.app / "install.sh"
+    script.write_text(script.read_text().replace("install_deps() { :; }", "install_deps() { echo WORK >&2; }"))
+    r = pc.run("all", "n\nn\n")
+    assert r.stderr.index("the fans?") < r.stderr.index("the graphics card?") < r.stderr.index("WORK")
+
+
+def test_a_service_that_is_there_is_not_asked_about(pc):
+    _fans_pc(pc, "nothing")
+    for name in ("coolercontrold", "lact"):
+        (pc.system / "usr/bin").mkdir(exist_ok=True)
+        (pc.system / "usr/bin" / name).write_text("theirs")
+        (pc.system / "usr/bin" / name).chmod(0o755)
+    r = pc.run("all", "")
+    assert r.returncode == 0 and "[y/N]" not in r.stderr and _asked_for_nothing(pc)
+    assert "CoolerControl is already installed" in r.stdout and "LACT is already installed" in r.stdout
+    assert (pc.system / "usr/bin/lact").read_text() == "theirs"
+
+
+# --- LACT, for the graphics card ---------------------------------------------------
+
+
+def _card_pc(pc, fault: str = "nothing") -> None:
+    """The download is a few letters, and the script expects their checksum."""
+    _fans_pc(pc, "nothing")
+    script = pc.app / "install.sh"
+    good = hashlib.sha256(b"package\n").hexdigest()
+    text, found = re.subn(r"\b[0-9a-f]{64}\b", good, script.read_text())
+    assert found == 3
+    script.write_text(text)
+    note = f'echo "$(basename "$0") $*" >> {pc.log}\n'
+    says = "changed" if fault == "checksum" else "package"
+    save = f'while [ $# -gt 0 ] && [ "$1" != -o ]; do shift; done; echo {says} > "${{2:-/dev/stdout}}"'
+    pc.tool("curl", note + ("exit 22" if fault == "curl" else save))
+    lact = pc.system / "usr/bin/lact"
+    put = f"mkdir -p {lact.parent}; echo > {lact}; chmod 755 {lact}"
+    failed = f"{put}; exit 100"
+    result = {"install": "exit 100", "other package": failed, "half": failed}.get(fault, put)
+    state = {"half": "echo install ok half-configured", "install": "exit 1"}.get(fault, "echo install ok installed")
+    pc.tool("dpkg-query", state)
+    look = f'stat -c "%a %n" "$(dirname "$3")" "$3" >> {pc.log}'
+    pc.tool("apt-get", note + f'case "$*" in *.deb) {look}; {result} ;; esac')
+    pc.tool("systemctl", note + f'[ "$1" != "{fault}" ] || exit 1')
+
+
+def _package_folder(pc) -> str:
+    return re.search(r" -o (/tmp/zenwatt-lact\.\w+)/", pc.log.read_text())[1]
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "file"),
+    [
+        ("ubuntu", "24.04", "lact-0.10.2-0.amd64.ubuntu-2404.deb"),
+        ("ubuntu", "26.04", "lact-0.10.2-0.amd64.ubuntu-2604.deb"),
+        ("debian", "13", "lact-0.10.2-0.amd64.debian-13.deb"),
+    ],
+)
+def test_the_card_step_installs_the_package_of_this_system(pc, name, version, file):
+    _card_pc(pc)
+    pc.system_is(name, version)
+    r = pc.run("card", "y\n")
+    log = pc.log.read_text()
+    assert r.returncode == 0, r.stderr
+    assert f"LACT/releases/download/v0.10.2/{file}\n" in log and f"/{file}\n" in log
+    assert "LACT is running" in r.stdout and "systemctl enable --now lactd" in log
+    folder = _package_folder(pc)
+    assert "sudo mktemp -d /tmp/zenwatt-lact." in log and "sudo sha256sum --check" in log  # only root can swap it
+    assert log.startswith("sudo apt-get update\n") and "changes nothing on the card" in r.stdout
+    assert "sudo curl" in log and f"755 {folder}\n644 {folder}/{file}\n" in log  # apt reads it as its own user
+    assert not Path(folder).exists()
+
+
+@pytest.mark.parametrize("fault", ["curl", "checksum", "install", "half", "enable", "is-active"])
+def test_a_failed_card_step_is_never_called_running(pc, fault):
+    _card_pc(pc, fault)
+    r = pc.run("card yes")
+    log = pc.log.read_text()
+    assert r.returncode != 0 and "is running" not in r.stdout
+    assert "error: " in r.stderr or fault == "enable"  # there systemctl itself says why
+    assert not Path(_package_folder(pc)).exists()
+    if fault in ("curl", "checksum"):
+        assert "deb" not in "".join(line for line in log.splitlines() if line.startswith("apt-get"))
+        assert "systemctl" not in log
+    _card_pc(pc, fault)
+    (pc.system / "usr/bin/lact").unlink(missing_ok=True)
+    every = pc.run("all", "n\ny\n")
+    assert every.returncode == 0 and "LACT was not set up" in every.stderr
+
+
+def test_an_apt_error_about_another_package_does_not_stop_the_card_step(pc):
+    _card_pc(pc, "other package")
+    r = pc.run("card yes")
+    assert r.returncode == 0 and "LACT is running" in r.stdout
+
+
+@pytest.mark.parametrize("keys", [None, "n\n", "\n"])
+def test_the_card_step_installs_nothing_without_a_yes(pc, keys):
+    _card_pc(pc)
+    r = pc.run("card", keys)
+    assert r.returncode == 0 and "skipped" in r.stdout and _asked_for_nothing(pc)
+
+
+@pytest.mark.parametrize("where", ["usr/bin/lact", "usr/local/bin/lact"])
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_lact_that_is_there_is_never_replaced(pc, where, runs):
+    _card_pc(pc, "nothing" if runs else "is-active")
+    lact = pc.system / where
+    lact.parent.mkdir(parents=True, exist_ok=True)
+    lact.write_text("theirs")
+    lact.chmod(0o755)
+    r = pc.run("card yes")
+    assert r.returncode == 0 and "already installed" in r.stdout and lact.read_text() == "theirs"
+    assert _asked_for_nothing(pc) and ("systemctl enable --now lactd" in r.stdout) is not runs
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "machine"),
+    [
+        ("ubuntu", "22.04", "amd64"),
+        ("ubuntu", "26.10", "amd64"),
+        ("debian", "12", "amd64"),
+        ("fedora", "44", "amd64"),
+        ("linuxmint", "24.04", "amd64"),
+        ("ubuntu", "26.04", "arm64"),
+    ],
+)
+def test_other_systems_get_the_page_of_lact_and_nothing_else(pc, name, version, machine):
+    _card_pc(pc)
+    pc.system_is(name, version)
+    pc.tool("dpkg", f"echo {machine}")
+    for step, keys in (("card yes", None), ("card", "y\n"), ("all", "n\n")):
+        r = pc.run(step, keys)
+        assert r.returncode == 0 and "https://github.com/ilya-zlobintsev/LACT" in r.stdout
+        assert "graphics card?" not in r.stderr and _asked_for_nothing(pc)
+
+
+def test_uninstall_says_how_to_remove_lact_and_leaves_it(pc):
+    (pc.system / "usr/bin").mkdir()
+    (pc.system / "usr/bin/lact").write_text("")
+    (pc.system / "usr/bin/lact").chmod(0o755)
+    r = pc.run("uninstall")
+    assert "sudo apt remove lact" in r.stdout and "defaults" in r.stdout and _asked_for_nothing(pc)
+
+
+def test_an_unknown_step_names_the_ones_there_are(pc):
+    r = pc.run("crad")
+    assert r.returncode != 0 and " fans, card, uninstall" in r.stderr
 
 
 # --- run again, stopped halfway, after an upgrade of the system ------------------
@@ -427,15 +627,8 @@ def test_stopping_the_fans_step_leaves_nothing_behind(pc, at, signal):
         at = "apt-get install -y coolercontrol"
     name, _, args = at.partition(" ")
     pc.tool(name, f'if [ -z "{args}" ] || [ "$*" = "{args}" ]; then {stop}; fi')
-    r = subprocess.run(
-        # A test run in the background ignores Ctrl+C, and would hand that on.
-        ["env", "--default-signal", "bash", str(pc.app / "install.sh"), "fans"],
-        env=pc.env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        start_new_session=True,
-    )
+    # A test run in the background ignores Ctrl+C, and would hand that on.
+    r = _run(["env", "--default-signal", "bash", str(pc.app / "install.sh"), "fans"], pc.env)
     assert r.returncode != 0
     left = [f.name for d in ("usr/share/keyrings", "etc/apt/sources.list.d") for f in (pc.system / d).iterdir()]
     assert left == ([Path(KEY).name, Path(SOURCE).name] if program.exists() else [])
@@ -653,3 +846,188 @@ def test_another_driver_that_does_not_build_does_not_stop_this_one(pc, tmp_path)
     r = pc.run("smu", RYZEN_SMU_REF="0" * 40)
     assert r.returncode == 0, r.stderr
     assert "dkms remove ryzen_smu/0.1.7 --all" in r.stderr
+
+
+def test_the_checksums_are_those_lact_published():
+    rows = re.findall(r'"(\w+ [\d.]+)"\) echo "(\S+) ([0-9a-f]{64})"', SCRIPT.read_text())
+    assert 'CARD_VERSION="0.10.2"' in SCRIPT.read_text()
+    assert rows == [
+        ("ubuntu 24.04", "ubuntu-2404", "ee198a2582b851a746ce872200616dd9467f1b21d15986b86ec9a62f22d02b9d"),
+        ("ubuntu 26.04", "ubuntu-2604", "7a71355c90f19050cb994996e9d771c7d82b2a0345eef1bac3c0524871a7f7e3"),
+        ("debian 13", "debian-13", "899efdf0d0259119cc1f39e99c8427facd8888f8a99af57a1fd600b0d1e2c5a0"),
+    ]
+
+
+def test_settings_an_earlier_lact_left_are_told_before_and_after(pc):
+    _card_pc(pc)
+    saved = pc.system / "etc/lact/config.yaml"
+    saved.parent.mkdir()
+    saved.write_text("mine")
+    assert f"saved in {saved} are used again" in pc.run("card", "n\n").stderr and _asked_for_nothing(pc)
+    r = pc.run("all", "n\ny\n")
+    assert f"{saved} are used again" in r.stderr and "LACT is running with any settings saved in" in r.stdout
+    assert "changes nothing on the card" not in r.stdout and saved.read_text() == "mine"
+
+
+@pytest.mark.parametrize("trace", ["etc/systemd/system/lactd.service", "run/lactd.sock"])
+def test_a_lact_in_another_folder_is_found_by_its_service(pc, trace):
+    _card_pc(pc)
+    (pc.system / trace).parent.mkdir(parents=True, exist_ok=True)
+    (pc.system / trace).write_text("theirs")
+    for step in ("card yes", "all"):
+        assert "LACT is already installed" in pc.run(step).stdout and _asked_for_nothing(pc)
+
+
+def test_ctrl_c_during_apt_stops_the_card_step(pc):
+    _card_pc(pc)
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; exit 130')  # what a program stopped by Ctrl+C returns
+    r = pc.run("card yes")
+    assert r.returncode == 130 and pc.log.read_text().count("sudo") == 1
+
+
+def _stopped_coolercontrol(pc) -> None:
+    """Installed, and not running until it is enabled."""
+    _fans_pc(pc, "nothing")
+    daemon = pc.system / "usr/bin/coolercontrold"
+    daemon.parent.mkdir()
+    daemon.write_text("")
+    daemon.chmod(0o755)
+    on = pc.system / "on"
+    look = f'[ "$1" != enable ] || touch {on}; [ "$1" != is-active ] || [ -e {on} ]'
+    pc.tool("systemctl", f'echo "systemctl $*" >> {pc.log}; {look}')
+
+
+@pytest.mark.parametrize("keys", [None, "n\nn\n"])
+def test_the_full_install_does_not_start_a_stopped_coolercontrol_unasked(pc, keys):
+    _stopped_coolercontrol(pc)
+    (pc.system / "etc/apt/sources.list.d/coolercontrol.sources").write_text("Enabled: no\n")
+    r = pc.run("all", keys)
+    assert r.returncode == 0 and _asked_for_nothing(pc)
+    assert "sudo systemctl enable --now coolercontrold" in r.stdout and "is running" not in r.stdout
+    assert "coolercontrol.sources" in r.stderr  # its package source is off, so it gets no updates
+
+
+def test_a_coolercontrol_install_that_was_cut_off_is_finished_on_a_yes(pc):
+    _stopped_coolercontrol(pc)
+    r = pc.run("all", "y\nn\n")
+    assert r.returncode == 0 and "sudo systemctl enable --now coolercontrold" in pc.log.read_text()
+    assert "CoolerControl is running" in r.stdout and "Fans tab" in r.stdout
+
+
+@pytest.mark.parametrize("trace", ["masked", "socket"])
+def test_what_a_removed_lact_leaves_is_not_taken_for_lact(pc, trace):
+    _stopped_coolercontrol(pc)  # so no service is active
+    if trace == "masked":
+        (pc.system / "etc/systemd/system/lactd.service").symlink_to("/dev/null")
+    else:
+        (pc.system / "run").mkdir()
+        (pc.system / "run/lactd.sock").write_text("")
+    assert "already installed" not in pc.run("card").stdout and "LACT" not in pc.run("uninstall").stdout
+
+
+def test_uninstall_does_not_send_apt_after_a_lact_that_apt_did_not_install(pc):
+    lact = pc.system / "usr/local/bin/lact"
+    lact.parent.mkdir(parents=True)
+    lact.write_text("")
+    lact.chmod(0o755)
+    r = pc.run("uninstall")
+    assert "So is LACT" in r.stdout and "apt remove lact" not in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("step", "keys", "stops"),
+    [
+        ("card yes", None, "apt-get update"),
+        ("card yes", None, "curl"),
+        ("card yes", None, "apt-get install -y /tmp/"),  # the package itself is complete by then
+        ("all", "n\ny\n", "curl"),
+        ("all", "y\ny\n", "apt-get install -y coolercontrol"),
+    ],
+)
+def test_ctrl_c_stops_everything_that_comes_after_it(pc, step, keys, stops):
+    _card_pc(pc)
+    script = pc.app / "install.sh"
+    script.write_text(script.read_text().replace("install_cores() { :; }", "install_cores() { RESTART=yes; }"))
+    for name in ("curl", "apt-get"):
+        tool = pc.bin / name
+        body = tool.read_text().split("\n", 1)[1]
+        # The fans part runs in a shell of its own, which gets the signal too.
+        both = "kill -TERM $PPID; " if "coolercontrol" in stops else ""
+        stop = f'case "{name} $*" in "{stops}"*) echo STOPPED >> {pc.log}; {both}exit 130 ;; esac'
+        tool.write_text(f"#!/bin/bash\n{stop}\n{body}")
+    r = pc.run(step, keys)
+    after = pc.log.read_text().split("STOPPED")[1]
+    assert r.returncode == 130 and "is running" not in r.stdout
+    assert not any(w in after for w in ("curl", "apt-get", " enable "))
+    assert ("Last steps" in r.stdout) is (step == "all")  # what the finished steps still ask for
+
+
+def test_ctrl_c_during_the_system_packages_stops_the_install(pc):
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; [ "$1" != install ] || exit 130')
+    assert pc.run("deps").returncode == 130
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; exit 130')
+    pc.log.write_text("")
+    assert pc.run("smu").returncode == 130 and pc.log.read_text().count("sudo") == 1
+
+
+@pytest.mark.parametrize("name", ["lact", "coolercontrold"])
+def test_a_masked_service_gets_advice_that_works_and_no_question(pc, name):
+    _stopped_coolercontrol(pc)
+    unit = "lactd" if name == "lact" else name
+    if name == "lact":
+        (pc.system / "usr/bin/coolercontrold").rename(pc.system / "usr/bin/lact")
+    pc.tool("systemctl", f'[ "$1" != is-enabled ] || [ "$2" != {unit} ] || echo masked; exit 1')
+    r = pc.run("all", "n\nn\n")
+    assert r.returncode == 0 and f"sudo systemctl unmask {unit} && sudo systemctl enable --now {unit}" in r.stdout
+    assert "Start it" not in r.stderr and _asked_for_nothing(pc)
+
+
+def test_the_question_to_start_coolercontrol_says_for_how_long(pc):
+    _stopped_coolercontrol(pc)
+    assert "Start it now and at every boot" in pc.run("all", "n\nn\n").stderr
+
+
+def test_card_yes_tells_about_saved_settings_before_it_installs(pc):
+    _card_pc(pc, "curl")
+    folder = pc.system / "etc/lact"
+    folder.mkdir()
+    folder.chmod(0)  # they cannot be looked for, so they may be there
+    r = pc.run("card yes")
+    folder.chmod(0o755)
+    assert r.returncode != 0 and "are used again" in r.stderr
+
+
+def test_an_unknown_word_after_card_is_not_ignored(pc):
+    _card_pc(pc)
+    r = pc.run("card yse")
+    assert r.returncode != 0 and "yse" in r.stderr and _asked_for_nothing(pc)
+
+
+def _running(folder: Path) -> list[str]:
+    """Programs with *folder* in their command line."""
+    found = []
+    for line in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            if str(folder).encode() in (text := line.read_bytes()):
+                found.append(text.replace(b"\0", b" ").decode(errors="replace"))
+    return found
+
+
+@pytest.mark.parametrize("keys", [None, "y\nn\n"])
+def test_a_stand_in_that_hangs_does_not_outlive_its_run(pc, tmp_path, keys):
+    _fans_pc(pc, "nothing")
+    pc.tool("curl", f"echo > {tmp_path}/spinning; while :; do :; done")
+    pc.limit = 1
+    with pytest.raises(subprocess.TimeoutExpired):
+        pc.run("all" if keys else "fans", keys)
+    assert (tmp_path / "spinning").exists()
+    deadline = time.monotonic() + 5
+    while _running(tmp_path) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert _running(tmp_path) == []
+
+
+def test_a_stand_in_that_hangs_ends_by_itself_when_nothing_stops_it(pc):
+    """As when the tests are killed: only the limit on processor time is left."""
+    r = _run(["/bin/bash", "-c", "/bin/bash -c 'while :; do :; done'; echo ended $?"], pc.env, cpu=1)
+    assert r.stdout in ("ended 137\n", "ended 152\n")  # stopped by that limit

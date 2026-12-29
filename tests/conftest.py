@@ -97,6 +97,7 @@ if "PySide6" not in sys.modules:
 from corecycler.engine.backends.base import StressBackend, StressConfig, StressMode
 from corecycler.engine.topology import CPUTopology, PhysicalCore
 from corecycler.smu.commands import CPUGeneration, SMUCommandSet
+from tests import started_programs
 
 # ---------------------------------------------------------------------------
 # Mock cpuinfo data for various CPU configurations
@@ -948,7 +949,8 @@ def _is_real_tool(argv) -> bool:
 def _guarded_popen_init(self, args, *a, **kw):
     if _is_real_tool(args):
         raise FileNotFoundError(f"tests may not run the real {args!r}")
-    return _real_popen_init(self, args, *a, **kw)
+    _real_popen_init(self, args, *a, **kw)
+    started_programs.limit(self.pid)
 
 
 def _guarded_open(file, mode="r", *a, **kw):
@@ -961,6 +963,17 @@ def _guarded_open(file, mode="r", *a, **kw):
 
 subprocess.Popen.__init__ = _guarded_popen_init
 builtins.open = _guarded_open
+started_programs.adopt()
+started_programs.stop_with_the_tests()
+
+
+@pytest.fixture(autouse=True)
+def _programs_end_with_their_test():
+    """Whatever a test left running is stopped, also after a time limit or a failed check."""
+    before = started_programs.running()
+    yield
+    started_programs.stop(keep=before)
+    started_programs.reap_adopted(before)
 
 
 @pytest.fixture(autouse=True)

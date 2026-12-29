@@ -6,14 +6,70 @@ import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+
+from corecycler.gui.style import button_qss, theme
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 POLL_MS = 2000
 RETRY_MS = 5000
+COPIED_MS = 2000
+
+
+class CommandRow(QWidget):
+    """A command the user can run to fix what the page says; hidden without one."""
+
+    copied = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.command = QLineEdit()
+        self.command.setReadOnly(True)
+        self.command.setAccessibleName("Command to run in a terminal")
+        self.copy_btn = QPushButton("Copy command")
+        self.copy_btn.setToolTip("Then paste it into a terminal and press Enter")
+        self.copy_btn.setStyleSheet(button_qss(theme.BTN_GREEN))
+        self.copy_btn.clicked.connect(self._copy)
+        self._said = QTimer(self)
+        self._said.setSingleShot(True)
+        self._said.timeout.connect(lambda: self.copy_btn.setText("Copy command"))
+        row.addWidget(self.command, 1)
+        row.addWidget(self.copy_btn)
+        self.hide()
+
+    def show_command(self, command: str) -> None:
+        if command != self.command.text():  # else a poll would drop what the user is selecting
+            self.command.setText(command)
+        self.setVisible(bool(command))
+
+    def _copy(self) -> None:
+        QGuiApplication.clipboard().setText(self.command.text())
+        self.copy_btn.setText("Copied")
+        self._said.start(COPIED_MS)
+        self.copied.emit()
+
+
+class Notices(QLabel):
+    """What the user has to know about the service while the page works; hidden when there is nothing."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWordWrap(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setStyleSheet(f"color: {theme.COLOR_WARN};")
+        self.hide()
+
+    def show_lines(self, lines: list[str]) -> None:
+        text = "\n".join(filter(None, lines))
+        if text != self.text():
+            self.setText(text)
+        self.setVisible(bool(text))
 
 
 class ServicePage(QWidget):

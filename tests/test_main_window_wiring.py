@@ -247,6 +247,10 @@ class TestConstruction:
             QApplication.processEvents()
         _wait(lambda: win._lact_tab.message.text() == lact.NOT_INSTALLED)
         assert win._lact_tab.content.isHidden()
+        win._fans_tab.card_fans.emit(("Radeon",))
+        assert win._lact_tab._cooler_cards == ("Radeon",)
+        assert win._tab_keys()["lact"] is win._lact_tab  # its new name keeps the saved place of the tab
+        assert win._tabs.tabText(win._tabs.indexOf(win._lact_tab)) == "Graphics card"
         win.hide()
         win._history_db = None
 

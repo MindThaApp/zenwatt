@@ -262,7 +262,7 @@ def test_a_fan_that_left_and_came_back_during_the_question_is_not_reset():
             self.drop_changes = MagicMock()
 
     asked, new, kept = Box("asked"), Box("new"), Box("kept")
-    tab = SimpleNamespace(_boxes={"a": asked, "b": kept}, _applying=False, _apply=MagicMock())
+    tab = SimpleNamespace(_boxes={"a": asked, "b": kept}, _applying=False, _apply=MagicMock(), _service=cc.State())
 
     def question(_driven, _edited):
         tab._boxes = {"a": new, "b": kept}
@@ -286,7 +286,7 @@ def test_lact_that_stops_during_a_read_is_not_one_card_that_is_gone():
     with pytest.raises(lact.LactUnavailable):
         jobs[0]()
     client.read.side_effect = lact.LactError("this card only")
-    assert isinstance(jobs[0]()[2], lact.LactError)
+    assert isinstance(jobs[0]()[-1], lact.LactError)
 
 
 def test_history_opens_also_when_the_last_minute_cannot_be_saved(monkeypatch):

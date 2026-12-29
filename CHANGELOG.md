@@ -14,7 +14,7 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 - Fans tab: speeds of the CPU and case fans, with a fixed speed or a
   temperature curve for each, through the CoolerControl service. Curves reach
   full speed at 90 °C. All fans automatic gives them back to the BIOS.
-- `install.sh fans` installs CoolerControl, and is part of the full install.
+- `install.sh fans` installs CoolerControl. The full install offers it.
 - The page shows a speed or curve as its own only when it is exactly that. Any
   other plan, such as one made in CoolerControl, is shown with its name and stays
   as it is until you choose something else.
@@ -24,6 +24,40 @@ Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
   Change token replaces a wrong access token.
 - If installing CoolerControl fails, `install.sh` takes back the package source it
   added and finishes the rest.
+
+### Fixed (2026-12-27 locks of the Fans and Graphics card pages)
+
+- One failed answer of CoolerControl or LACT no longer opens a locked page.
+- The service is asked again right before a fan change, as it was for the card.
+- A token that gets write access in CoolerControl unlocks the Fans page by itself.
+- A locked page says when edits are not in force, and why a change was not applied.
+
+### Added (2026-12-27 installer: LACT, and questions first)
+
+- `install.sh card` installs LACT for the graphics card on Ubuntu 24.04, Ubuntu 26.04
+  and Debian 13, after checking the download. It never replaces a LACT that is there.
+- The full install asks before it adds CoolerControl or LACT, and adds neither
+  without a keyboard. `install.sh uninstall` says how to remove LACT.
+- It also asks before it starts a CoolerControl that is stopped, and says when
+  settings an earlier LACT saved in `/etc/lact/config.yaml` are used again.
+- Ctrl+C stops the whole install. Before, it could go on with the next step.
+
+### Added (2026-12-27 what the services really do)
+
+- The Fans and Graphics card pages say when CoolerControl or LACT is too old or
+  newer than tested, and lock the settings of one that is too old.
+- Fans: safe mode, a token that may only read, a start of the PC without the fan
+  settings, a link with the power mode, and a controller, sensor or BIOS that
+  keeps a fan from doing what is set.
+- Graphics card: LACT's active profile, and a lock while LACT switches profiles by
+  itself. The fan curve names the temperature it follows.
+- Both pages say when a second program sets the same fan.
+- The LACT tab is called Graphics card.
+
+### Fixed (2026-12-27 curve functions)
+
+- A curve whose function was changed in CoolerControl is shown as changed outside
+  ZenWatt, and none is saved with another function than the default one.
 
 ### Fixed (2026-12-27 running install.sh again)
 

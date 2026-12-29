@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mindthaapp.zenwatt</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>ZenWatt</name>
+  <summary>Per-core CPU stability tester, AMD Curve Optimizer tuner, fan and GPU control</summary>
+  <description>
+    <p>
+      ZenWatt is a graphical Linux utility for per-core CPU stability testing and AMD PBO Curve Optimizer
+      tuning, with a crash-safe Auto-Tuner, live sensor monitoring, APU power profiles (via ZenSMU),
+      case/CPU fan curves (via CoolerControl), and graphics card tuning (via LACT).
+    </p>
+  </description>
+  <launchable type="desktop-id">corecycler.desktop</launchable>
+  <url type="homepage">https://github.com/MindThaApp/zenwatt</url>
+  <url type="bugtracker">https://github.com/MindThaApp/zenwatt/issues</url>
+  <categories>
+    <category>System</category>
+    <category>Monitor</category>
+    <category>Utility</category>
+  </categories>
+</component>

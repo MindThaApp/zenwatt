@@ -149,7 +149,7 @@ def test_headers_are_never_narrower_than_their_title(app):
 
 def test_tabs_tighten_before_any_scrolls_away(app):
     tabs = main_window._SideTabWidget()
-    for name in ("Monitor", "Stress Test", "Results", "Curve Optimizer", "Auto-Tuner", "History", "Memory", "LACT"):
+    for name in ("Monitor", "Stress Test", "Results", "Curve Optimizer", "Auto-Tuner", "History", "Memory", "Graphics card"):
         tabs.addTab(QLabel(name), name)
     tabs.resize(1600, 300)
     tabs.show()
