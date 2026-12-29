@@ -617,7 +617,7 @@ def test_installing_the_desktop_app(tab, pc_with, monkeypatch, works):
         assert "Wait" in tab.app_row.install_btn.toolTip() and not tab.app_row.install_btn.isEnabled()
         if works:
             pc_with("pkexec", "apt-get", "coolercontrol")
-        return subprocess.CompletedProcess(argv, 0 if works else 1, "", "" if works else "E: no space\nerror: see above")
+        return subprocess.CompletedProcess(argv, 0 if works else 1, "", "" if works else "E: no space\nerror: above")
 
     monkeypatch.setattr(fans_tab.subprocess, "run", run)
     monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.No)

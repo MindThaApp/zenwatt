@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parents[1] / "install.sh"
-FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrol")  # the last also covers coolercontrold
+FANS = ("/usr/share/keyrings", "/etc/apt/sources.list.d", "/usr/bin/coolercontrol")  # and coolercontrold
 CARD = ("/usr/bin/lact", "/usr/local/bin/lact", "/etc/os-release", "/etc/lact/config.yaml", "/run/lactd.sock")
 LACT_ENTRY = "io.github.ilya_zlobintsev.LACT.desktop"
 REPO = "https://github.com/amkillam/ryzen_smu.git"
