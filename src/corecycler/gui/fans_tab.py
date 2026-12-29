@@ -32,6 +32,7 @@ from corecycler.gui.style import button_qss, theme
 from corecycler.gui.widgets.fit import page_layout
 from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, CommandRow, Notices, ServicePage
 from corecycler.power import coolercontrol as cc
+from corecycler.power import fan_driver
 from corecycler.power import service_state
 
 log = logging.getLogger(__name__)
@@ -303,6 +304,7 @@ class FansTab(ServicePage):
         super().__init__("fans", parent)
         self._service = cc.State()
         self._fancontrol = False
+        self._driver_diag: fan_driver.DriverDiagnosis | None = None
         self._client = client or cc.CoolerControl()
         self._reading = False
         self._applying = False
@@ -329,11 +331,43 @@ class FansTab(ServicePage):
         page.addWidget(self.notices)
         page.addWidget(self.command_row)
 
+        self.driver_box = QGroupBox("Motherboard fan driver")
+        drv_layout = QVBoxLayout(self.driver_box)
+        self.driver_label = QLabel()
+        self.driver_label.setWordWrap(True)
+        self.driver_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        drv_layout.addWidget(self.driver_label)
+        drv_row = QHBoxLayout()
+        self.driver_install_btn = QPushButton("Install fan driver")
+        self.driver_install_btn.setStyleSheet(button_qss(theme.BTN_GREEN))
+        self.driver_install_btn.clicked.connect(self._install_driver)
+        drv_row.addWidget(self.driver_install_btn)
+        drv_row.addStretch(1)
+        drv_layout.addLayout(drv_row)
+        self.driver_box.hide()
+        page.addWidget(self.driver_box)
+
         self.connect_box = QGroupBox("Connect")
         connect = QGridLayout(self.connect_box)
-        steps = QLabel(CONNECT_STEPS)
+        auto_label = QLabel(
+            "Automatic: click Auto-connect to create a ZenWatt access token in CoolerControl "
+            "(uses CoolerControl's default password if left empty)."
+        )
+        auto_label.setWordWrap(True)
+        connect.addWidget(auto_label, 0, 0, 1, 3)
+        self.cc_password = QLineEdit()
+        self.cc_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.cc_password.setPlaceholderText("CoolerControl password (empty = default)")
+        self.cc_password.setAccessibleName("CoolerControl password")
+        self.cc_password.returnPressed.connect(self._auto_connect)
+        self.auto_connect_btn = QPushButton("Auto-connect")
+        self.auto_connect_btn.setStyleSheet(button_qss(theme.BTN_GREEN))
+        self.auto_connect_btn.clicked.connect(self._auto_connect)
+        connect.addWidget(self.cc_password, 1, 0)
+        connect.addWidget(self.auto_connect_btn, 1, 1, 1, 2)
+        steps = QLabel("Or paste a token manually:\n" + CONNECT_STEPS)
         steps.setWordWrap(True)
-        connect.addWidget(steps, 0, 0, 1, 3)
+        connect.addWidget(steps, 2, 0, 1, 3)
         self.token = QLineEdit()
         self.token.setEchoMode(QLineEdit.EchoMode.Password)
         self.token.setPlaceholderText("Access token")
@@ -345,9 +379,9 @@ class FansTab(ServicePage):
         self.connect_btn.clicked.connect(self._connect)
         self.connect_open_btn = QPushButton("Open CoolerControl")
         self.connect_open_btn.clicked.connect(self._open)
-        connect.addWidget(self.token, 1, 0)
-        connect.addWidget(self.connect_btn, 1, 1)
-        connect.addWidget(self.connect_open_btn, 1, 2)
+        connect.addWidget(self.token, 3, 0)
+        connect.addWidget(self.connect_btn, 3, 1)
+        connect.addWidget(self.connect_open_btn, 3, 2)
         connect.setColumnStretch(0, 1)
         page.addWidget(self.connect_box)
 
@@ -405,9 +439,17 @@ class FansTab(ServicePage):
             else:
                 fans, unsaved = result
                 self.token.clear()
+                self.cc_password.clear()
                 self._new_token = False
                 self._show(*fans)
                 self._say(unsaved or "Connected.", bad=bool(unsaved))
+        elif what == "install_driver":
+            self._applying = False
+            if error is not None:
+                self._say(f"Fan driver not installed: {error}", bad=True)
+            else:
+                self._say(result or "Fan driver installed. Checking for fans...")
+            self._read_after()
         elif what == "apply":
             self._applying = False
             done, unsure, failed, rest, read_only = result or ([], [], [f"{error}."], [], False)
@@ -444,10 +486,12 @@ class FansTab(ServicePage):
     def refresh(self) -> None:
         if not self._reading and not self._applying:
             self._reading = True
-            self._run("read", lambda: (*self._client.look(), service_state.fancontrol_runs()))
+            self._run("read", lambda: (*self._client.look(), service_state.fancontrol_runs(), fan_driver.diagnose()))
 
     # -- showing --------------------------------------------------------
-    def _show_problem(self, error, cards: tuple[str, ...] = ()) -> None:
+    def _show_problem(
+        self, error, cards: tuple[str, ...] = (), driver_diag: fan_driver.DriverDiagnosis | None = None
+    ) -> None:
         state = getattr(error, "state", cc.FAILED)
         if state != self._state and not self._just_said:  # that was about something else
             self._say("")
@@ -465,6 +509,15 @@ class FansTab(ServicePage):
             self.message.setText(text)
         self.message.show()
         self.content.hide()
+        self._driver_diag = driver_diag
+        show_driver = bool(driver_diag and driver_diag.needs_driver)
+        if show_driver and driver_diag is not None:
+            self.driver_label.setText(driver_diag.summary)
+            self.driver_install_btn.setText(f"Install {driver_diag.driver} fan driver")
+            can_run = driver_diag.install_script is not None and shutil.which("pkexec") is not None
+            self.driver_install_btn.setVisible(can_run)
+            self.driver_install_btn.setEnabled(not self._applying)
+        self.driver_box.setVisible(show_driver)
         command = {cc.NOT_INSTALLED: service_state.install_command("fans"), cc.NOT_RUNNING: cc.START_COMMAND}.get(self._state, "")
         self.command_row.show_command(command)
         self.connect_box.setVisible(self._state == cc.NO_TOKEN)
@@ -472,19 +525,29 @@ class FansTab(ServicePage):
         self._poll_every(RETRY_MS)
 
     def _show(
-        self, fans: list[cc.Fan], temps: list[cc.Temp], service: cc.State | None = None, fancontrol: bool = False
+        self,
+        fans: list[cc.Fan],
+        temps: list[cc.Temp],
+        service: cc.State | None = None,
+        fancontrol: bool = False,
+        driver_diag: fan_driver.DriverDiagnosis | None = None,
     ) -> None:
         self._service = service = service or cc.State()
         self._fancontrol = fancontrol
         if not fans:
             none = "CoolerControl found no case or CPU fans. The board's fan driver may be missing."
-            self._show_problem(cc.SAFE_MODE if service.safe_mode else none, service.card_fans)
+            self._show_problem(
+                cc.SAFE_MODE if service.safe_mode else none,
+                service.card_fans,
+                None if service.safe_mode else driver_diag,
+            )
             return
         if self._state:  # what was said about the earlier trouble is over
             self._say("")
         self._state, self._just_said = "", False
         self._poll_every(POLL_MS)
         self.message.hide()
+        self.driver_box.hide()
         self.card_fans.emit(service.card_fans)
         self._show_service()
         self.connect_box.setVisible(self._new_token)
@@ -625,17 +688,76 @@ class FansTab(ServicePage):
             return
 
         def job():
-            result, runs = self._client.connect(token), service_state.fancontrol_runs()
+            result, runs, diag = self._client.connect(token), service_state.fancontrol_runs(), fan_driver.diagnose()
             try:
                 cc.save_token(token)  # only one that works
             except OSError as e:
                 unsaved = f"Connected, but the token could not be saved: {e}. ZenWatt will ask for it again."
-                return (*result, runs), unsaved
-            return (*result, runs), ""
+                return (*result, runs, diag), unsaved
+            return (*result, runs, diag), ""
 
         self._applying = True
         self._sync_buttons()
         self._run("connect", job)
+
+    def _auto_connect(self) -> None:
+        if self._applying:
+            return
+        password = self.cc_password.text() or cc.DEFAULT_PASSWORD
+
+        def job():
+            token, *result = self._client.connect_with_password(password)
+            runs, diag = service_state.fancontrol_runs(), fan_driver.diagnose()
+            try:
+                cc.save_token(token)
+            except OSError as e:
+                unsaved = f"Connected, but the token could not be saved: {e}. ZenWatt will ask for it again."
+                return (*result, runs, diag), unsaved
+            return (*result, runs, diag), ""
+
+        self._applying = True
+        self._say("Connecting to CoolerControl...")
+        self._sync_buttons()
+        self._run("connect", job)
+
+    def _install_driver(self) -> None:
+        diag = self._driver_diag
+        if self._applying or diag is None or not diag.needs_driver or diag.install_script is None:
+            return
+        detail = (
+            f"build and install the '{diag.driver}' DKMS kernel driver"
+            if diag.kind == fan_driver.DKMS
+            else f"load the '{diag.driver}' kernel module"
+        )
+        text = (
+            f"ZenWatt detected {diag.board_label}.\n\n"
+            f"This will ask for your administrator password, {detail}, "
+            f"configure it to load at boot, and restart CoolerControl so your CPU and case fans appear.\n\n"
+            "Proceed?"
+        )
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        if QMessageBox.question(self, f"Install {diag.driver} fan driver", text, yes | no, yes) != yes:
+            return
+        script = str(diag.install_script)
+
+        def job():
+            proc = subprocess.run(  # noqa: S603, S607
+                ["pkexec", "/bin/bash", script, "fan-driver", "--as-root"],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            if proc.returncode != 0:
+                detail_err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+                last_line = detail_err.splitlines()[-1] if detail_err else f"exit code {proc.returncode}"
+                raise RuntimeError(last_line)
+            return f"Installed and loaded the '{diag.driver}' fan driver. CoolerControl restarted."
+
+        self._applying = True
+        self._say(f"Installing {diag.driver} fan driver (may take a minute)...")
+        self._sync_buttons()
+        self._run("install_driver", job)
 
     def _say(self, text: str, bad: bool = False) -> None:
         self.status.setStyleSheet(f"color: {theme.COLOR_FAIL};" if bad else "")
@@ -649,6 +771,8 @@ class FansTab(ServicePage):
         driven = [b for b in self._boxes.values() if b.fan.controllable and b.fan.plan.mode != cc.AUTO]
         self.auto_btn.setEnabled(free and open_ and bool(driven))
         self.connect_btn.setEnabled(bool(self.token.text().strip()) and free)
+        self.auto_connect_btn.setEnabled(free)
+        self.driver_install_btn.setEnabled(free)
         for box in self._boxes.values():
             box.set_locked(not (free and open_))
 

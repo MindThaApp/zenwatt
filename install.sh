@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Install ZenWatt on Ubuntu, Debian and derivatives. Safe to run again: it skips what is done.
 #
-#   ./install.sh            everything below, in order; asks before it adds CoolerControl or LACT
+#   ./install.sh            everything below, in order; asks before it adds CoolerControl, LACT or ZenSMU
+#   ./install.sh --all      everything below without asking (deps, smu, app, cores, fans, fan-driver, card, zensmu)
 #   ./install.sh deps       system packages, with the stress tests ZenWatt runs
 #   ./install.sh smu        ryzen_smu kernel driver (Curve Optimizer on AMD Ryzen)
 #   ./install.sh app        ZenWatt itself, with its app menu entry
 #   ./install.sh cores      let your login lock a stress test to one core
-#   ./install.sh fans       CoolerControl, for the CPU and case fans
+#   ./install.sh fans       CoolerControl + motherboard fan driver + auto-token
+#   ./install.sh fan-driver motherboard fan sensor driver (it87 on Gigabyte, nct6775/nct6683 on ASUS/MSI/ASRock)
 #   ./install.sh card       LACT, for the graphics card (asks first; "card yes" does not)
+#   ./install.sh zensmu     ZenSMU + iGPU load tool (asks first; "zensmu yes" does not)
 #   ./install.sh uninstall  remove ZenWatt's hardware access, boot services, app menu entry and command
 set -euo pipefail
 
@@ -20,12 +23,20 @@ DESKTOP="$DATA/applications/corecycler.desktop"
 ICON="$DATA/icons/hicolor/scalable/apps/corecycler.svg"
 SMU_REPO="https://github.com/amkillam/ryzen_smu.git"
 SMU_REF="${RYZEN_SMU_REF:-d2983668300dd2a598e5a7dc40e71ce0678cc270}"
+IT87_REPO="https://github.com/frankcrawford/it87.git"
+IT87_REF="${IT87_REF:-2668ce9cc3f63b970e7348628d037afc0e46e269}"
+IT87_CONF="/etc/modules-load.d/it87.conf"
+IT87_MODPROBE="/etc/modprobe.d/it87.conf"
+FANS_MOD_CONF="/etc/modules-load.d/zenwatt-fans.conf"
 FANS_REPO="https://apt.coolercontrol.org"
 FANS_KEY="/usr/share/keyrings/coolercontrol-archive-keyring.gpg"
 FANS_LIST="/etc/apt/sources.list.d/coolercontrol.sources"
 CARD_VERSION="0.10.2"
 CARD_PAGE="https://github.com/ilya-zlobintsev/LACT"
 CARD_SAVED="/etc/lact/config.yaml"
+ZENSMU_VERSION="0.13.18"
+ZENSMU_PAGE="https://github.com/brauliobo/zensmu"
+ZENSMU_DEB_SHA256="e6b94a70c6536c71d3d444c79303e84f9eb150a1f98080e951e10a452e7ff91d"
 SMU_CONF="/etc/modules-load.d/ryzen_smu.conf"
 ADMIN_HELPER="/usr/local/lib/zenwatt/zenwatt-admin"
 CORES_CONF="/etc/systemd/system/user@.service.d/50-zenwatt-cpuset.conf"
@@ -43,9 +54,17 @@ die() {
 # asroot COMMAND...: for a command whose failure is dealt with. Ctrl+C (130) is no failure: it stops this script.
 asroot() {
   local rc=0
-  sudo "$@" || rc=$?
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@" || rc=$?
+  else
+    sudo "$@" || rc=$?
+  fi
   [ "$rc" -ne 130 ] || exit 130
   return "$rc"
+}
+
+run_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
 }
 
 # optional_step TEXT STEP...: run a step on its own, so that whatever fails there stops it but not the rest (bash
@@ -89,9 +108,9 @@ unfinished() {
 
 # write_whole FILE TEXT: as root, and never half a file, whenever this is stopped.
 write_whole() {
-  printf '%s\n' "$2" | sudo tee "$1.new" >/dev/null
-  sudo chmod 644 "$1.new"
-  sudo mv "$1.new" "$1"
+  printf '%s\n' "$2" | run_root tee "$1.new" >/dev/null
+  run_root chmod 644 "$1.new"
+  run_root mv "$1.new" "$1"
 }
 
 # What is wrong with a system file that stays as it is.
@@ -392,12 +411,145 @@ get_coolercontrol() {
   finished=yes
 }
 
+board_fans_present() {
+  local h name
+  for h in /sys/class/hwmon/hwmon*; do
+    [ -r "$h/name" ] || continue
+    name="$(tr '[:upper:]' '[:lower:]' <"$h/name" 2>/dev/null || true)"
+    case "$name" in "" | amdgpu | nouveau | i915 | xe | nvidia) continue ;; esac
+    if compgen -G "$h/fan*_input" >/dev/null || compgen -G "$h/pwm*" >/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+detect_fan_driver() {
+  local vendor name
+  vendor="$(tr '[:upper:]' '[:lower:]' </sys/class/dmi/id/board_vendor 2>/dev/null || true)"
+  name="$(tr '[:lower:]' '[:upper:]' </sys/class/dmi/id/board_name 2>/dev/null || true)"
+  if [[ "$vendor" == *gigabyte* ]]; then
+    echo "it87 dkms"
+  elif [[ "$vendor" == *micro-star* || "$vendor" == *msi* ]]; then
+    if [[ "$name" =~ (B550|B650|B850|X570|X670|X870|A520|A620) ]]; then
+      echo "nct6683 intree"
+    else
+      echo "nct6775 intree"
+    fi
+  elif [[ "$vendor" == *asus* || "$vendor" == *asrock* ]]; then
+    echo "nct6775 intree"
+  else
+    return 1
+  fi
+}
+
+build_it87() (
+  [[ "$IT87_REF" =~ ^[0-9a-f]{40}$ ]] || die "IT87_REF must be a full commit id (40 characters)"
+  tmp="$(run_root mktemp -d /tmp/zenwatt-it87.XXXXXXXXXX)"
+  [[ "$tmp" == /tmp/zenwatt-it87.* ]] || die "could not make a build folder"
+  trap 'run_root rm -rf -- "$tmp"' EXIT
+  src="$tmp/it87"
+  run_root mkdir -p "$src"
+  run_root git init --quiet "$src"
+  run_root git -C "$src" fetch --quiet --depth 1 "$IT87_REPO" "$IT87_REF"
+  run_root git -C "$src" checkout --quiet --detach FETCH_HEAD
+  [ "$(run_root git -C "$src" rev-parse HEAD)" = "$IT87_REF" ] || die "the it87 download is not the expected version"
+  run_root bash -c 'cd "$1" && ./dkms-install.sh' _ "$src"
+)
+
+install_fan_driver() {
+  if board_fans_present; then
+    say "Motherboard fan sensors are already present."
+    return
+  fi
+  local spec drv kind
+  if ! spec="$(detect_fan_driver)"; then
+    say "No known motherboard fan driver matched this board; skipping."
+    return
+  fi
+  read -r drv kind <<<"$spec"
+  say "Motherboard fan sensor driver: $drv (asks for your password)"
+  if [ "$kind" = dkms ]; then
+    if ! { command -v dkms >/dev/null && dkms status it87 2>/dev/null | grep -F "$(uname -r)" | grep -q installed; }; then
+      command -v apt-get >/dev/null || die "this step needs apt to build it87"
+      asroot apt-get update || true
+      asroot apt-get install -y git dkms build-essential "linux-headers-$(uname -r)" || true
+      command -v dkms >/dev/null || die "the packages to build it87 could not be installed"
+      if dkms status it87 2>/dev/null | grep -q .; then
+        run_root dkms autoinstall -k "$(uname -r)" || true
+      else
+        build_it87
+      fi
+    fi
+    write_whole "$IT87_CONF" "# ZenWatt installed it87"$'\n'it87
+    if ! run_root modprobe it87 2>/dev/null; then
+      write_whole "$IT87_MODPROBE" "# Allow it87 to share the Super I/O port with ACPI"$'\n'"options it87 ignore_resource_conflict=1"
+      run_root modprobe it87 || die "it87 is installed but could not be loaded (check dmesg | grep it87)"
+    fi
+  else
+    write_whole "$FANS_MOD_CONF" "# ZenWatt motherboard fan sensor driver"$'\n'"$drv"
+    run_root modprobe "$drv" || die "could not load kernel module $drv"
+  fi
+  if systemctl is-active --quiet coolercontrold 2>/dev/null; then
+    run_root systemctl restart coolercontrold || true
+  fi
+  say "Loaded $drv motherboard fan driver."
+}
+
+auto_connect_fans() {
+  [ "$(id -u)" -ne 0 ] || return 0
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/corecycler"
+  local tokfile="$cfg/coolercontrol-token"
+  [ ! -s "$tokfile" ] || return 0
+  command -v python3 >/dev/null || return 0
+  python3 - "$tokfile" <<'PY' 2>/dev/null || true
+import base64, http.client, json, os, sys, time
+from pathlib import Path
+
+tokfile = Path(sys.argv[1])
+creds = base64.b64encode(b"CCAdmin:coolAdmin").decode("ascii")
+for _ in range(10):
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 11987, timeout=3)
+        conn.request("POST", "/login", headers={"Authorization": f"Basic {creds}", "Accept": "application/json"})
+        reply = conn.getresponse()
+        reply.read()
+        cookies = "; ".join(c.split(";", 1)[0].strip() for c in reply.headers.get_all("Set-Cookie", []) if c.strip())
+        conn.close()
+        if reply.status != 200 or not cookies:
+            sys.exit(0)
+        conn = http.client.HTTPConnection("127.0.0.1", 11987, timeout=3)
+        body = json.dumps({"label": "ZenWatt", "write_access": True, "expires_at": None})
+        conn.request("POST", "/tokens", body=body, headers={"Cookie": cookies, "Content-Type": "application/json", "Accept": "application/json"})
+        reply = conn.getresponse()
+        raw = reply.read()
+        conn.close()
+        if reply.status != 200:
+            sys.exit(0)
+        token = json.loads(raw).get("token", "")
+        if not token:
+            sys.exit(0)
+        tokfile.parent.mkdir(parents=True, exist_ok=True)
+        tmp = tokfile.with_suffix(".new")
+        tmp.unlink(missing_ok=True)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            f.write(token + "\n")
+        tmp.replace(tokfile)
+        print("Created and saved a ZenWatt access token in CoolerControl automatically.")
+        sys.exit(0)
+    except OSError:
+        time.sleep(0.5)
+PY
+}
+
 install_fans() {
   local new=
   if [ -x /usr/bin/coolercontrold ]; then
     warn_fans_source_off
     if systemctl is-active --quiet coolercontrold; then
       say "CoolerControl is already installed and running."
+      board_fans_present || install_fan_driver || warn "Motherboard fan driver could not be set up automatically."
+      auto_connect_fans
       return
     fi
   else
@@ -410,6 +562,8 @@ install_fans() {
   fi
   sudo systemctl enable --now coolercontrold
   systemctl is-active --quiet coolercontrold || die "CoolerControl is installed but does not run. See: systemctl status coolercontrold"
+  board_fans_present || install_fan_driver || warn "Motherboard fan driver could not be set up automatically."
+  auto_connect_fans
   if [ -z "$new" ]; then
     say "CoolerControl is running, with any fan settings saved in it. ZenWatt's Fans tab connects to it."
     return
@@ -506,6 +660,63 @@ install_card() {
   echo "It gets no updates with the system. New versions: $CARD_PAGE/releases"
 }
 
+zensmu_there() {
+  [ -f /usr/bin/zensmu ] && [ ! -L /usr/bin/zensmu ] || { [ -f /usr/local/bin/zensmu ] && [ ! -L /usr/local/bin/zensmu ]; }
+}
+
+igpu_load_package() {
+  local system
+  system="$(. /etc/os-release && echo "${ID:-} ${VERSION_ID:-}")" || return 1
+  case "$system" in
+  "ubuntu 24.04") echo "glmark2-x11" ;;
+  *) echo "vkmark" ;;
+  esac
+}
+
+get_zensmu() (
+  file="zensmu_${ZENSMU_VERSION}_amd64.deb"
+  dir="$(sudo mktemp -d /tmp/zenwatt-zensmu.XXXXXXXXXX)"
+  [[ "$dir" == /tmp/zenwatt-zensmu.* ]] || die "could not make a download folder"
+  trap 'sudo rm -rf -- "$dir"' EXIT
+  asroot curl -fsSL -o "$dir/$file" "$ZENSMU_PAGE/releases/download/v$ZENSMU_VERSION/$file" ||
+    die "ZenSMU could not be downloaded"
+  echo "$ZENSMU_DEB_SHA256  $dir/$file" | sudo sha256sum --check --status ||
+    die "the ZenSMU download is not the expected file, so it was not installed"
+  sudo chmod 755 "$dir"
+  sudo chmod 644 "$dir/$file"
+  asroot apt-get install -y "$dir/$file" ||
+    [ "$(dpkg-query -W -f='${Status}' zensmu 2>/dev/null)" = "install ok installed" ] ||
+    die "ZenSMU could not be installed; see the messages above"
+)
+
+# install_zensmu [yes]: with "yes" the question was answered already.
+install_zensmu() {
+  local load_pkg
+  case "${1:-}" in "" | yes) ;; *) die "unknown word '$1' (use: zensmu, or zensmu yes)" ;; esac
+  if [ "$(dpkg --print-architecture 2>/dev/null)" != amd64 ]; then
+    say "ZenSMU has no prebuilt package for this architecture. See: $ZENSMU_PAGE"
+    return
+  fi
+  if zensmu_there; then
+    say "ZenSMU is already installed."
+  else
+    if [ "${1:-}" != yes ] && ! ask "Set up ZenSMU for Power & Clocks and iGPU Tuning?"; then
+      say "ZenSMU skipped. To set it up later: $APP_DIR/install.sh zensmu"
+      return
+    fi
+    say "ZenSMU for Power & Clocks and iGPU Tuning (asks for your password)"
+    drop_half_source
+    asroot apt-get update || true
+    asroot apt-get install -y curl ca-certificates || true
+    get_zensmu
+    say "ZenSMU $ZENSMU_VERSION is installed."
+  fi
+  load_pkg="$(igpu_load_package || true)"
+  if [ -n "$load_pkg" ] && ! command -v "${load_pkg%%-*}" >/dev/null 2>&1; then
+    asroot apt-get install -y "$load_pkg" || warn "could not install $load_pkg (optional for iGPU Tuning load)"
+  fi
+}
+
 uninstall_app() {
   local told=
   # First, while its program is still here: root helpers, rules and boot services.
@@ -549,23 +760,32 @@ uninstall_app() {
   fi
 }
 
-[ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed"
+if [ "${1:-}" != fan-driver ] || [ "${2:-}" != --as-root ]; then
+  [ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed"
+fi
 
 case "${1:-all}" in
-all)
+all | --all)
+  auto_yes=
+  if [ "${1:-}" = --all ] || [ "${2:-}" = --yes ]; then auto_yes=yes; fi
   # Asked before the long work, so that nobody has to wait for the questions.
-  fans=yes card=yes
-  if [ ! -x /usr/bin/coolercontrold ]; then
-    ask "Set up CoolerControl for the fans?" || fans=
-  elif ! systemctl is-active --quiet coolercontrold; then
-    # Stopped by its owner, perhaps, or an install that was cut off. A masked one was stopped on purpose.
-    fans=stopped
-    if ! masked coolercontrold; then
-      echo "CoolerControl is installed but not running. Any fan settings saved in it are used when it starts." >&2
-      if ask "Start it now and at every boot?"; then fans=yes; fi
+  fans=yes card=yes zensmu=yes
+  if [ -z "$auto_yes" ]; then
+    if [ ! -x /usr/bin/coolercontrold ]; then
+      ask "Set up CoolerControl for the fans?" || fans=
+    elif ! systemctl is-active --quiet coolercontrold; then
+      # Stopped by its owner, perhaps, or an install that was cut off. A masked one was stopped on purpose.
+      fans=stopped
+      if ! masked coolercontrold; then
+        echo "CoolerControl is installed but not running. Any fan settings saved in it are used when it starts." >&2
+        if ask "Start it now and at every boot?"; then fans=yes; fi
+      fi
+    fi
+    if ! lact_there && card_package >/dev/null; then ask_card || card=; fi
+    if ! zensmu_there && [ "$(dpkg --print-architecture 2>/dev/null)" = amd64 ]; then
+      ask "Set up ZenSMU for Power & Clocks and iGPU Tuning?" || zensmu=
     fi
   fi
-  if ! lact_there && card_package >/dev/null; then ask_card || card=; fi
   install_deps
   install_smu
   install_app
@@ -584,6 +804,11 @@ all)
   else
     say "LACT, for the graphics card, skipped. To set it up later: $APP_DIR/install.sh card"
   fi
+  if [ -n "$zensmu" ]; then
+    optional_step "ZenSMU was not set up. ZenWatt works without it, apart from Power & Clocks and iGPU Tuning." zensmu yes
+  else
+    say "ZenSMU skipped. To set it up later: $APP_DIR/install.sh zensmu"
+  fi
   last_steps
   ;;
 deps) install_deps ;;
@@ -591,7 +816,9 @@ smu) install_smu ;;
 app) install_app ;;
 cores) install_cores ;;
 fans) install_fans ;;
+fan-driver) install_fan_driver ;;
 card) install_card "${2:-}" ;;
+zensmu) install_zensmu "${2:-}" ;;
 uninstall) uninstall_app ;;
-*) die "unknown step '$1' (use: deps, smu, app, cores, fans, card, uninstall, or nothing for everything)" ;;
+*) die "unknown step '$1' (use: --all, deps, smu, app, cores, fans, fan-driver, card, zensmu, uninstall, or nothing for everything)" ;;
 esac

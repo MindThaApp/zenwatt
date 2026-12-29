@@ -7,6 +7,7 @@ the user makes an access token there and pastes it here once.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import http.client
 import json
@@ -23,6 +24,9 @@ from corecycler.power import service_state
 HOST, PORT = "127.0.0.1", 11987
 TIMEOUT_S = 8.0
 TOKEN_FILE = "coolercontrol-token"  # noqa: S105 (a file name)
+DEFAULT_USER = "CCAdmin"
+DEFAULT_PASSWORD = "coolAdmin"  # noqa: S105 (CoolerControl's documented initial password)
+DEFAULT_TOKEN_LABEL = "ZenWatt"
 SERVICE = "/usr/bin/coolercontrold"
 
 AUTO, FIXED, CURVE, OTHER = "auto", "fixed", "curve", "other"
@@ -259,6 +263,62 @@ class CoolerControl:
                 self._wrong = token.strip()
                 raise FansUnavailable(NO_TOKEN, NOT_ACCEPTED) from e
             raise
+
+    def create_token(self, password: str = DEFAULT_PASSWORD, label: str = DEFAULT_TOKEN_LABEL) -> str:
+        """Log in to CoolerControl with *password* and mint a write-access API token for ZenWatt."""
+        if not password:
+            raise FansUnavailable(NO_TOKEN, "Enter your CoolerControl password.")
+        creds = base64.b64encode(f"{DEFAULT_USER}:{password}".encode()).decode("ascii")
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=TIMEOUT_S)
+        try:
+            conn.request("POST", "/login", headers={"Authorization": f"Basic {creds}", "Accept": "application/json"})
+            reply = conn.getresponse()
+            status, raw = reply.status, reply.read()
+            cookies = "; ".join(c.split(";", 1)[0].strip() for c in reply.headers.get_all("Set-Cookie", []) if c.strip())
+        except ConnectionRefusedError:
+            raise FansUnavailable(NOT_RUNNING if self._installed() else NOT_INSTALLED) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise FansUnavailable(FAILED, f"CoolerControl did not answer: {str(e) or type(e).__name__}") from e
+        finally:
+            conn.close()
+        if status in (401, 403):
+            raise FansUnavailable(NO_TOKEN, "CoolerControl rejected that password.")
+        if status >= 300:
+            raise FansError(_error_text(raw) or f"CoolerControl login failed with error {status}.")
+        if not cookies:
+            raise FansError("CoolerControl login succeeded but returned no session cookie.")
+
+        payload = json.dumps({"label": label, "write_access": True, "expires_at": None})
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=TIMEOUT_S)
+        try:
+            conn.request(
+                "POST",
+                "/tokens",
+                body=payload,
+                headers={"Cookie": cookies, "Content-Type": "application/json", "Accept": "application/json"},
+            )
+            reply = conn.getresponse()
+            status, raw = reply.status, reply.read()
+        except ConnectionRefusedError:
+            raise FansUnavailable(NOT_RUNNING if self._installed() else NOT_INSTALLED) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise FansUnavailable(FAILED, f"CoolerControl did not answer: {str(e) or type(e).__name__}") from e
+        finally:
+            conn.close()
+        if status >= 300:
+            raise FansError(_error_text(raw) or f"CoolerControl could not create an access token (error {status}).")
+        try:
+            token = json.loads(raw).get("token", "")
+        except (ValueError, AttributeError):
+            raise FansError(UNKNOWN) from None
+        if not isinstance(token, str) or not _usable(token):
+            raise FansError(UNKNOWN)
+        return token
+
+    def connect_with_password(self, password: str = DEFAULT_PASSWORD) -> tuple[str, list[Fan], list[Temp], State]:
+        """Create a write-access token using *password* and immediately read fans with it."""
+        token = self.create_token(password)
+        return (token, *self.connect(token))
 
     # -- requests -------------------------------------------------------
     def request(self, method: str, path: str, body: dict | None = None, *, auth: bool = True):

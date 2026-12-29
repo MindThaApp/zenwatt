@@ -120,15 +120,14 @@ cd ~/zenwatt && python src/corecycler/main.py
 ```bash
 sudo apt update && sudo apt install -y git
 git clone https://github.com/MindThaApp/zenwatt.git ~/zenwatt
-~/zenwatt/install.sh
+~/zenwatt/install.sh --all   # installs everything (ZenWatt, ryzen_smu, CoolerControl + fan driver, LACT, ZenSMU)
 ```
 
-Run `install.sh` as your normal user. It installs the system packages, builds
+Run `install.sh` as your normal user (`./install.sh` asks before adding CoolerControl, LACT, or ZenSMU;
+`./install.sh --all` installs everything without asking). It installs the system packages, builds
 [ryzen_smu](https://github.com/amkillam/ryzen_smu) through DKMS so kernel updates rebuild it,
-loads it at boot, and adds ZenWatt to the app menu. It first asks whether to add CoolerControl for the
-fans and LACT for the graphics card; without a yes, or without a keyboard, it adds neither. It also asks before it
-starts a CoolerControl that is installed but stopped. The steps also run one at a time
-(`install.sh deps` first, then `smu`, `app`, `cores`, `fans`, `card`), and `install.sh uninstall` removes hardware access,
+loads it at boot, and adds ZenWatt to the app menu. The steps also run one at a time
+(`install.sh deps`, `smu`, `app`, `cores`, `fans`, `fan-driver`, `card`, `zensmu`), and `install.sh uninstall` removes hardware access,
 the boot services, the menu entry and the `zenwatt` command, and says how to remove the driver.
 It also says which settings stay: values in force now last until a restart, and ZenSMU, LACT and
 CoolerControl go on setting what you saved in them. To stop ZenSMU at start:
@@ -166,16 +165,17 @@ Then restart the PC once. A run as root does not need this.
 
 ### Fans
 
-The Fans tab uses the CoolerControl service. `install.sh fans` adds its package source and installs
-it on Ubuntu and Debian; for other systems see
-[its own guide](https://docs.coolercontrol.org/installation/). Then connect once: in CoolerControl
-open Access > Access Tokens, make a token with write access and paste it into the Fans tab. ZenWatt
-keeps it in `~/.config/corecycler/coolercontrol-token`, readable only by you.
-**Change token** on the Fans tab replaces it.
+The Fans tab uses the CoolerControl service. `install.sh fans` adds its package source, installs
+CoolerControl, checks for a missing motherboard fan sensor driver (`install.sh fan-driver`), and
+automatically creates a ZenWatt access token when CoolerControl still uses its default password.
+If you set a custom CoolerControl password, click **Auto-connect** on the Fans tab with your password
+(or paste a write-access token manually). ZenWatt keeps the token in
+`~/.config/corecycler/coolercontrol-token`, readable only by you. **Change token** on the Fans tab replaces it.
 
-If no fans show up, the board's sensor chip needs a driver. Many Gigabyte boards need the
-out-of-tree [it87](https://github.com/frankcrawford/it87) module. Graphics card fans are on the
-Graphics card tab instead; set each fan in one place only.
+If no fans show up, ZenWatt detects known boards (such as Gigabyte boards needing the out-of-tree
+[it87](https://github.com/frankcrawford/it87) DKMS module, or ASUS/MSI/ASRock boards needing
+`nct6775`/`nct6683`) and offers an **Install fan driver** button right on the Fans tab (or run
+`./install.sh fan-driver`). Graphics card fans are on the Graphics card tab instead; set each fan in one place only.
 
 ### Graphics card (LACT) and power limits (ZenSMU)
 
@@ -190,11 +190,10 @@ Both are optional; without them only their own pages stop.
   tab says your user may not use it, set `daemon.admin_user` to your user name in
   `/etc/lact/config.yaml` and restart `lactd`. Settings you keep are saved in LACT, so they return
   after sleep and a restart, also when ZenWatt is closed or removed.
-- **Power & Clocks and iGPU Tuning tabs:** install [ZenSMU](https://github.com/brauliobo/zensmu). For use
-  without `sudo` its `zensmu` command must be a real file (no symlink) in `/usr/bin` or `/usr/local/bin`,
+- **Power & Clocks and iGPU Tuning tabs:** `install.sh zensmu` installs [ZenSMU](https://github.com/brauliobo/zensmu)
+  (verified `.deb` on 64-bit Ubuntu/Debian) plus `vkmark` on Ubuntu 26.04/Debian 13 or `glmark2-x11` on Ubuntu 24.04.
+  For manual installs without `sudo`, `zensmu` must be a real file (no symlink) in `/usr/bin` or `/usr/local/bin`,
   owned by root and writable only by root.
-  iGPU Tuning also needs a graphics load: `sudo apt install vkmark` on Ubuntu 26.04 and Debian 13, or
-  `sudo apt install glmark2-x11` on Ubuntu 24.04, whose vkmark cannot run without a window.
 
 ### Fedora
 
