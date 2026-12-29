@@ -281,6 +281,12 @@ class TunerTab(QWidget):
         self._poll_service()
         self._service_timer.start()
 
+    def shutdown(self) -> None:
+        """Stop background UI timers before the window closes."""
+        self._service_timer.stop()
+        self._tuner_timer.stop()
+        self._columns_save_timer.stop()
+
     def _setup_ui(self) -> None:
         layout = page_layout(self, (4, 4, 4, 4))  # one page that scrolls as a whole
 

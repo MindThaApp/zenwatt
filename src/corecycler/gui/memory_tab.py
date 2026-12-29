@@ -172,6 +172,10 @@ class MemoryTab(QWidget):
             settings = load_settings()
             self._update_timer.start(int(settings.poll_interval * 1000))
 
+    def shutdown(self) -> None:
+        """Stop the live memory telemetry timer before the window closes."""
+        self._update_timer.stop()
+
     def _setup_ui(self) -> None:
         layout = page_layout(self, (4, 4, 4, 4))
 

@@ -442,6 +442,10 @@ class ZenSmuTab(QWidget):
             self._timer.start(int(load_settings().poll_interval * 1000) or 2000)
             self._poll()
 
+    def shutdown(self) -> None:
+        """Stop the periodic telemetry timer before the window closes."""
+        self._timer.stop()
+
     # --- UI -----------------------------------------------------------------
 
     def _group(self, title: str) -> tuple[QGroupBox, QVBoxLayout]:

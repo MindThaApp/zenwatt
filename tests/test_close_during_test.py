@@ -39,11 +39,8 @@ def no_modal(monkeypatch):
 def window(monkeypatch, tmp_path, db):
     win = _build(monkeypatch, tmp_path, db=db)
     yield win
-    win._hw_monitor_tab.shutdown()
-    win._igpu_tab.shutdown()
-    win._lact_tab.shutdown()
-    win._fans_tab.shutdown()
     win._history_db = None
+    win.shut_down()
 
 
 def _running_worker() -> MagicMock:
@@ -137,6 +134,11 @@ class TestCloseDuringTest:
         assert _close(window).ignore.called and not stop.called
         _answer(no_modal, "Yes")
         assert _close(window).accept.called and stop.called
+        assert not window._safety_timer.isActive()
+        assert not window._monitor_tab._timer.isActive()
+        assert not window._tuner_tab._service_timer.isActive()
+        assert not window._zensmu_tab._timer.isActive()
+        assert not window._memory_tab._update_timer.isActive()
         assert not window._igpu_tab._timer.isActive()
 
     def test_gpu_tuning_in_the_background_service_is_not_asked_about(self, window, no_modal, monkeypatch):

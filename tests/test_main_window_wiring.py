@@ -103,14 +103,12 @@ _built: list = []
 
 @pytest.fixture(autouse=True)
 def _shutdown_windows():
-    """Join the sensor thread of every window a test built, or Qt aborts at exit."""
+    """Join the sensor thread and stop timers of every window a test built."""
     yield
     while _built:
         win = _built.pop()
-        win._hw_monitor_tab.shutdown()
-        win._igpu_tab.shutdown()
-        win._lact_tab.shutdown()
-        win._fans_tab.shutdown()
+        win._history_db = None
+        win.shut_down()
 
 
 @pytest.fixture
