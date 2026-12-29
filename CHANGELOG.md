@@ -6,6 +6,11 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Fixed (2026-12-29 fan driver)
+
+- `install.sh fan-driver` asked for an it87 version that does not exist, so
+  the Gigabyte motherboard fan driver could not be installed.
+
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 
