@@ -116,7 +116,16 @@ By hand, or with the NixOS module, access is wider:
 
 - All Nix inputs are pinned via `flake.lock` with concrete revisions and NAR hashes.
 - Out-of-tree kernel module sources (ryzen_smu, zenpower5, it87) are fetched from pinned GitHub commits with integrity hashes.
-- No auto-update mechanism is active (upstream type is "none").
+- Nothing updates by itself. **Settings > Check for updates** installs a patch release into a git checkout when the user
+  presses Update. It has to be a finished release on GitHub, not a draft or pre-release, whose commit is on the main
+  branch of ZenWatt's repository, and it is fetched over HTTPS or SSH from there.
+- Releases are not signed. Whoever controls the GitHub account can publish an update that ZenWatt accepts. After such an
+  update, LACT and ZenSMU steps of its `install.sh` run as root once the password is given.
+- `install.sh` steps started from the app run as root from a copy in `/run` that only root can open. Root checks its
+  SHA-256 against the text ZenWatt read at its start, or against the release in git. This stops a change of the file
+  while ZenWatt runs. In a checkout of exactly a release, an earlier change is refused too. It does not stop a program
+  running as the user that changes ZenWatt's own code, the checkout before ZenWatt starts (when it is not on a release),
+  or git's own files.
 
 ### Out of Scope
 

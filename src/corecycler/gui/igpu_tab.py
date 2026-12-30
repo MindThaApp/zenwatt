@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 from corecycler import service as svc
 from corecycler.engine.backends import gpu_load as gl
 from corecycler.engine.backends import llama_model
-from corecycler.gui import access_dialog
+from corecycler.gui import access_dialog, start_guard
 from corecycler.gui import tuner_tab as tt
 from corecycler.gui.style import button_qss, font_mono, theme
 from corecycler.gui.widgets import limit_hint
@@ -488,10 +488,10 @@ class IgpuTab(QWidget):
             *self.session_power_spins,
         ):
             w.setEnabled(idle)
-        self.start_btn.setEnabled(idle)
+        self.start_btn.setEnabled(idle and not start_guard.reason())
         self.pause_btn.setEnabled(running)
         self.stop_btn.setEnabled(running)
-        self.resume_btn.setEnabled(idle and resumable)
+        self.resume_btn.setEnabled(idle and resumable and not start_guard.reason())
         self.restore_btn.setEnabled(idle and st is not None)
         self.apply_btn.setEnabled(
             idle and st is not None and st.status == igt.COMPLETED and st.result_value is not None
@@ -502,7 +502,7 @@ class IgpuTab(QWidget):
     # --- actions ---
 
     def start(self) -> None:
-        if self.is_running:
+        if self.is_running or start_guard.refuses(self):
             return
         if any(sp.filled_in for sp in self.session_power_spins) and tt.some_chosen(self.session_power_spins):
             self._refresh_session_current()  # the others may have been filled in a while ago
@@ -541,7 +541,7 @@ class IgpuTab(QWidget):
 
     def resume(self) -> None:
         st = igt.load_state()
-        if self.is_running or st is None or st.status not in igt.RESUMABLE:
+        if self.is_running or st is None or st.status not in igt.RESUMABLE or start_guard.refuses(self):
             return
         service = self._use_service()
         line = igt.load_without_window(st)  # the background service does the same for itself

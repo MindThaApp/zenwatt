@@ -2,8 +2,9 @@
 # Install ZenWatt on Ubuntu, Debian and derivatives. Safe to run again: it skips what is done.
 #
 #   ./install.sh            everything below, in order; asks before it adds CoolerControl, LACT or ZenSMU
-#   ./install.sh --all      everything below without asking (deps, smu, app, cores, fans, fan-driver, card, zensmu)
+#   ./install.sh --all      everything below without asking (deps, mprime, smu, app, cores, fans, fan-driver, card, zensmu)
 #   ./install.sh deps       system packages, with the stress tests ZenWatt runs
+#   ./install.sh mprime     Prime95 for Linux (mprime), the most sensitive stress test, from mersenne.org
 #   ./install.sh smu        ryzen_smu kernel driver (Curve Optimizer on AMD Ryzen)
 #   ./install.sh app        ZenWatt itself, with its app menu entry
 #   ./install.sh cores      let your login lock a stress test to one core
@@ -16,6 +17,10 @@
 set -euo pipefail
 
 APP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# As root, for a page of ZenWatt, this is a copy in a folder of root's own, and the page names the real one. That name
+# is only for what is said: root runs and reads nothing from there.
+SHOWN_DIR="$APP_DIR"
+[ "${2:-}" != --as-root ] || SHOWN_DIR="${3:-$APP_DIR}"
 VENV="$APP_DIR/.venv"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 LAUNCHER="$HOME/.local/bin/zenwatt"
@@ -28,6 +33,11 @@ IT87_REPO="https://github.com/frankcrawford/it87.git"
 IT87_REF="${IT87_REF:-2668ce9cc3f63b970e2348628d037afc0e46e269}"
 IT87_CONF="/etc/modules-load.d/it87.conf"
 IT87_MODPROBE="/etc/modprobe.d/it87.conf"
+MPRIME_PAGE="https://www.mersenne.org/download/"
+MPRIME_URL="https://download.mersenne.ca/gimps/v30/30.19/p95v3019b20.linux64.tar.gz"
+MPRIME_SHA="4ce2377e03deb4cf189523136e26401ba08f67857a128e420dd030d00cdca601"
+MPRIME_DIR="/opt/zenwatt-mprime"
+MPRIME_LINK="/usr/local/bin/mprime"
 FANS_MOD_CONF="/etc/modules-load.d/zenwatt-fans.conf"
 FANS_REPO="https://apt.coolercontrol.org"
 FANS_KEY="/usr/share/keyrings/coolercontrol-archive-keyring.gpg"
@@ -164,6 +174,31 @@ install_deps() {
     warn "apt reported an error, see above. Going on, because what ZenWatt's own install needs is there."
   }
 }
+
+# Not in apt, and not ours to ship: fetched from its own makers, into a folder only root can change.
+install_mprime() (
+  if command -v mprime >/dev/null; then
+    say "Prime95 (mprime) is already installed. It is left as it is."
+    return
+  fi
+  if [ "$(dpkg --print-architecture 2>/dev/null)" != amd64 ]; then
+    say "Prime95 (mprime) is set up on 64-bit PCs only. Its page: $MPRIME_PAGE"
+    return
+  fi
+  [ ! -e "$MPRIME_LINK" ] && [ ! -L "$MPRIME_LINK" ] || [ "$(readlink "$MPRIME_LINK")" = "$MPRIME_DIR/mprime" ] ||
+    die "$MPRIME_LINK is already there and is not mprime, so it was left as it is"
+  say "Prime95 (mprime), free under the GIMPS licence: $MPRIME_PAGE"
+  command -v curl >/dev/null || asroot apt-get install -y curl ca-certificates || true
+  dir="$(sudo mktemp -d /tmp/zenwatt-mprime.XXXXXXXXXX)"
+  [[ "$dir" == /tmp/zenwatt-mprime.* ]] || die "could not make a download folder"
+  trap 'sudo rm -rf -- "$dir"' EXIT
+  asroot curl -fsSL -o "$dir/mprime.tar.gz" "$MPRIME_URL" || die "Prime95 could not be downloaded"
+  echo "$MPRIME_SHA  $dir/mprime.tar.gz" | sudo sha256sum --check --status ||
+    die "the Prime95 download is not the expected file, so it was not installed"
+  run_root mkdir -p "$MPRIME_DIR"
+  run_root tar -xzf "$dir/mprime.tar.gz" -C "$MPRIME_DIR" --no-same-owner
+  run_root ln -sfn "$MPRIME_DIR/mprime" "$MPRIME_LINK"
+)
 
 smu_built() {
   command -v dkms >/dev/null && dkms status ryzen_smu 2>/dev/null | grep -F "$(uname -r)" | grep -q installed
@@ -600,7 +635,7 @@ fans_source_whole() {
 
 # Also run by the Fans tab, as root.
 install_fans_app() {
-  [ -x /usr/bin/coolercontrold ] || die "CoolerControl's service is not installed yet. First run: $APP_DIR/install.sh fans"
+  [ -x /usr/bin/coolercontrold ] || die "CoolerControl's service is not installed yet. First run: $SHOWN_DIR/install.sh fans"
   if [ -x /usr/bin/coolercontrol ]; then
     say "CoolerControl's desktop app is already installed."
     return
@@ -661,25 +696,70 @@ card_package() {
 # Like the driver: in a folder only root can change, so that what was checked is what gets installed.
 get_lact() (
   file="lact-$CARD_VERSION-0.amd64.$1.deb"
-  dir="$(sudo mktemp -d /tmp/zenwatt-lact.XXXXXXXXXX)"
+  dir="$(run_root mktemp -d /tmp/zenwatt-lact.XXXXXXXXXX)"
   [[ "$dir" == /tmp/zenwatt-lact.* ]] || die "could not make a download folder"
-  trap 'sudo rm -rf -- "$dir"' EXIT
+  trap 'run_root rm -rf -- "$dir"' EXIT
   asroot curl -fsSL -o "$dir/$file" "$CARD_PAGE/releases/download/v$CARD_VERSION/$file" ||
     die "LACT could not be downloaded"
-  echo "$2  $dir/$file" | sudo sha256sum --check --status ||
+  echo "$2  $dir/$file" | run_root sha256sum --check --status ||
     die "the LACT download is not the expected file, so it was not installed"
-  sudo chmod 755 "$dir" # apt reads it as a user of its own
-  sudo chmod 644 "$dir/$file"
+  run_root chmod 755 "$dir" # apt reads it as a user of its own
+  run_root chmod 644 "$dir/$file"
   # apt reports an error too when a package of another program is only half installed.
   asroot apt-get install -y "$dir/$file" ||
     [ "$(dpkg-query -W -f='${Status}' lact 2>/dev/null)" = "install ok installed" ] ||
     die "LACT could not be installed; see the messages above"
 )
 
+# deb_older PACKAGE VERSION: the package is installed, and older than VERSION.
+deb_older() {
+  local have
+  have="$(dpkg-query -W -f='${Status}|${Version}' "$1" 2>/dev/null)" || return 1
+  [[ "$have" == "install ok installed|"* ]] && dpkg --compare-versions "${have#*|}" lt "$2"
+}
+
+# The two update steps are run by ZenWatt's Updates window, as root. They only replace an older package by the version
+# above; a LACT or ZenSMU that is not there, is newer, or came another way stays as it is.
+update_card() {
+  local package on=
+  if ! deb_older lact "$CARD_VERSION"; then
+    say "LACT has no older package to update. It is left as it is."
+    return
+  fi
+  package="$(card_package)" || die "LACT $CARD_VERSION has no package for this system"
+  [ "$(id -u)" -ne 0 ] || export DEBIAN_FRONTEND=noninteractive # no terminal to ask in
+  if systemctl is-active --quiet lactd; then on=yes; fi
+  asroot apt-get update || true
+  command -v curl >/dev/null || asroot apt-get install -y curl ca-certificates || true
+  # shellcheck disable=SC2086 # the name and the checksum
+  get_lact $package
+  ! deb_older lact "$CARD_VERSION" || die "apt did not replace the older LACT; see the messages above"
+  if [ -n "$on" ]; then
+    run_root systemctl restart lactd
+    systemctl is-active --quiet lactd || die "LACT was updated but does not run. See: systemctl status lactd"
+  fi
+  say "LACT $CARD_VERSION is installed."
+}
+
+update_zensmu() {
+  if ! deb_older zensmu "$ZENSMU_VERSION"; then
+    say "ZenSMU has no older package to update. It is left as it is."
+    return
+  fi
+  [ "$(id -u)" -ne 0 ] || export DEBIAN_FRONTEND=noninteractive
+  asroot apt-get update || true
+  command -v curl >/dev/null || asroot apt-get install -y curl ca-certificates || true
+  get_zensmu
+  ! deb_older zensmu "$ZENSMU_VERSION" || die "apt did not replace the older ZenSMU; see the messages above"
+  say "ZenSMU $ZENSMU_VERSION is installed."
+}
+
 # install_card [yes]: with "yes" the question was answered already.
 install_card() {
   local package saved=
-  case "${1:-}" in "" | yes) ;; *) die "unknown word '$1' (use: card, or card yes)" ;; esac
+  local answered="${1:-}"
+  [ "$answered" != --as-root ] || answered=yes # run by the Graphics card tab: the password was the yes
+  case "$answered" in "" | yes) ;; *) die "unknown word '$1' (use: card, or card yes)" ;; esac
   if lact_there; then
     say "LACT is already installed. It is left as it is."
     systemctl is-active --quiet lactd || start_it_yourself lactd
@@ -690,22 +770,24 @@ install_card() {
     echo "Its own page says how to install it: $CARD_PAGE"
     return
   fi
-  if [ "${1:-}" != yes ] && ! ask_card; then
+  if [ "$answered" != yes ] && ! ask_card; then
     say "LACT, for the graphics card, skipped. To set it up later: $APP_DIR/install.sh card"
     return
   fi
   say "LACT for the graphics card (asks for your password)"
-  [ "${1:-}" != yes ] || tell_card_saved
+  [ "$answered" != yes ] || tell_card_saved
+  [ "$(id -u)" -ne 0 ] || export DEBIAN_FRONTEND=noninteractive # no terminal to ask in
   drop_half_source
   if card_saved; then saved=yes; fi
   asroot apt-get update || true
   asroot apt-get install -y curl ca-certificates || true # without curl, the download below says so
   # shellcheck disable=SC2086 # the name and the checksum
   get_lact $package
-  if menu_entry hide lact; then
+  # The app menu entry is the user's own, so not as root: the Graphics card tab hides it itself.
+  if [ "$(id -u)" -ne 0 ] && menu_entry hide lact; then
     echo "LACT got no icon in your app menu: ZenWatt's Graphics card tab opens it, and can add the icon."
   fi
-  sudo systemctl enable --now lactd
+  run_root systemctl enable --now lactd
   systemctl is-active --quiet lactd || die "LACT is installed but does not run. See: systemctl status lactd"
   if [ -n "$saved" ]; then
     say "LACT is running with any settings saved in $CARD_SAVED. See ZenWatt's Graphics card tab."
@@ -730,15 +812,15 @@ igpu_load_package() {
 
 get_zensmu() (
   file="zensmu_${ZENSMU_VERSION}_amd64.deb"
-  dir="$(sudo mktemp -d /tmp/zenwatt-zensmu.XXXXXXXXXX)"
+  dir="$(run_root mktemp -d /tmp/zenwatt-zensmu.XXXXXXXXXX)"
   [[ "$dir" == /tmp/zenwatt-zensmu.* ]] || die "could not make a download folder"
-  trap 'sudo rm -rf -- "$dir"' EXIT
+  trap 'run_root rm -rf -- "$dir"' EXIT
   asroot curl -fsSL -o "$dir/$file" "$ZENSMU_PAGE/releases/download/v$ZENSMU_VERSION/$file" ||
     die "ZenSMU could not be downloaded"
-  echo "$ZENSMU_DEB_SHA256  $dir/$file" | sudo sha256sum --check --status ||
+  echo "$ZENSMU_DEB_SHA256  $dir/$file" | run_root sha256sum --check --status ||
     die "the ZenSMU download is not the expected file, so it was not installed"
-  sudo chmod 755 "$dir"
-  sudo chmod 644 "$dir/$file"
+  run_root chmod 755 "$dir"
+  run_root chmod 644 "$dir/$file"
   asroot apt-get install -y "$dir/$file" ||
     [ "$(dpkg-query -W -f='${Status}' zensmu 2>/dev/null)" = "install ok installed" ] ||
     die "ZenSMU could not be installed; see the messages above"
@@ -805,6 +887,10 @@ uninstall_app() {
     stays+=("The ryzen_smu driver.")
     extra+=("The ryzen_smu driver:" "    sudo dkms remove $(smu_version) --all" "    sudo rm $SMU_CONF")
   fi
+  if [ -d "$MPRIME_DIR" ]; then
+    stays+=("Prime95 (mprime).")
+    extra+=("Prime95:" "    sudo rm -r $MPRIME_DIR $MPRIME_LINK")
+  fi
   if [ -f "$CORES_CONF" ]; then
     stays+=("The core locking setting.")
     extra+=("The core locking setting:" "    sudo rm $CORES_CONF && sudo systemctl daemon-reload")
@@ -846,6 +932,9 @@ uninstall_app() {
 
 case "${1:-} ${2:-}" in
 "fan-driver --as-root" | "fans-app --as-root") ;; # run by the Fans tab, which asked for the password
+"card --as-root") ;;                               # run by the Graphics card tab, the same way
+"card-update --as-root" | "zensmu-update --as-root") ;; # run by the Updates window, the same way
+"card-check ") ;;                                  # changes nothing
 *) [ "$(id -u)" -ne 0 ] || die "run this as your normal user, without sudo; it asks for your password when needed" ;;
 esac
 
@@ -872,6 +961,7 @@ all | --all)
     fi
   fi
   install_deps
+  optional_step "Prime95 (mprime) was not set up. ZenWatt works without it, with stress-ng or stressapptest." mprime
   install_smu
   install_app
   install_cores
@@ -897,6 +987,7 @@ all | --all)
   last_steps
   ;;
 deps) install_deps ;;
+mprime) install_mprime ;;
 smu) install_smu ;;
 app) install_app ;;
 cores) install_cores ;;
@@ -904,7 +995,10 @@ fans) install_fans ;;
 fans-app) install_fans_app ;;
 fan-driver) install_fan_driver ;;
 card) install_card "${2:-}" ;;
+card-check) card_package >/dev/null ;; # for the Graphics card tab: is there a package for this system
 zensmu) install_zensmu "${2:-}" ;;
+card-update) update_card ;;     # for the Updates window
+zensmu-update) update_zensmu ;; # for the Updates window
 uninstall) uninstall_app ;;
-*) die "unknown step '$1' (use: --all, deps, smu, app, cores, fans, fans-app, fan-driver, card, zensmu, uninstall, or nothing for everything)" ;;
+*) die "unknown step '$1' (use: --all, deps, mprime, smu, app, cores, fans, fans-app, fan-driver, card, zensmu, uninstall, or nothing for everything)" ;;
 esac

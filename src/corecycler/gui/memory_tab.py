@@ -28,6 +28,7 @@ from corecycler.engine import execution
 from corecycler.engine.backends.stress_ng import StressNgBackend
 from corecycler.engine.backends.stressapptest import StressapptestBackend
 from corecycler.engine.memory_budget import memory_budget
+from corecycler.gui import start_guard
 from corecycler.gui.style import theme
 from corecycler.gui.widgets.columns import fit_headers, resizable_columns
 from corecycler.gui.widgets.fit import fit_to_contents, page_layout
@@ -531,7 +532,7 @@ class MemoryTab(QWidget):
         self._stress_btn.setEnabled(not running and not (self._stress_worker and self._stress_worker.isRunning()))
 
     def _run_memory_stress(self) -> None:
-        if self._stress_worker is not None and self._stress_worker.isRunning():
+        if (self._stress_worker is not None and self._stress_worker.isRunning()) or start_guard.refuses(self):
             return
         tool = self._stress_tool.currentText()
         if tool == "(none installed)":

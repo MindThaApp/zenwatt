@@ -6,6 +6,30 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Added (all-core load test)
+
+- **Stress Test → All cores at once** loads every physical core together with the chosen backend, for a set duration or
+  until **Stop**. It stops at the CPU stop temperature and does not start without a temperature reading. An error cannot
+  always be traced to one core, and the result says so. Per-core results, history and core limits are left as they are.
+
+### Added (2026-12-29 updates)
+
+- **Settings → Check for updates** asks GitHub for a newer ZenWatt. **Check automatically** does so at every start and
+  once a day; it is off unless you switch it on, and installs nothing.
+- **Update** installs a patch release (same first two numbers) in a copy set up with `install.sh`, checks that it
+  starts, and goes back to the previous version if it does not. Larger releases, the .deb package and Nix get a link.
+  A checkout with local changes, own commits or another branch is left as it is, with the reason.
+- With an update, or on its own, a LACT or ZenSMU package that is older than the version ZenWatt was tested with is
+  replaced by that version. Prime95 and the kernel drivers stay as they are; ZenWatt says so when their version differs.
+- An update that is cut off, by a crash or a power cut, is noticed at the next start. ZenWatt names what happened and
+  offers **Finish update** or **Go back**. Files that may be yours are never touched.
+- The check that a new version starts now builds its real window, off-screen, without reading the hardware or your
+  settings. A release that is not on the main branch, or was withdrawn, is refused.
+- No test or tuning starts while an update or the LACT install is at work, and after an update the old program only
+  offers **Quit ZenWatt**.
+- The steps that need your password run a copy of the installer that only root can change, checked against the text it
+  had when ZenWatt started, or against the release. Before, they ran the file in the ZenWatt folder.
+
 ### Changed (2026-12-29 uninstalling)
 
 - The question before uninstalling says that fan and graphics card settings are not reset, and has

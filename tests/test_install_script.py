@@ -58,7 +58,7 @@ class Pc:
             d.mkdir()
         self.log.touch()
         text = SCRIPT.read_text()
-        own = ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d")
+        own = ("/usr/local/lib/zenwatt", "/etc/modules-load.d", "/etc/systemd/system", "/etc/sudoers.d", "/opt/zenwatt-mprime", "/usr/local/bin/mprime")
         for real in (*own, *FANS, *CARD):
             text = text.replace(real, str(self.system) + real)
         text = text.replace("/proc/cpuinfo", str(tmp / "cpuinfo"))
@@ -70,7 +70,7 @@ class Pc:
         (self.app / "install.sh").write_text(text)
         note = f'echo "$(basename "$0") $*" >> {self.log}\n'
         self.tool("sudo", note + 'exec "$@"')
-        for name in ("apt-get", "modprobe", "systemctl", "pkexec"):
+        for name in ("mprime", "apt-get", "modprobe", "systemctl", "pkexec"):
             self.tool(name, note)
         self.tool("dkms", note + f"[ ! -e {tmp}/built ] || echo \"ryzen_smu/0.1.7, $(uname -r), x86_64: installed\"")
         self.built = tmp / "built"
@@ -371,7 +371,7 @@ def _card_pc(pc, fault: str = "nothing") -> None:
     script = pc.app / "install.sh"
     good = hashlib.sha256(b"package\n").hexdigest()
     text, found = re.subn(r"\b[0-9a-f]{64}\b", good, script.read_text())
-    assert found == 4  # three of LACT, one of ZenSMU
+    assert found == 5  # mprime, three of LACT, one of ZenSMU
     script.write_text(text)
     note = f'echo "$(basename "$0") $*" >> {pc.log}\n'
     says = "changed" if fault == "checksum" else "package"
@@ -1172,3 +1172,71 @@ def test_a_stand_in_that_hangs_ends_by_itself_when_nothing_stops_it(pc):
     """As when the tests are killed: only the limit on processor time is left."""
     r = _run(["/bin/bash", "-c", "/bin/bash -c 'while :; do :; done'; echo ended $?"], pc.env, cpu=1)
     assert r.stdout in ("ended 137\n", "ended 152\n")  # stopped by that limit
+
+
+def test_the_graphics_card_tab_installs_lact_as_root(pc):
+    _card_pc(pc)
+    entry = _menu_pc(pc)
+    pc.tool("id", "echo 0")
+    r = pc.run("card --as-root")
+    log = pc.log.read_text()
+    assert r.returncode == 0 and "LACT is running" in r.stdout, r.stderr
+    assert not any(line.startswith("sudo ") for line in log.splitlines())
+    assert "systemctl enable --now lactd" in log and not entry.exists()  # the menu is the user's: the app does it
+    assert not Path(_package_folder(pc)).exists()
+
+
+@pytest.mark.parametrize(("version", "works"), [("26.04", True), ("22.04", False)])
+def test_the_card_check_says_whether_there_is_a_package(pc, version, works):
+    _card_pc(pc)
+    pc.system_is("ubuntu", version)
+    r = pc.run("card-check")
+    assert (r.returncode == 0) is works and _asked_for_nothing(pc)
+
+
+# --- the update steps, run by the Updates window ---------------------------------------
+
+
+def _update_pc(pc, package: str, have: str, apt: str = "works") -> None:
+    """*package* is there as version *have*; apt then puts the version of the script in its place, or does not."""
+    _card_pc(pc)
+    pc.tool("id", "echo 0")
+    now = pc.home / "version"
+    now.write_text(have)
+    pc.tool(
+        "dpkg-query",
+        f'[ "${{!#}}" = {package} ] && [ -s {now} ] || exit 1\n'
+        f'case "$2" in *Version*) echo "install ok installed|$(cat {now})" ;; *) echo "install ok installed" ;; esac',
+    )
+    older = '[ "$2" != "$4" ] && [ "$(printf "%s\\n" "$2" "$4" | sort -V | head -n 1)" = "$2" ]'
+    pc.tool("dpkg", f'[ "$1" = --compare-versions ] || {{ echo amd64; exit; }}\n{older}')
+    put = {"works": f"echo 99 > {now}", "fails": "exit 100", "keeps": ":"}[apt]
+    pc.tool("apt-get", f'echo "apt-get $*" >> {pc.log}; case "$*" in *.deb) {put} ;; esac')
+
+
+@pytest.mark.parametrize(("step", "package"), [("card-update", "lact"), ("zensmu-update", "zensmu")])
+def test_an_update_step_replaces_an_older_package(pc, step, package):
+    _update_pc(pc, package, "0.1.0")
+    r = pc.run(f"{step} --as-root")
+    log = pc.log.read_text()
+    assert r.returncode == 0 and "is installed" in r.stdout, r.stderr
+    assert "sudo " not in log and re.search(rf"apt-get install -y /tmp/\S+/{package}[-_]\S+\.deb", log)
+    assert ("systemctl restart lactd" in log) is (package == "lact")
+    assert not Path(re.search(r" -o (/tmp/zenwatt-\w+\.\w+)/", log)[1]).exists()
+
+
+@pytest.mark.parametrize(("step", "package"), [("card-update", "lact"), ("zensmu-update", "zensmu")])
+@pytest.mark.parametrize("have", ["", "99.0"])
+def test_an_update_step_adds_nothing_new_and_never_goes_back(pc, step, package, have):
+    _update_pc(pc, package, have)
+    r = pc.run(f"{step} --as-root")
+    assert r.returncode == 0 and "left as it is" in r.stdout and "apt-get" not in pc.log.read_text()
+
+
+@pytest.mark.parametrize(("step", "package"), [("card-update", "lact"), ("zensmu-update", "zensmu")])
+@pytest.mark.parametrize("apt", ["fails", "keeps"])
+def test_an_update_step_that_left_the_old_package_says_so(pc, step, package, apt):
+    _update_pc(pc, package, "0.1.0", apt)
+    r = pc.run(f"{step} --as-root")
+    assert r.returncode != 0 and "did not replace the older" in r.stderr
+    assert "systemctl restart" not in pc.log.read_text()

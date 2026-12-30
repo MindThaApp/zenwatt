@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import stat
-import subprocess
 import sys as _sys
 import threading
 from dataclasses import replace
@@ -624,21 +623,22 @@ def test_installing_the_desktop_app(tab, pc_with, monkeypatch, works):
     opened(tab)
     ran = []
 
-    def run(argv, **_k):
-        ran.append(argv)
+    def run(step, timeout):
+        ran.append(step)
         assert "Wait" in tab.app_row.install_btn.toolTip() and not tab.app_row.install_btn.isEnabled()
         if works:
             pc_with("pkexec", "apt-get", "coolercontrol")
-        return subprocess.CompletedProcess(argv, 0 if works else 1, "", "" if works else "E: no space\nerror: above")
+        else:
+            raise RuntimeError("E: no space")
 
-    monkeypatch.setattr(fans_tab.subprocess, "run", run)
+    monkeypatch.setattr(fans_tab, "installer_step", run)
     monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.No)
     tab.app_row.install_btn.click()
     assert not ran
     monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.Yes)
     tab.app_row.install_btn.click()
     wait(lambda: not tab._applying)
-    assert ran[0][:2] == ["pkexec", "/bin/bash"] and ran[0][3:] == ["fans-app", "--as-root"]
+    assert ran == ["fans-app"]
     assert ("It is in your app menu" if works else "not installed: E: no space") in tab.status.text()
     assert ("Install desktop app" in row(tab)) is not works
 

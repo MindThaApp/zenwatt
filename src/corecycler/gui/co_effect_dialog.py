@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from corecycler.gui import start_guard
 from corecycler.gui.style import theme
 from corecycler.power import co_effect as ce
 
@@ -103,7 +104,7 @@ class CoEffectDialog(QDialog):
             self.start()
 
     def start(self) -> None:
-        if self._running:
+        if self._running or start_guard.refuses(self):
             return
         self._running = True
         self._start.setEnabled(False)

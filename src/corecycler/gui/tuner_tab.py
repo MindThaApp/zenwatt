@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 from corecycler import service as svc
 from corecycler.engine.backends.base import FFTPreset, StressMode
 from corecycler.engine.sequence import MIX_ROTATION, MIX_WORKLOAD_IDS, MIX_WORKLOAD_TOOL
-from corecycler.gui import access_dialog, core_limits_prompt
+from corecycler.gui import access_dialog, core_limits_prompt, start_guard
 from corecycler.gui.stop_temp import (
     STOP_TEMP_LABEL,
     STOP_TEMP_MAX_C,
@@ -418,6 +418,7 @@ class TunerTab(QWidget):
         self._validate_btn = QPushButton("Validate Profile")
         self._validate_btn.setEnabled(False)
         self._validate_btn.clicked.connect(self._on_validate)
+        self._validate_after = False  # it was usable when an update or install began
         btn_layout.addWidget(self._validate_btn)
 
         self._export_btn = QPushButton("Export Profile")
@@ -1207,6 +1208,8 @@ class TunerTab(QWidget):
 
     def _can_start_session(self) -> bool:
         """Refusals shared by Start tuning and Re-test changes."""
+        if start_guard.refuses(self):
+            return False
         if not self._db or not self._topology:
             QMessageBox.warning(self, "Error", "Database or topology not available")
             return False
@@ -1554,6 +1557,8 @@ class TunerTab(QWidget):
 
     def _resume_session(self, session_id: int) -> None:
         """Resume a specific tuner session by ID."""
+        if start_guard.refuses(self):
+            return
         blocked = cpu_online.cores_blocked()
         if blocked:
             QMessageBox.warning(self, "Cores switched off", blocked)
@@ -1708,7 +1713,7 @@ class TunerTab(QWidget):
             self._tuner_timer.stop()
 
     def _on_validate(self) -> None:
-        if not self._engine or not self._engine.session_id:
+        if not self._engine or not self._engine.session_id or start_guard.refuses(self):
             return
         backend = self._get_backend()
         if backend is None:
@@ -2556,6 +2561,20 @@ class TunerTab(QWidget):
                 self._start_btn.setToolTip("Tuner session is active — resume or abort first")
             else:
                 self._start_btn.setToolTip("")
+
+    def set_held(self, why: str) -> None:
+        """Nothing may start now, and why; an empty text ends that."""
+        if why:
+            self._validate_after = self._validate_after or self._validate_btn.isEnabled()
+            for button in (self._start_btn, self._resume_btn, self._retest_btn, self._validate_btn):
+                button.setEnabled(False)
+            self._start_btn.setToolTip(why)
+        elif not self.is_running:
+            self._validate_btn.setEnabled(self._validate_after)
+            self._validate_after = False
+            self.set_test_running(False)
+            self._resume_btn.setEnabled(self._has_recoverable_session())
+            self._update_retest_estimate()
 
     def force_stop(self) -> None:
         """Force-stop the tuner engine and its worker — called on app exit."""

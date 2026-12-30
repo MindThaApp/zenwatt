@@ -35,6 +35,7 @@ from corecycler.gui.widgets.fit import page_layout
 from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, CommandRow, Notices, ServicePage
 from corecycler.power import coolercontrol as cc
 from corecycler.power import companion, fan_driver, service_state, zenwatt_profile
+from corecycler.power.root_step import installer_step
 
 log = logging.getLogger(__name__)
 
@@ -56,21 +57,6 @@ NOT_IN_FORCE = (
 )
 NOT_AT_BOOT = "CoolerControl is set not to set the fans when the PC starts, so the BIOS runs them then."
 POWER_LINK = "CoolerControl switches fan settings with the power mode of Linux, which can replace what you set here."
-
-
-def installer_step(script: str, step: str, timeout: int) -> None:
-    """Run one step of install.sh as root, after the password window. Raises RuntimeError with the reason."""
-    proc = subprocess.run(  # noqa: S603, S607
-        ["pkexec", "/bin/bash", script, step, "--as-root"],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-    if proc.returncode != 0:
-        lines = (proc.stderr or proc.stdout or "").strip().splitlines() or [f"exit code {proc.returncode}"]
-        # What apt says went wrong tells more than the last line, which only points to it.
-        raise RuntimeError(next((line for line in reversed(lines) if line.startswith("E: ")), lines[-1]))
 
 
 class FanBox(QGroupBox):
@@ -798,10 +784,9 @@ class FansTab(ServicePage):
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         if QMessageBox.question(self, f"Install {diag.driver} fan driver", text, yes | no, yes) != yes:
             return
-        script = str(diag.install_script)
 
         def job():
-            installer_step(script, "fan-driver", timeout=300)
+            installer_step("fan-driver", timeout=300)
             return f"Installed and loaded the '{diag.driver}' fan driver. CoolerControl restarted."
 
         self._applying = True
@@ -810,8 +795,7 @@ class FansTab(ServicePage):
         self._run("install_driver", job)
 
     def _install_app(self) -> None:
-        script = service_state.install_script()
-        if self._applying or script is None:
+        if self._applying or service_state.install_script() is None:
             return
         text = (
             "ZenWatt opens CoolerControl in your browser, so it does not need the desktop app.\n\n"
@@ -825,7 +809,7 @@ class FansTab(ServicePage):
             return
 
         def job():
-            installer_step(str(script), "fans-app", timeout=1800)
+            installer_step("fans-app", timeout=1800)
             done = "CoolerControl's desktop app is installed."
             try:
                 companion.show(companion.COOLERCONTROL)  # hidden here before: whoever installs it wants to see it

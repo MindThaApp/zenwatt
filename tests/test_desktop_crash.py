@@ -281,7 +281,9 @@ def test_lact_that_stops_during_a_read_is_not_one_card_that_is_gone():
     client.devices.return_value = [{"id": "card"}]
     client.read.side_effect = lact.LactUnavailable("LACT stopped")
     jobs = []
-    tab = SimpleNamespace(_reading=False, _gpu="card", _client=client, _run=lambda _what, job: jobs.append(job))
+    tab = SimpleNamespace(
+        _reading=False, _installing=False, _gpu="card", _client=client, _run=lambda _what, job: jobs.append(job)
+    )
     LactTab.refresh(tab)
     with pytest.raises(lact.LactUnavailable):
         jobs[0]()

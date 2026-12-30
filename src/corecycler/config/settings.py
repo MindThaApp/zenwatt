@@ -106,6 +106,8 @@ class AppSettings:
     tray_notice_shown: bool = False
     # Decorative theme background: "plain", "pattern" (static) or "animated"
     background_fx: str = "plain"
+    # Ask GitHub for a newer ZenWatt at start and once a day; off: only when the user asks
+    check_updates: bool = False
     # Size of the whole app in percent (Ctrl + scroll)
     zoom_percent: int = 100
 
