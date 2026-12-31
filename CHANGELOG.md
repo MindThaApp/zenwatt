@@ -6,6 +6,62 @@ following [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Added (all-core load test)
+
+- **Stress Test → All cores at once** loads every physical core together with the chosen backend, for a set duration or
+  until **Stop**. It stops at the CPU stop temperature and does not start without a temperature reading. An error cannot
+  always be traced to one core, and the result says so. Per-core results, history and core limits are left as they are.
+
+### Added (2026-12-29 updates)
+
+- **Settings → Check for updates** asks GitHub for a newer ZenWatt. **Check automatically** does so at every start and
+  once a day; it is off unless you switch it on, and installs nothing.
+- **Update** installs a patch release (same first two numbers) in a copy set up with `install.sh`, checks that it
+  starts, and goes back to the previous version if it does not. Larger releases, the .deb package and Nix get a link.
+  A checkout with local changes, own commits or another branch is left as it is, with the reason.
+- With an update, or on its own, a LACT or ZenSMU package that is older than the version ZenWatt was tested with is
+  replaced by that version. Prime95 and the kernel drivers stay as they are; ZenWatt says so when their version differs.
+- An update that is cut off, by a crash or a power cut, is noticed at the next start. ZenWatt names what happened and
+  offers **Finish update** or **Go back**. Files that may be yours are never touched.
+- The check that a new version starts now builds its real window, off-screen, without reading the hardware or your
+  settings. A release that is not on the main branch, or was withdrawn, is refused.
+- No test or tuning starts while an update or the LACT install is at work, and after an update the old program only
+  offers **Quit ZenWatt**.
+- The steps that need your password run a copy of the installer that only root can change, checked against the text it
+  had when ZenWatt started, or against the release. Before, they ran the file in the ZenWatt folder.
+
+### Changed (2026-12-29 uninstalling)
+
+- The question before uninstalling says that fan and graphics card settings are not reset, and has
+  buttons to the pages where they can be, for as far as there is something to set back.
+- The message after uninstalling says first that ZenWatt is uninstalled and that nothing else is
+  needed. What stays on the PC comes next, and how to remove that too is marked as optional.
+
+### Added (2026-12-29 Read all)
+
+- Power & Clocks: **Read all** reads every CPU figure ZenSMU offers after the administrator
+  password: power limits, factory limits, boost, temperatures, clocks, voltages, Curve Optimizer
+  per core and Curve Shaper. It changes nothing. A PC with hardware access already set up needs
+  the update of its helper (version 9) first; the button there says **Update access**.
+
+### Added (2026-12-29 CoolerControl and LACT inside ZenWatt)
+
+- CoolerControl and LACT that ZenWatt installs no longer add icons to the app menu.
+  `install.sh fans` installs only CoolerControl's service, and `install.sh card`
+  hides LACT's menu entry for you. What was installed before stays as it is.
+- Fans tab: **Install desktop app** adds CoolerControl's own app (`install.sh fans-app`).
+  Without it, **Open CoolerControl** opens its page in the browser.
+- Fans and Graphics card tabs: **Hide from app menu** and **Show in app menu**, also
+  for a CoolerControl app or LACT you had already. A menu file you made yourself is never
+  touched, and uninstalling ZenWatt shows the entries again.
+- **Open CoolerControl** is now also there when CoolerControl finds no fans or
+  has locked its settings.
+
+### Fixed (2026-12-29 fan driver)
+
+- `install.sh fan-driver` asked for an it87 version that does not exist, so
+  the Gigabyte motherboard fan driver could not be installed.
+
 Current version: 0.0.1. A per-core CPU stability tester and AMD PBO Curve
 Optimizer tuner for Linux, packaged as a NixOS module with an overlay.
 

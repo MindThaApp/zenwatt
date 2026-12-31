@@ -30,6 +30,14 @@ SET_TIMEOUT_S = 30
 PROMPT_GRACE_S = 300
 HELPER_WRITE_CAP_S = 120  # the helper's own limit per zensmu write
 READ_TIMEOUT_S = 10
+# How ZenSmu.read_all ended.
+READ_DONE, READ_CANCELLED, READ_TIMED_OUT, READ_OLD_HELPER, READ_FAILED = (
+    "done",
+    "cancelled",
+    "timed out",
+    "old helper",
+    "failed",
+)
 APU_MODES = ("max-performance", "power-saving")
 CAP_NAMES = (
     "curve_optimizer_read",
@@ -290,6 +298,36 @@ class ZenSmu:
         if isinstance(res, str) or res[0] != 0:
             return ""
         return res[1].strip()
+
+    def read_all(self) -> tuple[str, dict | str]:
+        """Every figure ZenSMU can read, as root: one of the READ_* outcomes, with the
+        ``status --json`` data or the reason. Asks for the administrator password; writes nothing."""
+        from corecycler.access.setup import helper_argv, refused
+
+        exe = self.binary()
+        if exe is None:
+            return READ_FAILED, "zensmu is not installed"
+        as_root = os.geteuid() == 0
+        argv = [exe, "status", "--json"] if as_root else helper_argv("extreme", "zensmu-status")
+        timeout = READ_TIMEOUT_S if as_root else PROMPT_GRACE_S + HELPER_WRITE_CAP_S
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            return READ_TIMED_OUT, ""
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return READ_FAILED, str(exc)
+        data = _load_dict(proc.stdout or "")
+        if proc.returncode == 0 and data is not None and data.get("ok") is not False:
+            return READ_DONE, data
+        err = (proc.stderr or "").strip()
+        if not as_root and refused(proc.returncode, err):
+            return READ_CANCELLED, ""
+        if not as_root and "command not allowed for extreme" in err:
+            return READ_OLD_HELPER, ""
+        said = (data or {}).get("error")
+        if proc.returncode == 0:
+            return READ_FAILED, str(said or "ZenSMU's answer could not be understood")
+        return READ_FAILED, str(said or err or f"exit code {proc.returncode}")
 
     def persist_status(self) -> dict | None:
         return self.read_json(["persist", "status"])

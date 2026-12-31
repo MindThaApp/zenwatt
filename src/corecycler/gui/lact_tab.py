@@ -7,9 +7,12 @@ until Apply; LACT then waits for Keep and reverts by itself without it.
 
 from __future__ import annotations
 
+import functools
 import math
+import os
 import shutil
 import subprocess
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
@@ -23,13 +26,17 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
+from corecycler.gui import start_guard
 from corecycler.gui.style import theme
+from corecycler.gui.widgets.app_row import AppRow
 from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, CommandRow, Notices, ServicePage
-from corecycler.power import lact, service_state
+from corecycler.power import companion, lact, service_state
+from corecycler.power.root_step import installer_step
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -44,6 +51,55 @@ KEPT = "Settings kept. LACT sets them again after sleep and a restart, also with
 UNCONFIRMED = "The last change was not confirmed, so check the card's settings when they are shown again."
 OTHER_MAKERS = ("10DE:", "8086:")  # NVIDIA and Intel, which the AMD driver says nothing about
 BUSY_TEXT = "Settings are locked while a test or tuning runs."
+INSTALL_TIP = "Installs LACT and its background service. Asks for your password"
+LACT_UNIT = Path("/etc/systemd/system/lactd.service")
+LACT_SAVED = Path("/etc/lact/config.yaml")
+
+
+@functools.cache
+def _card_supported(script: str) -> bool:
+    """install.sh decides which systems it has a LACT package for."""
+    try:
+        done = subprocess.run(  # noqa: S603, S607
+            ["bash", script, "card-check"], capture_output=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == 0
+
+
+def install_blocker() -> tuple[str, bool]:
+    """Why ZenWatt cannot install LACT from here (empty: it can), and whether the terminal command still works."""
+    if LACT_UNIT.is_file():
+        return "LACT's service file is on this PC, but the lact program was not found, so nothing is installed.", False
+    script = service_state.install_script()
+    if script is None:
+        return "This copy of ZenWatt has no installer, so it cannot add LACT.", False
+    if shutil.which("apt-get") is None:
+        return "ZenWatt's installer needs apt-get, which this system does not have.", False
+    if not _card_supported(str(script)):
+        return "ZenWatt's installer has no LACT package for this version of this system.", False
+    if shutil.which("pkexec") is None:
+        return "pkexec is missing, so ZenWatt cannot ask for your password. Use the command below instead.", True
+    return "", True
+
+
+def install_lact(busy: Callable[[], bool] = lambda: False) -> str:
+    """Runs on the worker thread; returns what to say afterwards."""
+    if busy():
+        raise RuntimeError("a test or tuning runs now. Nothing was changed")
+    saved = LACT_SAVED.exists() or (LACT_SAVED.parent.is_dir() and not os.access(LACT_SAVED.parent, os.X_OK))
+    installer_step("card", timeout=1800)
+    if shutil.which("lact") is None:
+        raise RuntimeError("the installer finished, but the lact program is not there")
+    done = "LACT is installed."
+    if saved:
+        done += f" Settings saved in {LACT_SAVED} are used again."
+    try:
+        companion.hide(companion.LACT)  # as the terminal installer does: ZenWatt opens it from here
+    except OSError as e:
+        return f"{done} Its app menu entry was not hidden: {e}"
+    return done
 
 
 class LactTab(ServicePage):
@@ -53,6 +109,9 @@ class LactTab(ServicePage):
         self._is_busy = is_busy
         self._reading = False
         self._applying = False
+        self._installing = False
+        self._ask_busy = start_guard.AskWindow(lambda: bool(self._install_waits_for()), self)
+        self._blocker = ("", True)  # from install_blocker(), read with "not installed"
         self._confirming = False  # Keep or Revert is on its way to LACT
         self._gpu = ""  # the card the user chose; it stays chosen when it disappears
         self._gpu_name = ""
@@ -86,10 +145,28 @@ class LactTab(ServicePage):
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         page.addWidget(self.message)
 
+        install_row = QHBoxLayout()
+        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowDown)
+        self.install_btn = QPushButton(icon, "Install LACT")
+        self.install_btn.clicked.connect(self.install)
+        self.install_btn.hide()
+        install_row.addWidget(self.install_btn)
+        install_row.addStretch(1)
+        page.addLayout(install_row)
+        self.install_status = QLabel()
+        self.install_status.setWordWrap(True)
+        self.install_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.install_status.hide()
+        page.addWidget(self.install_status)
+
         self.command_row = CommandRow()
         page.addWidget(self.command_row)
         self.notices = Notices()
         page.addWidget(self.notices)
+        self.app_row = AppRow(companion.LACT)
+        self.app_row.open_clicked.connect(self._open_lact)
+        self.open_btn = self.app_row.open_btn
+        page.addWidget(self.app_row)
 
         self.content = QWidget()
         page.addWidget(self.content)
@@ -104,10 +181,6 @@ class LactTab(ServicePage):
         self.gpu_combo.currentIndexChanged.connect(self._on_gpu_changed)
         head.addWidget(self.gpu_combo)
         head.addStretch(1)
-        self.open_btn = QPushButton("Open LACT")
-        self.open_btn.setToolTip("Every other GPU setting, in LACT's own window")
-        self.open_btn.clicked.connect(self._open_lact)
-        head.addWidget(self.open_btn)
         box.addLayout(head)
 
         self.live_box = QGroupBox("Now")
@@ -187,11 +260,22 @@ class LactTab(ServicePage):
     def _on_finished(self, what: str, result, error) -> None:
         if what == "read":
             self._reading = False
+            if self._installing:  # asked before the install began
+                return
             if error is not None:
                 self._show_unavailable(error)
             else:
                 self._service, self._fancontrol, *card = result
                 self._show(*card)
+        elif what == "install":
+            self._installing = False
+            start_guard.hold(self, "")
+            if error is not None:
+                self._say_install(f"LACT was not installed: {error}", bad=True)
+            else:
+                self._say_install(result)
+            self._show_install()
+            self.refresh()
         elif what == "apply":
             self._applying = False
             if isinstance(error, lact.LactLocked):
@@ -221,15 +305,55 @@ class LactTab(ServicePage):
             self.refresh()
         self._sync_buttons()
 
+    # -- installing -----------------------------------------------------
+    def install(self) -> None:
+        if self._installing or self._install_waits_for() or service_state.install_script() is None:
+            self._show_install()
+            return
+        self._installing = True
+        start_guard.hold(self, "LACT is being installed. Wait until that is done.")
+        self._say_install("")
+        self.message.setText("Installing LACT (may take a few minutes)...")
+        self.command_row.hide()
+        self._show_install()
+        self._run("install", lambda: install_lact(self._ask_busy))
+
+    def _install_waits_for(self) -> str:
+        """Why LACT cannot be installed now, or an empty string."""
+        return start_guard.reason(but=self) or ("Wait until the test or tuning is done" if self._is_busy() else "")
+
+    def _show_install(self) -> None:
+        offered = self._installing or (self.message.text() == lact.NOT_INSTALLED and not self._blocker[0])
+        busy = self._install_waits_for()
+        self.install_btn.setVisible(offered)
+        self.install_btn.setEnabled(not self._installing and not busy)
+        saved = f". Settings an earlier LACT saved in {LACT_SAVED} are used again" if LACT_SAVED.exists() else ""
+        if self._installing:
+            self.install_btn.setToolTip("LACT is being installed")
+        elif busy:
+            self.install_btn.setToolTip(busy)
+        else:
+            self.install_btn.setToolTip(INSTALL_TIP + saved)
+
+    def _say_install(self, text: str, bad: bool = False) -> None:
+        self.install_status.setStyleSheet(f"color: {theme.COLOR_FAIL};" if bad else "")
+        self.install_status.setText(text)
+        self.install_status.setVisible(bool(text))
+
     # -- reading --------------------------------------------------------
     def refresh(self) -> None:
-        if self._reading:
+        if self._reading or self._installing:
             return
         self._reading = True
         wanted = self._gpu
 
         def read():
-            return self._client.state(), service_state.fancontrol_runs(), *read_card()
+            try:
+                return self._client.state(), service_state.fancontrol_runs(), *read_card()
+            except lact.LactUnavailable as e:
+                if str(e) == lact.NOT_INSTALLED:
+                    self._blocker = install_blocker()
+                raise
 
         def read_card():
             devices = self._client.devices()
@@ -247,7 +371,11 @@ class LactTab(ServicePage):
         self._run("read", read)
 
     def _show_unavailable(self, error) -> None:
-        text = str(error)
+        text, command = str(error), getattr(error, "command", "")
+        if text == lact.NOT_INSTALLED and self._blocker[0]:
+            why, terminal_works = self._blocker
+            text = f"{text.splitlines()[0]}\n{why} Its own page: {lact.PAGE}"
+            command = command if terminal_works else ""
         if self._countdown.isActive() or self._applying:
             self._countdown.stop()
             text += "\nThe last change was not confirmed. Check the settings when LACT is back."
@@ -258,7 +386,9 @@ class LactTab(ServicePage):
         if text != self.message.text():  # else a poll would drop what the user is selecting
             self.message.setText(text)
         self.message.show()
-        self.command_row.show_command(getattr(error, "command", ""))
+        self.command_row.show_command(command)
+        self._show_install()
+        self._show_app(answers=isinstance(error, str))  # a text is about the cards: LACT itself answered
         self.notices.hide()
         self.content.hide()
         self._changes.clear()
@@ -276,6 +406,7 @@ class LactTab(ServicePage):
         self._poll_every(POLL_MS)
         readable = isinstance(data, dict)
         self.message.setVisible(not readable)
+        self.install_btn.hide()
         self.content.show()
         self._gpu = gpu
         with QSignalBlocker(self.gpu_combo):
@@ -283,7 +414,7 @@ class LactTab(ServicePage):
             for d in devices:
                 self.gpu_combo.addItem(lact.card_label(d), d["id"])
             self.gpu_combo.setCurrentIndex(self.gpu_combo.findData(gpu))
-        self.open_btn.setVisible(shutil.which("lact") is not None)
+        self._show_app(answers=True)
         self.live_box.setVisible(readable)
         self.command_row.hide()
         self._show_service()
@@ -300,6 +431,10 @@ class LactTab(ServicePage):
             self._show_settings(data)
             self._shown = gpu
         self._sync_buttons()
+
+    def _show_app(self, answers: bool) -> None:
+        installed, entry = shutil.which("lact") is not None, companion.entry_state(companion.LACT)
+        self.app_row.show_offer(companion.offer(companion.LACT, installed=installed, opens=answers, entry=entry))
 
     def set_cooler_cards(self, names: tuple[str, ...]) -> None:
         """Cards whose fan CoolerControl drives; the Fans page tells."""
@@ -425,6 +560,29 @@ class LactTab(ServicePage):
         self._sync_buttons()
         self.refresh()
 
+    def reset_target(self) -> str:
+        """The first card with a setting that can go back to its default now, or "". Asks LACT: not for the
+        window's thread."""
+        if self._is_busy() or self._client.state().locked:
+            return ""
+        for device in self._client.devices():
+            try:
+                data = self._client.read(device["id"])
+            except lact.LactUnavailable:  # LACT itself, not this card
+                raise
+            except lact.LactError:
+                continue
+            fan = lact.fan_state(data)
+            if any(s.is_set for s in lact.settings(data).values()) or (fan and fan["mode"] != lact.FAN_AUTO):
+                return device["id"]
+        return ""
+
+    def show_card(self, gpu: str) -> None:
+        """Choose this card, unless the user is in the middle of something on another one."""
+        if not (self._changes or self._applying or self._confirming or self._countdown_active()):
+            self._gpu = gpu
+            self.refresh()
+
     def _on_gpu_changed(self, _index: int) -> None:
         self._gpu = self.gpu_combo.currentData() or ""
         self._drop_changes()
@@ -495,7 +653,9 @@ class LactTab(ServicePage):
                 ["lact", "gui"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
         except OSError as e:
-            self._say(f"Could not open LACT: {e}", bad=True)
+            self.app_row.say(f"Could not open LACT: {e}", bad=True)
+        else:
+            self.app_row.say("")
 
     def shutdown(self) -> None:
         self._countdown.stop()

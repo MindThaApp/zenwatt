@@ -124,7 +124,9 @@ def from_files(name: str, data: dict, side: dict | None) -> wl.WorkloadProfile:
     os_mode = side.get("os_power_mode") if side.get("os_power_mode") in os_power_mode.MODES else None
     cores = side.get("cores") if side.get("cores") in cpu_online.MODES else None
     per_core_raw = co.get("per_core") if isinstance(co.get("per_core"), dict) else {}
-    per_core = {int(k): v for k, v in ((k, _num(v)) for k, v in per_core_raw.items()) if str(k).isdigit()}  # type: ignore[misc]
+    per_core = {  # type: ignore[misc]
+        int(k): v for k, v in ((k, _num(v)) for k, v in per_core_raw.items()) if str(k).isdigit()
+    }
     per_core = {k: v for k, v in per_core.items() if v is not None}
 
     def result(key: str) -> str | None:

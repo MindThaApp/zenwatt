@@ -115,6 +115,10 @@ class ResultsTab(QWidget):
         """Add an informational entry to the log."""
         self._log.appendPlainText(f"[Core {core_id}] {message}")
 
+    def add_note(self, message: str) -> None:
+        """Add a log entry that belongs to no single core."""
+        self._log.appendPlainText(f"[All cores] {message}")
+
     def update_summary(
         self,
         total: int = 0,

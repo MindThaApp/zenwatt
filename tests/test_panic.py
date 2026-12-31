@@ -187,7 +187,10 @@ class TestPanicSteps:
         ("after", "said"),
         [
             (limits(), "left as they are"),
-            ((5400.0, dict.fromkeys(("stapm_w", "slow_w", "fast_w"), 90.0)), "Fmax 5400 MHz, STAPM/Slow/Fast 90/90/90 W"),
+            (
+                (5400.0, dict.fromkeys(("stapm_w", "slow_w", "fast_w"), 90.0)),
+                "Fmax 5400 MHz, STAPM/Slow/Fast 90/90/90 W",
+            ),
             ((None, {}), "could not be read"),
         ],
     )

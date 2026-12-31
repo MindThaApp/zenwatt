@@ -183,13 +183,15 @@ def test_all_at_stock_can_be_kept():
 def test_a_tested_value_cannot_be_kept():
     chip = Chip()
     kill_check(chip)
-    assert look(chip).keep.isHidden()
+    box = look(chip)
+    assert box.keep.isHidden()
 
 
 def test_values_that_cannot_be_read_say_so():
     chip = Chip(trust=True)
     kill_check(chip)
-    assert "cannot be read back" in look(chip).text.text()
+    box = look(chip)
+    assert "cannot be read back" in box.text.text()
 
 
 # -- a record that nobody can clear --------------------------------------------
@@ -579,7 +581,8 @@ def test_changing_one_core_does_not_hide_the_untested_others(tab):  # noqa: F811
     reset_with(tab, chip, RESET_STOCK, STOCK)
     reset_with(tab, chip, ROLLBACK, tested)
     chip.set_co_offset(2, -7)
-    assert "Restart the PC" in look(chip).text.text() and not look(chip).isHidden()
+    box = look(chip)
+    assert "Restart the PC" in box.text.text() and not box.isHidden()
 
 
 def test_a_failed_profile_does_not_turn_unknown_values_into_stock(tab):  # noqa: F811

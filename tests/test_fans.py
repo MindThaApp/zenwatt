@@ -16,11 +16,12 @@ if not hasattr(_sys.modules.get("PySide6", None), "__path__"):
 
 from PySide6.QtCore import QDeadlineTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QInputDialog
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from corecycler.config import settings
 from corecycler.gui import fans_tab
 from corecycler.gui.fans_tab import FansTab
+from corecycler.power import companion
 from corecycler.power import coolercontrol as cc
 from corecycler.power import service_state
 
@@ -513,6 +514,7 @@ def test_renaming(tab, service, monkeypatch):
 
 def test_open_starts_coolercontrol_or_says_why_not(tab, monkeypatch):
     started = []
+    monkeypatch.setattr(fans_tab.shutil, "which", lambda n: f"/usr/bin/{n}")
     monkeypatch.setattr(fans_tab.subprocess, "Popen", lambda cmd, **_k: started.append(cmd))
     tab._open()
     assert started == [["coolercontrol"]]
@@ -523,6 +525,122 @@ def test_open_starts_coolercontrol_or_says_why_not(tab, monkeypatch):
     monkeypatch.setattr(fans_tab.subprocess, "Popen", gone)
     tab._open()
     assert "Could not open CoolerControl" in tab.status.text()
+
+
+def test_without_the_desktop_app_open_shows_the_page_in_the_browser(tab, monkeypatch):
+    pages, answer = [], [True, "Opened"]
+    monkeypatch.setattr(fans_tab.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(fans_tab.zenwatt_profile, "open_page", lambda url: pages.append(url) or tuple(answer))
+    opened(tab)
+    assert not tab.open_btn.isHidden() and "browser" in tab.open_btn.toolTip()
+    tab.open_btn.click()
+    assert pages == ["http://127.0.0.1:11987"] and tab.status.text() == ""
+    answer[:] = False, "xdg-open is not installed; the page is http://127.0.0.1:11987"
+    tab.connect_open_btn.click()
+    assert "http://127.0.0.1:11987" in tab.status.text()
+
+
+@pytest.fixture
+def pc_with(monkeypatch, tmp_path):
+    """Which programs this PC has, with a stand-in home and system menu."""
+    system = tmp_path / "system/applications"
+    system.mkdir(parents=True)
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(system.parent))
+    monkeypatch.setattr(cc, "SERVICE", str(tmp_path / "coolercontrold"))
+    has: set[str] = set()
+
+    def put(*names):
+        has.clear()
+        has.update(names)
+        entry = system / companion.COOLERCONTROL.entry
+        if "coolercontrol" in has:
+            entry.write_text("[Desktop Entry]\nName=CoolerControl\n")
+        else:
+            entry.unlink(missing_ok=True)
+        (tmp_path / "coolercontrold").write_text("")
+
+    monkeypatch.setattr(fans_tab.shutil, "which", lambda n: f"/usr/bin/{n}" if n in has else None)
+    return put
+
+
+def row(tab):
+    r = tab.app_row
+    return [b.text() for b in (r.install_btn, r.menu_btn, r.open_btn) if not b.isHidden()] if not r.isHidden() else []
+
+
+def test_what_is_offered_for_coolercontrol_in_every_state(tab, client, service, monkeypatch, pc_with):
+    pc_with("pkexec", "apt-get")
+    opened(tab)
+    assert row(tab) == ["Install desktop app", "Open CoolerControl"]
+    pc_with("apt-get")  # no way to ask for the password
+    tab._show_app()
+    assert row(tab) == ["Open CoolerControl"]
+    pc_with("pkexec", "apt-get", "coolercontrol")
+    tab._show_app()
+    assert row(tab) == ["Hide from app menu", "Open CoolerControl"]
+    tab._show_problem(cc.SAFE_MODE)  # its own window is where that is repaired
+    assert "Open CoolerControl" in row(tab)
+    tab._show_problem(cc.FansUnavailable(cc.NOT_RUNNING))
+    assert row(tab) == ["Hide from app menu"]
+    tab._show_problem(cc.FansUnavailable(cc.NO_TOKEN))
+    assert row(tab) == ["Hide from app menu"] and not tab.connect_open_btn.isHidden()  # opened from the box
+    pc_with()
+    tab._show_problem(cc.FansUnavailable(cc.NOT_INSTALLED))
+    assert row(tab) == []
+
+
+def test_the_menu_entry_goes_and_comes_back(tab, pc_with):
+    pc_with("coolercontrol")
+    opened(tab)
+    entry = companion.user_entry(companion.COOLERCONTROL)
+    tab.app_row.menu_btn.click()
+    assert entry.exists() and tab.app_row.menu_btn.text() == "Show in app menu"
+    assert "no longer in your app menu" in tab.app_row.note.text()
+    tab.app_row.menu_btn.click()
+    assert not entry.exists() and tab.app_row.menu_btn.text() == "Hide from app menu"
+    assert "is in your app menu" in tab.app_row.note.text()
+    entry.write_text("mine")
+    tab._show_app()
+    assert not tab.app_row.menu_btn.isEnabled() and "your own" in tab.app_row.menu_btn.toolTip()
+    assert tab.app_row.note.text() == ""
+
+
+def test_change_token_does_not_show_duplicate_open_button(tab, pc_with):
+    pc_with("coolercontrol")
+    opened(tab)
+    tab.token_btn.click()
+    assert not tab.connect_box.isHidden()
+    assert not tab.open_btn.isHidden() and tab.connect_open_btn.isHidden()
+    tab._show_problem(cc.FansUnavailable(cc.NO_TOKEN))
+    assert tab.open_btn.isHidden() and not tab.connect_open_btn.isHidden()
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_installing_the_desktop_app(tab, pc_with, monkeypatch, works):
+    pc_with("pkexec", "apt-get")
+    opened(tab)
+    ran = []
+
+    def run(step, timeout):
+        ran.append(step)
+        assert "Wait" in tab.app_row.install_btn.toolTip() and not tab.app_row.install_btn.isEnabled()
+        if works:
+            pc_with("pkexec", "apt-get", "coolercontrol")
+        else:
+            raise RuntimeError("E: no space")
+
+    monkeypatch.setattr(fans_tab, "installer_step", run)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.No)
+    tab.app_row.install_btn.click()
+    assert not ran
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a: QMessageBox.StandardButton.Yes)
+    tab.app_row.install_btn.click()
+    wait(lambda: not tab._applying)
+    assert ran == ["fans-app"]
+    assert ("It is in your app menu" if works else "not installed: E: no space") in tab.status.text()
+    assert ("Install desktop app" in row(tab)) is not works
 
 
 # -- settings made outside ZenWatt, and sensors that go away ------------------
@@ -1234,8 +1352,15 @@ def test_a_too_old_service_is_only_shown(tab, service, monkeypatch):
     about(service, "5.1.9")
     service.settings = {"fan1": {"speed_fixed": 60}}
     assert not editing(tab) and nothing_can_be_changed(tab, service)
-    assert "5.1.9 is too old" in tab.notices.text() and tab.command.text() == cc.UPDATE_COMMAND
+    assert "5.1.9 is too old" in tab.notices.text() and tab.command.text() == cc.update_command(desktop_app=True)
     assert not tab.command_row.isHidden() and "1,500 RPM" in tab._boxes[BOARD, "fan1"].now.text()
+
+
+def test_too_old_update_command_omits_desktop_app_when_not_installed(tab, service, monkeypatch):
+    monkeypatch.setattr(fans_tab.shutil, "which", lambda n: "/usr/bin/apt" if n == "apt" else None)
+    about(service, "5.1.9")
+    opened(tab)
+    assert tab.command.text() == cc.UPDATE_COMMAND and "coolercontrol" not in tab.command.text().split()
 
 
 def test_a_newer_service_works_and_says_so(tab, service):

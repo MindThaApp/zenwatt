@@ -22,6 +22,7 @@ from corecycler.config import paths, settings
 from corecycler.power import service_state
 
 HOST, PORT = "127.0.0.1", 11987
+PAGE = f"http://{HOST}:{PORT}"  # the service's own page, with everything the desktop app has
 TIMEOUT_S = 8.0
 TOKEN_FILE = "coolercontrol-token"  # noqa: S105 (a file name)
 DEFAULT_USER = "CCAdmin"
@@ -39,7 +40,16 @@ MIN_SPEED = 20  # percent; a fan set lower may stop
 PROFILE_PREFIX = "zenwatt-"
 
 TESTED = (5, 2)  # the CoolerControl this was made with
-UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade coolercontrol"
+UPDATE_COMMAND = "sudo apt update && sudo apt install --only-upgrade coolercontrold"
+
+
+def update_command(*, desktop_app: bool | None = None) -> str:
+    """Upgrade CoolerControl, including the desktop app only when it is installed."""
+    if desktop_app is None:
+        desktop_app = shutil.which("coolercontrol") is not None
+    return f"{UPDATE_COMMAND} coolercontrol" if desktop_app else UPDATE_COMMAND
+
+
 START_COMMAND = "sudo systemctl enable --now coolercontrold"
 TEXT = {
     NOT_INSTALLED: "CoolerControl is not installed. It controls the case and CPU fans; "
@@ -274,7 +284,9 @@ class CoolerControl:
             conn.request("POST", "/login", headers={"Authorization": f"Basic {creds}", "Accept": "application/json"})
             reply = conn.getresponse()
             status, raw = reply.status, reply.read()
-            cookies = "; ".join(c.split(";", 1)[0].strip() for c in reply.headers.get_all("Set-Cookie", []) if c.strip())
+            cookies = "; ".join(
+                c.split(";", 1)[0].strip() for c in reply.headers.get_all("Set-Cookie", []) if c.strip()
+            )
         except ConnectionRefusedError:
             raise FansUnavailable(NOT_RUNNING if self._installed() else NOT_INSTALLED) from None
         except (OSError, http.client.HTTPException) as e:

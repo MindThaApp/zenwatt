@@ -88,7 +88,7 @@ The recommended way is the one-time setup inside the app (group `zenwatt`):
 
 - Three root-owned copies of one helper in `/usr/local/lib/zenwatt/` do the privileged work, started through
   polkit: `zenwatt-hw` (a fixed list of commands with range checks, no password for the group), `zenwatt-extreme`
-  (values past the safe limits, administrator password every time) and `zenwatt-admin` (boot services and setup).
+  (values past the safe limits and one fixed reading of all CPU figures, administrator password every time) and `zenwatt-admin` (boot services and setup).
 - The SMU mailbox, `smn`, MSR and the RAPL counter stay root-only. Boot services run as the user, never as root,
   except the fixed iGPU clock script the helper writes itself.
 - Any program running as a member of the group can change CPU settings within the helper's limits.
@@ -116,7 +116,16 @@ By hand, or with the NixOS module, access is wider:
 
 - All Nix inputs are pinned via `flake.lock` with concrete revisions and NAR hashes.
 - Out-of-tree kernel module sources (ryzen_smu, zenpower5, it87) are fetched from pinned GitHub commits with integrity hashes.
-- No auto-update mechanism is active (upstream type is "none").
+- Nothing updates by itself. **Settings > Check for updates** installs a patch release into a git checkout when the user
+  presses Update. It has to be a finished release on GitHub, not a draft or pre-release, whose commit is on the main
+  branch of ZenWatt's repository, and it is fetched over HTTPS or SSH from there.
+- Releases are not signed. Whoever controls the GitHub account can publish an update that ZenWatt accepts. After such an
+  update, LACT and ZenSMU steps of its `install.sh` run as root once the password is given.
+- `install.sh` steps started from the app run as root from a copy in `/run` that only root can open. Root checks its
+  SHA-256 against the text ZenWatt read at its start, or against the release in git. This stops a change of the file
+  while ZenWatt runs. In a checkout of exactly a release, an earlier change is refused too. It does not stop a program
+  running as the user that changes ZenWatt's own code, the checkout before ZenWatt starts (when it is not on a release),
+  or git's own files.
 
 ### Out of Scope
 

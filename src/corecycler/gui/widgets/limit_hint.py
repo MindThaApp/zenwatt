@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import weakref
 
+import shiboken6
 from PySide6.QtWidgets import QAbstractSpinBox, QFrame, QHBoxLayout, QLabel, QWidget
 
 from corecycler.gui.style import theme
@@ -120,6 +121,9 @@ def with_fmax_hint(spin: QAbstractSpinBox, linux_limit: bool = True) -> FmaxHint
 def refresh_all() -> None:
     """Re-check every box, e.g. after a write taught a new ceiling."""
     for row in list(_ROWS):
+        if not shiboken6.isValid(row) or not shiboken6.isValid(row.spin):
+            _ROWS.discard(row)
+            continue
         row.update_hint()
 
 

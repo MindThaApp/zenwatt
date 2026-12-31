@@ -46,7 +46,7 @@ src/corecycler/
     pmtable.py         Version-aware PM table parsing: FCLK/UCLK/MCLK, voltages, ratio
     reapply.py         Sends trusted Curve Optimizer values again (they are lost in sleep)
   power/             ZenSMU, boot profile, iGPU clock, per-core limits, cores on/off, OS power mode, LACT, CoolerControl,
-                     and the check that an undervolt works
+                     their app menu entries, and the check that an undervolt works
   profiles/          Profiles, saved tuning results, Stock, auto-switch
   monitor/           Live hardware telemetry
     hwmon.py           k10temp/zenpower/coretemp temps + Vcore/Vsoc; Super I/O fallback (Zen 5)

@@ -220,3 +220,15 @@ def test_the_monitor_icons_are_not_written_to_a_shared_folder(monkeypatch, tmp_p
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     theme.apply()
     assert list(tmp_path.iterdir()) == [] and str(tmp_path) not in theme.STYLESHEET
+
+
+def test_wants_polling_handles_deleted_overlay(tmp_path):
+    import shiboken6
+
+    tab, ctl, _engine = make_tab(tmp_path)
+    try:
+        shiboken6.delete(ctl.overlay)
+        ctl.tab_visible = False
+        assert ctl.wants_polling() is False
+    finally:
+        tab.shutdown()

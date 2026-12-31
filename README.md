@@ -132,29 +132,40 @@ the last two installs. You can also run them one at a time, `deps` first:
 |---|---|
 | `~/zenwatt/install.sh --all` | Everything below without prompting |
 | `~/zenwatt/install.sh deps` | System packages, including the stress tests ZenWatt runs (stress-ng, stressapptest) |
+| `~/zenwatt/install.sh mprime` | Prime95 for Linux (mprime), downloaded from mersenne.org and checked before it is installed |
 | `~/zenwatt/install.sh smu` | The [ryzen_smu](https://github.com/amkillam/ryzen_smu) kernel driver, for Curve Optimizer and the Auto-Tuner |
 | `~/zenwatt/install.sh app` | ZenWatt, its app menu entry and the `zenwatt` command |
 | `~/zenwatt/install.sh cores` | Permission to lock a stress test to one core; restart the PC once afterwards |
-| `~/zenwatt/install.sh fans` | CoolerControl + motherboard fan driver + automatic API token, for the Fans tab |
+| `~/zenwatt/install.sh fans` | CoolerControl's service + motherboard fan driver + automatic API token, for the Fans tab |
+| `~/zenwatt/install.sh fans-app` | CoolerControl's own desktop app with its menu entry; optional, not part of the full install |
 | `~/zenwatt/install.sh fan-driver` | Motherboard fan sensor driver (`it87` DKMS on Gigabyte, `nct6683`/`nct6775` on MSI/ASUS/ASRock) |
-| `~/zenwatt/install.sh card` | LACT, for the Graphics card tab; asks first (`card yes` skips prompt) |
+| `~/zenwatt/install.sh card` | LACT, for the Graphics card tab, without a menu entry of its own; asks first (`card yes` skips prompt) |
 | `~/zenwatt/install.sh zensmu` | ZenSMU + `vkmark`/`glmark2-x11`, for Power & Clocks and iGPU Tuning (`zensmu yes` skips prompt) |
 | `~/zenwatt/install.sh uninstall` | Nothing. Removes hardware access, the boot services, the menu entry and the `zenwatt` command |
 
 - **CoreCycler:** nothing extra to install. The Linux per-core tester is built into ZenWatt; the separate CoreCycler
   download is for Windows only.
-- **First test:** the script installs stress-ng and stressapptest, not mprime, which is the first choice in the
-  list. Pick **stress-ng** as the backend, or install mprime yourself.
+- **First test:** the script installs stress-ng, stressapptest and mprime (Prime95, downloaded from mersenne.org
+  under its own licence). mprime is the first choice in the list and the most sensitive one.
 - **`.deb` package:** you can rebuild it yourself anytime with `./scripts/build-deb.sh`.
 - **`zenwatt: command not found`:** log out and back in once, so your terminal sees the new command.
 - **Optional parts:** ZenWatt keeps working if you remove ryzen_smu, LACT, CoolerControl or the stress tests; only the pages that
   need them stop.
+- **One icon in the app menu:** CoolerControl and LACT that ZenWatt installs get none of their own; the Fans and Graphics card
+  tabs open them, and **Show in app menu** or **Install desktop app** there adds one. **Hide from app menu** also works for
+  copies you had already.
 - **Hardware access:** ZenWatt opens read-only. Click **Set up hardware access** in the status bar once to allow
   Curve Optimizer and power changes.
 - **Fans tab:** connect it once with an access token from CoolerControl. See [Fans](docs/installation.md#fans).
 - **Secure Boot:** if the kernel refuses to load ryzen_smu, the script prints how to enroll its signing key. Do that
   before you restart.
-- **Update:** `git -C ~/zenwatt pull && ~/zenwatt/install.sh app`
+- **Update:** **Settings → Check for updates**. ZenWatt installs small updates (0.2.0 to 0.2.1) itself when you press
+  **Update**, and goes back if the new version does not start. For larger ones it links to the release page. By hand:
+  `git -C ~/zenwatt pull && ~/zenwatt/install.sh app`
+- **If ZenWatt does not open after an update was cut off**, by a power cut for example, run these. They delete nothing:
+  what differs is kept in `git stash list`.
+  `mv -n ~/zenwatt/.git/index.lock ~/zenwatt/.git/index.lock.old` (only if that file is there), then
+  `git -C ~/zenwatt stash --include-untracked && ~/zenwatt/install.sh app`
 - **After an upgrade of Ubuntu itself:** run `~/zenwatt/install.sh` again. It repairs what the upgrade broke and says
   what it switched off.
 - **Close or quit:** closing the window keeps ZenWatt and its desktop widget running in the top bar. To stop it, choose

@@ -9,6 +9,7 @@ import time
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
@@ -32,7 +33,8 @@ from corecycler.config.paths import ensure_work_dir, user_home
 from corecycler.config.settings import load_settings, save_settings, trust_co_writes_enabled
 from corecycler.engine.backends import get_backend, load_all
 from corecycler.engine.backends.base import StressConfig, StressResult
-from corecycler.engine.execution import STOP_WAIT_MS
+from corecycler.engine.execution import STOP_WAIT_MS, read_cpu_temperature
+from corecycler.engine.parallel import ParallelStress
 from corecycler.engine.scheduler import (
     CoreScheduler,
     CoreTestStatus,
@@ -41,7 +43,7 @@ from corecycler.engine.scheduler import (
     split_results,
 )
 from corecycler.engine.topology import CPUTopology, detect_topology
-from corecycler.gui import core_limits_prompt
+from corecycler.gui import all_core, core_limits_prompt, start_guard, uninstall_dialog
 from corecycler.gui.clock_raise_dialog import ClockGuard
 from corecycler.gui.config_tab import ConfigTab
 from corecycler.gui.fans_tab import FansTab
@@ -53,9 +55,10 @@ from corecycler.gui.memory_tab import MemoryTab
 from corecycler.gui.monitor_tab import MonitorTab
 from corecycler.gui.results_tab import ResultsTab
 from corecycler.gui.smu_tab import SMUTab
-from corecycler.gui.style import button_qss, theme
+from corecycler.gui.style import button_qss, duration_str, theme
 from corecycler.gui.tool_prompt import ensure_tool
 from corecycler.gui.tuner_tab import TunerTab
+from corecycler.gui.update_dialog import UpdateDialog
 from corecycler.gui.widgets.core_grid import CoreGridWidget
 from corecycler.gui.widgets.leftover_cores import LeftoverCores
 from corecycler.gui.widgets.start_notes import StartNotes
@@ -70,7 +73,14 @@ from corecycler.monitor.msr import MSRReader
 from corecycler.profiles import results as tuning_results
 from corecycler.smu.reapply import start_reapplier
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 log = logging.getLogger(__name__)
+
+START_TIP = "Start the stress test with the settings below."
+UPDATE_FIRST_MS = 10_000  # the first automatic check, once the start is over
+UPDATE_EVERY_MS = 24 * 60 * 60 * 1000
 
 
 class TestWorker(QThread):
@@ -425,7 +435,8 @@ class MainWindow(QMainWindow):
         self._lact_tab = LactTab(is_busy=self._tuning_active)
         self._tabs.addTab(self._lact_tab, "Graphics card")
         self._tabs.setTabToolTip(
-            self._tabs.indexOf(self._lact_tab), "Power limit, clocks, voltage and fan of the graphics card, through LACT"
+            self._tabs.indexOf(self._lact_tab),
+            "Power limit, clocks, voltage and fan of the graphics card, through LACT",
         )
         self._fans_tab = FansTab()
         self._fans_tab.card_fans.connect(self._lact_tab.set_cooler_cards)
@@ -621,6 +632,17 @@ class MainWindow(QMainWindow):
         self._core_list_action.setChecked(self._settings.always_show_core_list)
         self._core_list_action.toggled.connect(self._on_always_show_core_list)
         menu.addSeparator()
+        self._update_action = menu.addAction(QIcon.fromTheme("view-refresh"), "Check for updates")
+        self._update_action.setToolTip("Asks GitHub for a newer ZenWatt. Nothing is installed until you press Update")
+        self._update_action.triggered.connect(self._check_for_updates)
+        self._auto_update_action = menu.addAction("Check automatically")
+        self._auto_update_action.setCheckable(True)
+        self._auto_update_action.setToolTip(
+            "Look for a newer ZenWatt at every start and once a day.\nThis only tells you; it installs nothing."
+        )
+        self._auto_update_action.setChecked(self._settings.check_updates)
+        self._auto_update_action.toggled.connect(self._set_check_updates)
+        menu.addSeparator()
         self._uninstall_action = menu.addAction("Uninstall ZenWatt...")
         self._uninstall_action.setToolTip(
             "Remove ZenWatt's hardware access, boot services, app menu entry and launcher"
@@ -629,28 +651,89 @@ class MainWindow(QMainWindow):
         button.setMenu(menu)
         row.addWidget(button)
         self._settings_btn = button
+        self._news_btn = QPushButton()  # only there once a check found something
+        self._news_btn.setFlat(True)
+        self._news_btn.setToolTip("Shows what is new and how to get it")
+        self._news_btn.clicked.connect(lambda: self._update_dialog.open())
+        self._news_btn.hide()
+        row.addWidget(self._news_btn)
+        self._update_dialog = UpdateDialog(self._any_test_running, parent=self)
+        self._update_dialog.news.connect(self._show_news)
+        self._update_dialog.cut_off.connect(self._show_cut_off)
+        start_guard.news.changed.connect(self._on_hold_changed)
+        QTimer.singleShot(0, self._update_dialog.look_at_start)
+        self._update_dialog.quit_asked.connect(self._quit_after_update)
+        self._update_timer = QTimer(self)
+        self._update_timer.timeout.connect(self._auto_check)
+        if self._settings.check_updates:
+            self._update_timer.start(UPDATE_FIRST_MS)
+
+    def _check_for_updates(self) -> None:
+        self._update_dialog.check()
+        self._update_dialog.open()
+
+    def _auto_check(self) -> None:
+        self._update_timer.start(UPDATE_EVERY_MS)
+        self._update_dialog.check()
+
+    def _set_check_updates(self, on: bool) -> None:
+        self._settings.check_updates = on
+        current = load_settings()
+        current.check_updates = on
+        save_settings(current)
+        if on:
+            self._auto_check()
+        else:
+            self._update_timer.stop()
+
+    def _show_news(self, version: str) -> None:
+        self._news_btn.setText(f"ZenWatt {version} is out")
+        self._news_btn.setVisible(bool(version))
+
+    def _show_cut_off(self, on: bool) -> None:
+        if on:
+            self._news_btn.setText("Update not finished")
+            self._news_btn.show()
+            self._update_dialog.open()
+
+    def _on_hold_changed(self) -> None:
+        """An update or an install begins or ends: until then no test starts."""
+        if self._closing:
+            return
+        why = start_guard.reason()
+        if why or not self._any_test_running():
+            self._start_btn.setEnabled(not why)
+            self._memory_tab.set_test_running(bool(why))
+        self._start_btn.setToolTip(why or START_TIP)
+        self._tuner_tab.set_held(why)
+        self._igpu_tab.refresh()
+
+    def _quit_after_update(self) -> None:
+        self._update_dialog.accept()
+        self.quit_app()
+        if not self._closing:  # the user went on editing instead
+            self._update_dialog.open()
 
     def _on_uninstall_zenwatt(self) -> None:
         import shutil
         import subprocess
 
-        from corecycler.power import service_state
+        # Loaded now: the package's own files are gone once it is removed.
+        from corecycler.access import leftovers
+        from corecycler.power import companion, service_state, uninstall_text
 
         is_deb = Path(__file__).resolve().is_relative_to(Path("/usr/lib/zenwatt"))
         script = service_state.install_script()
-        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         if is_deb:
-            ans = QMessageBox.question(
-                self,
-                "Uninstall ZenWatt",
+            sure = uninstall_dialog.ask(
                 "ZenWatt is installed as a system package (.deb).\n\n"
                 "You can uninstall it from GNOME Software / App Center, or let ZenWatt run "
                 "'apt-get purge -y zenwatt' now (asks for your administrator password).\n\n"
                 "Uninstall the ZenWatt package now?",
-                yes | no,
-                no,
+                self._reset_places(),
+                self,
             )
-            if ans != yes:
+            if not sure:
                 return
             if shutil.which("pkexec") is None:
                 QMessageBox.information(
@@ -668,9 +751,13 @@ class MainWindow(QMainWindow):
             )
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-                QMessageBox.warning(self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed.")
+                QMessageBox.warning(
+                    self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed."
+                )
                 return
-            QMessageBox.information(self, "ZenWatt uninstalled", "ZenWatt has been uninstalled and will now close.")
+            with contextlib.suppress(OSError):
+                companion.show_all()  # the package cannot: it does not know whose app menu it was
+            self._say_uninstalled(uninstall_text.after_package(leftovers.lines()))
             QApplication.quit()
             return
 
@@ -683,16 +770,14 @@ class MainWindow(QMainWindow):
             )
             return
 
-        ans = QMessageBox.question(
-            self,
-            "Uninstall ZenWatt",
+        sure = uninstall_dialog.ask(
             "Remove ZenWatt's hardware access, boot services, app menu entry, and the 'zenwatt' command?\n\n"
             "This may ask for your administrator password. Your saved settings and source folder are kept "
             "unless you delete them yourself.",
-            yes | no,
-            no,
+            self._reset_places(),
+            self,
         )
-        if ans != yes:
+        if not sure:
             return
         proc = subprocess.run(  # noqa: S603, S607
             ["/bin/bash", str(script), "uninstall"],
@@ -705,9 +790,53 @@ class MainWindow(QMainWindow):
             detail = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
             QMessageBox.warning(self, "Uninstall failed", detail.splitlines()[-1] if detail else "Uninstall failed.")
             return
-        summary = (proc.stdout or "ZenWatt was uninstalled.").strip()
-        QMessageBox.information(self, "ZenWatt uninstalled", summary)
+        self._say_uninstalled((proc.stdout or "").strip() or uninstall_text.DONE)
         QApplication.quit()
+
+    def _reset_places(self) -> list[uninstall_dialog.Place]:
+        """The pages with settings that uninstalling leaves in force."""
+
+        def open_page(tab: QWidget, then: Callable[[object], None]) -> Callable[[object], None]:
+            def show(target: object) -> None:
+                self._tabs.setCurrentWidget(tab)
+                then(target)
+
+            return show
+
+        fans, card, power = self._fans_tab, self._lact_tab, self._zensmu_tab
+        return [
+            uninstall_dialog.Place(
+                "Fans",
+                "Do not uninstall yet: open the Fans page, where All fans automatic gives the fans back to the BIOS",
+                lambda: fans.ask(fans.reset_target),
+                open_page(fans, lambda _t: None),
+            ),
+            uninstall_dialog.Place(
+                "Graphics card",
+                "Do not uninstall yet: open the Graphics card page, where Default and Apply set each limit back, "
+                "and Automatic sets the fan back",
+                lambda: card.ask(card.reset_target),
+                open_page(card, card.show_card),
+            ),
+            uninstall_dialog.Place(
+                "Power & Clocks",
+                "Do not uninstall yet: open the Power & Clocks page, where Stop at boot ends the settings that "
+                "ZenSMU would still apply at every start",
+                lambda: uninstall_dialog.on_thread(power.reset_target),
+                open_page(power, lambda _t: power.show_stop_at_boot()),
+                "ZenSMU also keeps applying its saved settings at every start.",
+            ),
+        ]
+
+    def _say_uninstalled(self, text: str) -> None:
+        """That it is done stands out; what stays and what is optional comes under it, all of it selectable."""
+        first, _, rest = text.partition("\n")
+        ok = QMessageBox.StandardButton.Ok
+        box = QMessageBox(QMessageBox.Icon.Information, "ZenWatt uninstalled", first, ok, self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setInformativeText(f"{rest.strip()}\n\nZenWatt closes when you press OK.".strip())
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.exec()
 
     def _build_zoom_menu(self, menu: QMenu) -> None:
         zoom = getattr(QApplication.instance(), "_zoom", None)
@@ -988,6 +1117,8 @@ class MainWindow(QMainWindow):
         save_settings(current)
 
     def _start_test(self) -> None:
+        if start_guard.refuses(self):
+            return
         if not self._topology:
             QMessageBox.warning(self, "Error", "CPU topology not detected")
             return
@@ -1024,6 +1155,10 @@ class MainWindow(QMainWindow):
                 )
                 if reply != QMessageBox.StandardButton.Yes:
                     return
+
+        if self._config_tab.all_cores:
+            self._launch_all_cores()  # per-core clock limits are left as they are
+            return
 
         if not core_limits_prompt.clear_for_run(self):
             return
@@ -1132,6 +1267,102 @@ class MainWindow(QMainWindow):
 
         self._worker.start()
 
+    def _launch_all_cores(self) -> None:
+        profile = self._config_tab.get_profile()
+        backend = self._get_backend(profile.backend)
+        if not backend:
+            return
+        if not backend.is_available() and not ensure_tool(self, profile.backend):
+            return
+        if read_cpu_temperature() is None:
+            QMessageBox.warning(
+                self,
+                "No temperature reading",
+                "The CPU temperature cannot be read, so the stop temperature cannot protect an all-core load. "
+                "Nothing was started.",
+            )
+            return
+
+        cores = sorted(self._topology.cores)
+        duration = self._config_tab.all_core_seconds
+        try:
+            stress_config = StressConfig(
+                mode=profile.get_stress_mode(),
+                fft_preset=profile.get_fft_preset(),
+                fft_min=profile.fft_min,
+                fft_max=profile.fft_max,
+                threads=profile.threads,
+                memory_mb=all_core.memory_per_load_mb(profile.backend, len(cores)),
+            )
+            runner = ParallelStress(
+                topology=self._topology,
+                backend=backend,
+                stress_config=stress_config,
+                scheduler_config=SchedulerConfig(
+                    seconds_per_core=duration,
+                    cores_to_test=cores,
+                    max_temperature=profile.max_temperature,
+                    require_thermal_sensor=True,
+                ),
+                work_dir=ensure_work_dir(self._settings.work_dir) / "all_cores",
+                single_use=True,
+            )
+        except (OSError, RuntimeError, ValueError) as e:
+            QMessageBox.warning(self, "All-core load not started", str(e))
+            return
+
+        self._worker = all_core.AllCoreWorker(runner, cores, duration)
+        self._worker.progressed.connect(self._on_all_core_progress)
+        self._worker.finished_run.connect(self._on_all_core_results)
+        self._worker.crashed.connect(self._on_worker_crashed)
+        self._worker.finished.connect(self._on_worker_finished)
+        self._all_core_line = "All-core load ended without a result"
+        self._refresh_core_list_soon()
+
+        self._start_btn.setEnabled(False)
+        self._stop_btn.setEnabled(True)
+        self._config_tab.set_running(True)
+        self._tuner_tab.set_test_running(True)
+        self._memory_tab.set_test_running(True)
+        self._test_start_time = time.monotonic()
+        self._elapsed_timer.start(1000)
+        self._tabs.setCurrentWidget(self._results_tab)
+        self._results_tab.add_note(
+            f"Loading {len(cores)} cores with {profile.backend} for {duration_str(duration)}, "
+            f"stop temperature {profile.max_temperature:g} °C"
+        )
+        self._on_all_core_progress(0.0)
+
+        self._worker.start()
+
+    @Slot(float)
+    def _on_all_core_progress(self, elapsed: float) -> None:
+        worker = self._worker
+        if worker is None or not self._stop_btn.isEnabled():
+            return
+        self._status_msg.setText(
+            f"All-core load: {len(worker.cores)} cores, {duration_str(elapsed)} of {duration_str(worker.duration)}"
+        )
+
+    @Slot(object)
+    def _on_all_core_results(self, results: object) -> None:
+        worker = self._worker
+        if self._closing or worker is None:
+            return
+        runner = worker.scheduler
+        self._all_core_line, lines = all_core.verdict(
+            results,
+            cores=worker.cores,
+            elapsed=time.monotonic() - self._test_start_time,
+            duration=worker.duration,
+            stopped=not self._stop_btn.isEnabled(),
+            over_temperature=runner.over_temperature,
+            sensor_lost=runner.sensor_lost,
+            limit_c=runner.config.max_temperature,
+        )
+        for line in lines:
+            self._results_tab.add_note(line)
+
     def _stop_test(self) -> None:
         if not self._worker:
             return
@@ -1146,7 +1377,7 @@ class MainWindow(QMainWindow):
                 self._worker.test_completed.disconnect(self._logger.on_test_completed)
 
         # Disconnect thread-safety cache signals
-        if self._worker:
+        if self._worker and not isinstance(self._worker, all_core.AllCoreWorker):
             with contextlib.suppress(RuntimeError):
                 self._worker.status_updated.disconnect(self._on_status_cached)
                 self._worker.cycle_completed.disconnect(self._on_cycle_cached)
@@ -1277,12 +1508,21 @@ class MainWindow(QMainWindow):
     def _on_worker_crashed(self, message: str) -> None:
         if self._closing:
             return
+        if isinstance(self._worker, all_core.AllCoreWorker):
+            self._all_core_line = f"All-core load crashed: {message}"
+            self._results_tab.add_note(self._all_core_line)
         self._status_msg.setText(f"Test worker crashed: {message}")
 
     def _on_worker_finished(self) -> None:
         if self._closing:
             return
         was_stopping = not self._stop_btn.isEnabled()
+        if isinstance(self._worker, all_core.AllCoreWorker):
+            line = self._all_core_line
+            self._cleanup_worker()
+            self._refresh_core_list_soon()
+            self._status_msg.setText(line)
+            return
         self._cleanup_worker()
         self._refresh_core_list_soon()
         unsaved = ""
@@ -1306,6 +1546,7 @@ class MainWindow(QMainWindow):
         core_limits_prompt.put_back(self)  # the stress processes are gone: per-core limits lifted for it come back
         self._start_btn.setEnabled(True)
         self._stop_btn.setEnabled(False)
+        self._config_tab.set_running(False)
         self._tuner_tab.set_test_running(False)
         self._memory_tab.set_test_running(False)
         self._monitor_tab.set_active_core(None)
@@ -1459,6 +1700,8 @@ class MainWindow(QMainWindow):
             self._cleanup_worker()
             self._status_msg.setText("Test stopped (worker exited unexpectedly)")
             return
+        if isinstance(self._worker, all_core.AllCoreWorker):
+            return  # it reports its own progress; the per-core summary stays as it was
         elapsed = time.monotonic() - self._test_start_time
         cache = self._core_status_cache
         total = len(cache)
@@ -1685,9 +1928,10 @@ class MainWindow(QMainWindow):
 
             # Disconnect thread-safety cache signals, and the finished handler:
             # its queued delivery lands after this method closes the database.
-            with contextlib.suppress(RuntimeError):
-                self._worker.status_updated.disconnect(self._on_status_cached)
-                self._worker.cycle_completed.disconnect(self._on_cycle_cached)
+            if not isinstance(self._worker, all_core.AllCoreWorker):
+                with contextlib.suppress(RuntimeError):
+                    self._worker.status_updated.disconnect(self._on_status_cached)
+                    self._worker.cycle_completed.disconnect(self._on_cycle_cached)
             with contextlib.suppress(RuntimeError, TypeError):
                 self._worker.finished.disconnect(self._on_worker_finished)
 
@@ -1717,8 +1961,17 @@ class MainWindow(QMainWindow):
         steps = [
             reapplier.stop if reapplier is not None else None,
             self._save_size,
+            self._safety_timer.stop,
+            self._update_timer.stop,
+            self._update_dialog.shutdown,
+            self._elapsed_timer.stop,
+            self._tuner_telemetry_timer.stop,
             self._monitor_tab.stop_monitoring,
             self._hw_monitor_tab.shutdown,
+            self._tuner_tab.shutdown,
+            self._zensmu_tab.shutdown,
+            self._memory_tab.shutdown,
+            self._igpu_tab.shutdown,
             self._lact_tab.shutdown,
             self._fans_tab.shutdown,
             self._msr.close if self._msr else None,

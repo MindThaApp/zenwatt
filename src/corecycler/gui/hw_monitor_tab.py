@@ -12,6 +12,7 @@ import sqlite3
 import sys
 from typing import TYPE_CHECKING
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QTabWidget, QVBoxLayout, QWidget
 
@@ -109,7 +110,8 @@ class MonitorController(QObject):
     # -- activity ----------------------------------------------------------
     def wants_polling(self) -> bool:
         s = self.settings
-        return self.tab_visible or s.record or bool(s.alerts) or self.overlay.isVisible()
+        overlay_shown = shiboken6.isValid(self.overlay) and self.overlay.isVisible()
+        return self.tab_visible or s.record or bool(s.alerts) or overlay_shown
 
     def set_tab_visible(self, visible: bool) -> None:
         self.tab_visible = visible
@@ -145,7 +147,8 @@ class MonitorController(QObject):
         self.telemetry.stop()
         if self.editor is not None:
             self.editor.close()
-        self.overlay.close()
+        if shiboken6.isValid(self.overlay):
+            self.overlay.close()
         if self.poller is not None:
             self.poller.stop()
             self.poller = None

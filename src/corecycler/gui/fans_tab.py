@@ -8,6 +8,7 @@ until Apply. A fan given back to Automatic is run by the BIOS again.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 from dataclasses import replace
@@ -29,11 +30,12 @@ from PySide6.QtWidgets import (
 )
 
 from corecycler.gui.style import button_qss, theme
+from corecycler.gui.widgets.app_row import AppRow
 from corecycler.gui.widgets.fit import page_layout
 from corecycler.gui.widgets.service_page import POLL_MS, RETRY_MS, CommandRow, Notices, ServicePage
 from corecycler.power import coolercontrol as cc
-from corecycler.power import fan_driver
-from corecycler.power import service_state
+from corecycler.power import companion, fan_driver, service_state, zenwatt_profile
+from corecycler.power.root_step import installer_step
 
 log = logging.getLogger(__name__)
 
@@ -203,7 +205,7 @@ class FanBox(QGroupBox):
     def _show_plan(self, plan: cc.Plan) -> None:
         self._shown = plan
         widgets = (self.mode, self.speed, self.source, *self.points.values())
-        blockers = [QSignalBlocker(w) for w in widgets]
+        _blockers = [QSignalBlocker(w) for w in widgets]
         self.mode.setCurrentIndex(self.mode.findData(plan.mode))
         # Wide enough for the speed it really has: a box would show another number instead.
         speeds = [cc.lowest(self.fan), self.fan.highest] + [plan.speed] * (plan.mode == cc.FIXED)
@@ -212,7 +214,7 @@ class FanBox(QGroupBox):
         for temp, spin in self.points.items():
             spin.setValue(plan.curve[temp])
         self.source.setCurrentIndex(self._first_choice() if plan.source is None else self._find_source(plan.source))
-        del blockers
+        del _blockers
 
     def _show_mode(self) -> None:
         mode = self.mode.currentData()
@@ -310,6 +312,7 @@ class FansTab(ServicePage):
         self._applying = False
         self._just_said = False  # the status line is about the action before this reading
         self._state = ""
+        self._answers = False  # CoolerControl answers, whatever it says about the fans
         self._new_token = False  # the user is putting in another token while the fans are shown
         self._boxes: dict[tuple[str, str], FanBox] = {}
         self._build()
@@ -346,6 +349,12 @@ class FansTab(ServicePage):
         drv_layout.addLayout(drv_row)
         self.driver_box.hide()
         page.addWidget(self.driver_box)
+
+        self.app_row = AppRow(companion.COOLERCONTROL)
+        self.app_row.open_clicked.connect(self._open)
+        self.app_row.install_clicked.connect(self._install_app)
+        self.open_btn = self.app_row.open_btn
+        page.addWidget(self.app_row)
 
         self.connect_box = QGroupBox("Connect")
         connect = QGridLayout(self.connect_box)
@@ -399,9 +408,6 @@ class FansTab(ServicePage):
         self.auto_btn = QPushButton("All fans automatic")
         self.auto_btn.setToolTip(AUTO_TIP.replace("this fan", "every fan"))
         self.auto_btn.clicked.connect(self._all_auto)
-        self.open_btn = QPushButton("Open CoolerControl")
-        self.open_btn.setToolTip("Every other fan setting, in CoolerControl's own window")
-        self.open_btn.clicked.connect(self._open)
         self.token_btn = QPushButton("Change token")
         self.token_btn.setToolTip("Connect with another CoolerControl access token, such as one with write access")
         self.token_btn.clicked.connect(lambda: self._ask_token(not self._new_token))
@@ -409,7 +415,6 @@ class FansTab(ServicePage):
             foot.addWidget(button)
         foot.addStretch(1)
         foot.addWidget(self.token_btn)
-        foot.addWidget(self.open_btn)
         box.addLayout(foot)
         self._fans = QVBoxLayout()
         self._fans.setSpacing(12)
@@ -449,6 +454,14 @@ class FansTab(ServicePage):
                 self._say(f"Fan driver not installed: {error}", bad=True)
             else:
                 self._say(result or "Fan driver installed. Checking for fans...")
+            self._read_after()
+        elif what == "install_app":
+            self._applying = False
+            if error is not None:
+                self._say(f"Desktop app not installed: {error}", bad=True)
+            else:
+                self._say(result)
+            self._show_app()
             self._read_after()
         elif what == "apply":
             self._applying = False
@@ -518,10 +531,14 @@ class FansTab(ServicePage):
             self.driver_install_btn.setVisible(can_run)
             self.driver_install_btn.setEnabled(not self._applying)
         self.driver_box.setVisible(show_driver)
-        command = {cc.NOT_INSTALLED: service_state.install_command("fans"), cc.NOT_RUNNING: cc.START_COMMAND}.get(self._state, "")
+        command = {
+            cc.NOT_INSTALLED: service_state.install_command("fans"),
+            cc.NOT_RUNNING: cc.START_COMMAND,
+        }.get(self._state, "")
         self.command_row.show_command(command)
         self.connect_box.setVisible(self._state == cc.NO_TOKEN)
-        self.connect_open_btn.setVisible(shutil.which("coolercontrol") is not None)
+        self._answers = isinstance(error, str)  # a text is about the fans: CoolerControl itself answered
+        self._show_app()
         self._poll_every(RETRY_MS)
 
     def _show(
@@ -552,7 +569,8 @@ class FansTab(ServicePage):
         self._show_service()
         self.connect_box.setVisible(self._new_token)
         self.content.show()
-        self.open_btn.setVisible(shutil.which("coolercontrol") is not None)
+        self._answers = True
+        self._show_app()
         for key in set(self._boxes) - {f.key for f in fans}:
             old = self._boxes.pop(key)
             self._fans.removeWidget(old)
@@ -567,6 +585,25 @@ class FansTab(ServicePage):
         for fan in fans:
             self._boxes[fan.key].show_fan(fan, temps, service.trouble.get(fan.key, ""))
         self._sync_buttons()
+
+    def _show_app(self) -> None:
+        """What works with CoolerControl's own window now. While a token is asked for, the box for that opens it."""
+        app, installed = companion.COOLERCONTROL, shutil.which("coolercontrol") is not None
+        installable = os.path.exists(cc.SERVICE) and service_state.install_script() is not None
+        installable = installable and all(shutil.which(tool) for tool in ("pkexec", "apt-get"))
+        offer = companion.offer(
+            app,
+            installed=installed,
+            page=cc.PAGE,
+            opens=self._answers,
+            installable=installable,
+            entry=companion.entry_state(app),
+        )
+        self.app_row.show_offer(offer, "Wait until what ZenWatt is doing now is done" if self._applying else "")
+        self.connect_open_btn.setVisible(not offer.open_tip)
+        self.connect_open_btn.setToolTip(
+            "Opens CoolerControl's own window" if installed else f"Opens {cc.PAGE} in your browser"
+        )
 
     def _show_service(self) -> None:
         now, lines = self._service, [self._service.locked]
@@ -587,7 +624,12 @@ class FansTab(ServicePage):
             )
         lines.append(service_state.FANCONTROL if self._fancontrol else "")
         self.notices.show_lines(lines)
-        self.command_row.show_command(cc.UPDATE_COMMAND if old and shutil.which("apt") else "")
+        command = (
+            cc.update_command(desktop_app=shutil.which("coolercontrol") is not None)
+            if old and shutil.which("apt")
+            else ""
+        )
+        self.command_row.show_command(command)
 
     # -- changing -------------------------------------------------------
     def _on_edit(self) -> None:
@@ -620,6 +662,11 @@ class FansTab(ServicePage):
             box.drop_changes()
         fans = [b.fan for k, b in self._boxes.items() if b is driven.get(k)]
         self._apply([(f, cc.Plan()) for f in fans if f.controllable and f.plan.mode != cc.AUTO], [])
+
+    def reset_target(self) -> bool:
+        """All fans automatic would change something now. Asks CoolerControl: not for the window's thread."""
+        fans, _temps, state = self._client.look()
+        return not state.locked and any(f.controllable and f.plan.mode != cc.AUTO for f in fans)
 
     def _may_reset(self, driven: list[FanBox], edited: list[FanBox]) -> bool:
         text = (
@@ -678,7 +725,6 @@ class FansTab(ServicePage):
     def _ask_token(self, show: bool) -> None:
         self._new_token = show
         self.connect_box.setVisible(show or self._state == cc.NO_TOKEN)
-        self.connect_open_btn.setVisible(shutil.which("coolercontrol") is not None)
         if show:
             self.token.setFocus()
 
@@ -738,26 +784,44 @@ class FansTab(ServicePage):
         yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
         if QMessageBox.question(self, f"Install {diag.driver} fan driver", text, yes | no, yes) != yes:
             return
-        script = str(diag.install_script)
 
         def job():
-            proc = subprocess.run(  # noqa: S603, S607
-                ["pkexec", "/bin/bash", script, "fan-driver", "--as-root"],
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-            if proc.returncode != 0:
-                detail_err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-                last_line = detail_err.splitlines()[-1] if detail_err else f"exit code {proc.returncode}"
-                raise RuntimeError(last_line)
+            installer_step("fan-driver", timeout=300)
             return f"Installed and loaded the '{diag.driver}' fan driver. CoolerControl restarted."
 
         self._applying = True
         self._say(f"Installing {diag.driver} fan driver (may take a minute)...")
         self._sync_buttons()
         self._run("install_driver", job)
+
+    def _install_app(self) -> None:
+        if self._applying or service_state.install_script() is None:
+            return
+        text = (
+            "ZenWatt opens CoolerControl in your browser, so it does not need the desktop app.\n\n"
+            "This will ask for your administrator password and install the desktop app with an icon in your app "
+            "menu. It can also update the CoolerControl service, which restarts it. The fans here are locked "
+            "until it is done.\n\nProceed?"
+        )
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        answer = QMessageBox.question(self, "Install CoolerControl's desktop app", text, yes | no, yes)
+        if answer != yes or self._applying:  # another change may have started while the question was open
+            return
+
+        def job():
+            installer_step("fans-app", timeout=1800)
+            done = "CoolerControl's desktop app is installed."
+            try:
+                companion.show(companion.COOLERCONTROL)  # hidden here before: whoever installs it wants to see it
+            except OSError as e:
+                return f"{done} Its app menu entry is still hidden: {e}"
+            shown = companion.entry_state(companion.COOLERCONTROL) == companion.SHOWN
+            return f"{done} It is in your app menu." if shown else done
+
+        self._applying = True
+        self._say("Installing CoolerControl's desktop app (may take a few minutes)...")
+        self._sync_buttons()
+        self._run("install_app", job)
 
     def _say(self, text: str, bad: bool = False) -> None:
         self.status.setStyleSheet(f"color: {theme.COLOR_FAIL};" if bad else "")
@@ -773,10 +837,16 @@ class FansTab(ServicePage):
         self.connect_btn.setEnabled(bool(self.token.text().strip()) and free)
         self.auto_connect_btn.setEnabled(free)
         self.driver_install_btn.setEnabled(free)
+        self._show_app()
         for box in self._boxes.values():
             box.set_locked(not (free and open_))
 
     def _open(self) -> None:
+        if shutil.which("coolercontrol") is None:
+            opened, text = zenwatt_profile.open_page(cc.PAGE)
+            if not opened:
+                self._say(text, bad=True)
+            return
         try:
             subprocess.Popen(  # noqa: S603, S607
                 ["coolercontrol"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL

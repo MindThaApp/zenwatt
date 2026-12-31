@@ -826,20 +826,29 @@ def import_profile(path: Path, directory: Path, zen, allow_extreme: bool = False
 
 
 def open_folder(path: Path, popen: Callable[..., object] = subprocess.Popen) -> tuple[bool, str]:
-    """Open ``path`` in the desktop's file manager, as the desktop user when run
-    under sudo (a file manager should never run as root)."""
+    """Open ``path`` in the desktop's file manager."""
+    return _open_in_desktop(str(path), "folder", "a file manager", popen)
+
+
+def open_page(url: str, popen: Callable[..., object] = subprocess.Popen) -> tuple[bool, str]:
+    """Open ``url`` in the user's browser."""
+    return _open_in_desktop(url, "page", "a browser", popen)
+
+
+def _open_in_desktop(target: str, what: str, program: str, popen: Callable[..., object]) -> tuple[bool, str]:
+    """As the desktop user when run under sudo: neither a file manager nor a browser should ever run as root."""
     xdg = shutil.which("xdg-open")
     if xdg is None:
-        return False, f"xdg-open is not installed; the folder is {path}"
-    argv = [xdg, str(path)]
+        return False, f"xdg-open is not installed; the {what} is {target}"
+    argv = [xdg, target]
     user = os.environ.get("SUDO_USER")
     if os.geteuid() == 0:
         runuser = shutil.which("runuser")
         if not user or user == "root" or runuser is None:
-            return False, f"Not opening a file manager as root; the folder is {path}"
+            return False, f"Not opening {program} as root; the {what} is {target}"
         argv = [runuser, "-u", user, "--", *argv]
     try:
         popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
-        return False, f"Could not open the folder: {e}"
-    return True, f"Opened {path}"
+        return False, f"Could not open the {what}: {e}"
+    return True, f"Opened {target}"

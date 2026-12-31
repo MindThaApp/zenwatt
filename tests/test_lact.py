@@ -16,8 +16,9 @@ if not hasattr(_sys.modules.get("PySide6", None), "__path__"):
 from PySide6.QtCore import QDeadlineTimer
 from PySide6.QtWidgets import QApplication
 
+from corecycler.gui import lact_tab
 from corecycler.gui.lact_tab import LactTab
-from corecycler.power import lact
+from corecycler.power import companion, lact
 
 IGPU, CARD = "igpu", "card"
 CONFIG = {
@@ -133,6 +134,12 @@ class FakeLact:
 
     def close(self):
         self._server.close()
+
+
+@pytest.fixture(autouse=True)
+def can_install(monkeypatch):
+    """Whatever system runs the tests, the page sees one where LACT can be installed."""
+    monkeypatch.setattr(lact_tab, "install_blocker", lambda: ("", True))
 
 
 @pytest.fixture
@@ -626,3 +633,153 @@ def test_a_version_without_the_question_is_not_held_to_an_older_answer(tab, daem
     assert _told(tab)
     daemon.about = {}
     assert _told(tab) == "" and tab.settings_box.isEnabled()
+
+
+def test_the_menu_entry_can_be_switched_in_every_state(tab, monkeypatch, tmp_path):
+    system = tmp_path / "system/applications"
+    system.mkdir(parents=True)
+    (system / companion.LACT.entry).write_text("[Desktop Entry]\nName=LACT\n")
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(system.parent))
+    monkeypatch.setattr(lact.shutil, "which", lambda n: f"/usr/bin/{n}")
+    menu, open_ = tab.app_row.menu_btn, tab.open_btn
+    tab._show_app(answers=True)
+    assert menu.text() == "Hide from app menu" and not open_.isHidden() and tab.app_row.install_btn.isHidden()
+    menu.click()
+    assert companion.entry_state(companion.LACT) == companion.HIDDEN
+    tab._show_unavailable(lact.LactUnavailable(lact.NOT_RUNNING, lact.START_COMMAND))
+    assert menu.text() == "Show in app menu" and open_.isHidden()  # opening it would only show an error
+    menu.click()
+    assert companion.entry_state(companion.LACT) == companion.SHOWN
+    (system / companion.LACT.entry).unlink()
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
+    tab._show_unavailable(lact.LactUnavailable(lact.NOT_INSTALLED))
+    assert menu.isHidden() and open_.isHidden()
+
+
+def test_open_lact_error_clears_on_success_or_when_open_disappears(tab, monkeypatch, tmp_path):
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "empty"))
+    monkeypatch.setattr(lact.shutil, "which", lambda n: f"/usr/bin/{n}" if n == "lact" else None)
+    tab._show_app(answers=True)
+    should_fail = [True]
+
+    def fake_popen(*_a, **_k):
+        if should_fail[0]:
+            raise OSError("not executable")
+
+    monkeypatch.setattr(lact_tab.subprocess, "Popen", fake_popen)
+    tab._open_lact()
+    assert "Could not open LACT" in tab.app_row.note.text()
+    should_fail[0] = False
+    tab._open_lact()
+    assert tab.app_row.note.text() == ""
+
+    should_fail[0] = True
+    tab._open_lact()
+    assert "Could not open LACT" in tab.app_row.note.text()
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
+    tab._show_app(answers=False)
+    assert tab.app_row.note.text() == "" and tab.app_row.isHidden()
+
+
+_real_blocker = lact_tab.install_blocker
+
+
+def _not_installed(tab, tmp_path, monkeypatch):
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: None)
+    tab._client.path = str(tmp_path / "gone")
+    _read_again(tab)
+
+
+def test_the_install_button_is_only_there_without_lact(tab, tmp_path, monkeypatch):
+    assert tab.install_btn.isHidden()
+    _not_installed(tab, tmp_path, monkeypatch)
+    assert not tab.install_btn.isHidden() and tab.install_btn.isEnabled()
+    assert tab.install_btn.text() == "Install LACT" and "password" in tab.install_btn.toolTip()
+    monkeypatch.setattr(lact.shutil, "which", lambda _n: "/usr/bin/lact")
+    _read_again(tab)
+    assert tab.message.text() == lact.NOT_RUNNING and tab.install_btn.isHidden()
+
+
+@pytest.mark.parametrize("terminal_works", [True, False])
+def test_when_lact_cannot_be_installed_the_page_says_why(tab, tmp_path, monkeypatch, terminal_works):
+    monkeypatch.setattr(lact_tab, "install_blocker", lambda: ("No package here.", terminal_works))
+    _not_installed(tab, tmp_path, monkeypatch)
+    assert tab.install_btn.isHidden() and "No package here." in tab.message.text()
+    assert tab.command_row.isHidden() is not terminal_works
+
+
+def test_no_install_while_a_test_runs(tab, tmp_path, monkeypatch):
+    tab._is_busy = lambda: True
+    _not_installed(tab, tmp_path, monkeypatch)
+    assert not tab.install_btn.isEnabled() and "Wait" in tab.install_btn.toolTip()
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_installing_lact(tab, tmp_path, monkeypatch, works):
+    _not_installed(tab, tmp_path, monkeypatch)
+    ran, release, hidden = [], threading.Event(), []
+
+    def run(step, timeout):
+        ran.append(step)
+        release.wait(5)
+        if not works:
+            raise RuntimeError("E: no space")
+        monkeypatch.setattr(lact.shutil, "which", lambda _n: "/usr/bin/lact")
+        tab._client.path = daemon_path
+
+    daemon_path = tab._client.path.replace("gone", "lactd.sock")
+    monkeypatch.setattr(lact_tab, "installer_step", run)
+    monkeypatch.setattr(lact_tab.companion, "hide", lambda app: hidden.append(app))
+    tab.install_btn.click()
+    assert not tab.install_btn.isEnabled() and "Installing LACT" in tab.message.text()
+    tab.install()  # a second time does nothing
+    release.set()
+    _wait(lambda: not tab._installing and not tab._reading)
+    assert ran == ["card"]
+    if works:
+        _wait(lambda: tab.message.isHidden())
+        assert hidden == [companion.LACT] and tab.install_btn.isHidden()
+        assert tab.install_status.text().startswith("LACT is installed.")
+    else:
+        assert tab.install_status.text() == "LACT was not installed: E: no space" and not hidden
+        assert tab.install_btn.isEnabled()
+
+
+@pytest.mark.parametrize(
+    ("missing", "said"),
+    [("", ""), ("script", "no installer"), ("apt-get", "apt-get"), ("system", "no LACT package"), ("pkexec", "pkexec")],
+)
+def test_what_stops_an_install(monkeypatch, tmp_path, missing, said):
+    monkeypatch.setattr(lact_tab, "LACT_UNIT", tmp_path / "lactd.service")
+    script = None if missing == "script" else tmp_path / "install.sh"
+    monkeypatch.setattr(lact_tab.service_state, "install_script", lambda: script)
+    monkeypatch.setattr(lact_tab.shutil, "which", lambda n: None if n == missing else f"/usr/bin/{n}")
+    monkeypatch.setattr(lact_tab, "_card_supported", lambda _s: missing != "system")
+    why, terminal_works = _real_blocker()
+    assert (said in why) if said else why == ""
+    assert terminal_works is (missing in ("", "pkexec"))
+
+
+def test_no_test_starts_during_the_install_and_none_runs_when_it_begins(tab, tmp_path, monkeypatch):
+    from corecycler.gui import start_guard
+
+    _not_installed(tab, tmp_path, monkeypatch)
+    busy, ran, seen = [False], [], []
+    tab._is_busy = lambda: busy[0]
+    monkeypatch.setattr(lact_tab, "installer_step", lambda step, timeout: ran.append(step))
+    real = tab._ask_busy
+
+    def ask():
+        seen.append(start_guard.reason())
+        busy[0] = True  # a test in the background service began since the click
+        return real()
+
+    tab._ask_busy = ask
+    tab.install()
+    _wait(lambda: not tab._installing and not tab._reading)
+    assert not ran and "a test or tuning runs now" in tab.install_status.text()
+    assert seen == ["LACT is being installed. Wait until that is done."] and start_guard.reason() == ""

@@ -26,11 +26,13 @@ NAMES = ("AMD Ryzen 9 7900X", "Example NVMe Drive 1024GB", "Example Board X670 P
 def app():
     app = QApplication.instance() or QApplication([])
     font, sheet = app.font(), app.styleSheet()
-    app.setFont(QFont("Ubuntu Sans", 11))
+    with style._no_collection():
+        app.setFont(QFont("Ubuntu Sans", 11))
     style.follow(app, "dark")
     yield app
-    app.setFont(font)
-    app.setStyleSheet(sheet)
+    with style._no_collection():
+        app.setFont(font)
+        app.setStyleSheet(sheet)
 
 
 def _snapshot() -> Snapshot:
@@ -149,7 +151,16 @@ def test_headers_are_never_narrower_than_their_title(app):
 
 def test_tabs_tighten_before_any_scrolls_away(app):
     tabs = main_window._SideTabWidget()
-    for name in ("Monitor", "Stress Test", "Results", "Curve Optimizer", "Auto-Tuner", "History", "Memory", "Graphics card"):
+    for name in (
+        "Monitor",
+        "Stress Test",
+        "Results",
+        "Curve Optimizer",
+        "Auto-Tuner",
+        "History",
+        "Memory",
+        "Graphics card",
+    ):
         tabs.addTab(QLabel(name), name)
     tabs.resize(1600, 300)
     tabs.show()

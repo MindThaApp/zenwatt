@@ -41,7 +41,8 @@ def test_follow_applies_and_updates_on_scheme_change(qapp):
         style.use_scheme(style.LIGHT, qapp.palette())
         assert style.scrollbar_qss(style.theme) != dark
     finally:
-        qapp.setStyleSheet(old)
+        with style._no_collection():
+            qapp.setStyleSheet(old)
 
 
 def test_no_closed_window_is_deleted_while_qt_restyles(monkeypatch):

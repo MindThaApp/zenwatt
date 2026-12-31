@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from corecycler.config.paths import mkdir_for_user, resolve_work_dir
 from corecycler.engine.backends.base import StressResult
 from corecycler.engine.detector import ErrorDetector, MCEEvent
-from corecycler.engine.execution import Lane, Supervisor, ThermalWatch
+from corecycler.engine.execution import Lane, SuperviseHooks, Supervisor, ThermalWatch
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -37,6 +37,9 @@ class ParallelStress:
         stress_config,
         scheduler_config: SchedulerConfig,
         work_dir: Path | None = None,
+        *,
+        hooks: SuperviseHooks | None = None,
+        single_use: bool = False,
     ) -> None:
         self.topology = topology
         self.backend = backend
@@ -47,6 +50,20 @@ class ParallelStress:
         self.detector = ErrorDetector()
         self.observed_mce: list[MCEEvent] = []
         self._stop_event = threading.Event()
+        self.hooks = hooks
+        self.single_use = single_use  # one run only: a stop pressed before it begins still counts
+        self.thermal: ThermalWatch | None = None
+
+    @property
+    def over_temperature(self) -> bool:
+        """The last run ended at the stop temperature."""
+        return self.thermal is not None and self.thermal.tripped
+
+    @property
+    def sensor_lost(self) -> bool:
+        """The last run ended because a required temperature reading went away."""
+        t = self.thermal
+        return t is not None and t.require_sensor and not t.tripped and t.last_temperature is None and t.lost
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -54,7 +71,10 @@ class ParallelStress:
     force_stop = stop
 
     def run(self) -> dict[int, StressResult]:
-        self._stop_event.clear()
+        if not self.single_use:
+            self._stop_event.clear()
+        elif self._stop_event.is_set():
+            return {}
         self.observed_mce = []
         self.detector.reset()
         mkdir_for_user(self.work_dir)
@@ -83,15 +103,17 @@ class ParallelStress:
         if not lanes:
             return {}
 
+        self.thermal = ThermalWatch(
+            max_temperature=self.config.max_temperature,
+            grace_seconds=self.config.over_temp_grace_seconds,
+            hard_margin=self.config.over_temp_hard_margin,
+            require_sensor=self.config.require_thermal_sensor,
+        )
         supervisor = Supervisor(
             backend=self.backend,
             detector=self.detector,
-            thermal=ThermalWatch(
-                max_temperature=self.config.max_temperature,
-                grace_seconds=self.config.over_temp_grace_seconds,
-                hard_margin=self.config.over_temp_hard_margin,
-                require_sensor=self.config.require_thermal_sensor,
-            ),
+            thermal=self.thermal,
+            hooks=self.hooks,
             stop_event=self._stop_event,
             observed=self.observed_mce,
             poll_interval=self.config.poll_interval,

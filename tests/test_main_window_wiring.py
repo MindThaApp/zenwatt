@@ -103,13 +103,12 @@ _built: list = []
 
 @pytest.fixture(autouse=True)
 def _shutdown_windows():
-    """Join the sensor thread of every window a test built, or Qt aborts at exit."""
+    """Join the sensor thread and stop timers of every window a test built."""
     yield
     while _built:
         win = _built.pop()
-        win._hw_monitor_tab.shutdown()
-        win._lact_tab.shutdown()
-        win._fans_tab.shutdown()
+        win._history_db = None
+        win.shut_down()
 
 
 @pytest.fixture
@@ -233,9 +232,11 @@ class TestConstruction:
     def test_every_tab_opens_without_lact_the_smu_driver_or_stress_tools(self, monkeypatch, tmp_path, db):
         from PySide6.QtWidgets import QApplication
 
+        from corecycler.gui import lact_tab
         from corecycler.power import lact
         from corecycler.smu import driver
 
+        monkeypatch.setattr(lact_tab, "install_blocker", lambda: ("", True))  # whatever system runs the tests
         monkeypatch.setenv("PATH", str(tmp_path))
         monkeypatch.setattr(driver.RyzenSMU, "is_available", staticmethod(lambda *_a: False))
         monkeypatch.setattr(lact, "SOCKET_PATH", str(tmp_path / "no-lact"))
@@ -958,3 +959,91 @@ def test_old_settings_file_without_core_list_field_loads():
     from corecycler.config.settings import AppSettings
 
     assert AppSettings().always_show_core_list is False
+
+
+def test_the_uninstall_question_leads_to_the_real_pages(window, monkeypatch):
+    shown = []
+    monkeypatch.setattr(window._lact_tab, "show_card", shown.append)
+    places = {p.label: p for p in window._reset_places()}
+    for label, tab in (
+        ("Fans", window._fans_tab),
+        ("Graphics card", window._lact_tab),
+        ("Power & Clocks", window._zensmu_tab),
+    ):
+        places[label].open("target")
+        assert window._tabs.currentWidget() is tab
+    assert shown == ["target"]
+
+
+# --- updates ---------------------------------------------------------------------------
+
+
+def test_updates_are_not_looked_for_unless_wanted(window, monkeypatch):
+    asked = []
+    monkeypatch.setattr(window._update_dialog, "check", lambda: asked.append(1))
+    monkeypatch.setattr(window._update_dialog, "open", lambda: None)
+    assert not window._update_timer.isActive() and not window._auto_update_action.isChecked()
+    window._auto_update_action.setChecked(True)
+    assert asked == [1] and window._update_timer.interval() == mw.UPDATE_EVERY_MS and window._update_timer.isActive()
+    assert mw.save_settings.call_args.args[0].check_updates is True
+    window._auto_update_action.setChecked(False)
+    assert not window._update_timer.isActive() and mw.save_settings.call_args.args[0].check_updates is False
+    window._update_action.trigger()
+    assert asked == [1, 1]
+
+
+def test_a_saved_choice_to_check_starts_the_timer(monkeypatch, tmp_path, db):
+    win = _build(monkeypatch, tmp_path, db=db, settings=_settings(tmp_path, check_updates=True))
+    assert win._update_timer.isActive() and win._update_timer.interval() == mw.UPDATE_FIRST_MS
+    assert not win._update_dialog.running
+    win.shut_down()
+    assert not win._update_timer.isActive()
+
+
+def test_a_newer_version_is_named_next_to_the_settings(window):
+    assert window._news_btn.isHidden()
+    window._update_dialog.news.emit("0.2.1")
+    assert not window._news_btn.isHidden() and "0.2.1" in window._news_btn.text()
+    window._update_dialog.news.emit("")
+    assert window._news_btn.isHidden()
+
+
+def test_nothing_starts_while_an_update_or_install_is_at_work(window, monkeypatch):
+    from corecycler.gui import igpu_tab, memory_tab, start_guard
+
+    told, started = [], []
+    monkeypatch.setattr(start_guard, "QMessageBox", MagicMock(information=lambda *a: told.append(a[2])))
+    monkeypatch.setattr(window, "_launch_test", lambda: started.append("test"))
+    monkeypatch.setattr(window._tuner_tab, "_run_engine", lambda *_a: started.append("tuner"))
+    monkeypatch.setattr(window._tuner_tab, "_resume_now", lambda *_a: started.append("resume"))
+    monkeypatch.setattr(memory_tab, "_StressWorker", lambda *_a, **_k: started.append("memory"))
+    monkeypatch.setattr(igpu_tab.IgpuTab, "config", lambda _s: started.append("igpu"))
+    start_guard.hold("x", "LACT is being installed.")
+    try:
+        buttons = (window._start_btn, window._tuner_tab._start_btn, window._memory_tab._stress_btn)
+        assert not any(b.isEnabled() for b in (*buttons, window._igpu_tab.start_btn))
+        assert window._start_btn.toolTip() == "LACT is being installed."
+        window._start_test()
+        assert not window._tuner_tab._can_start_session()
+        window._tuner_tab._resume_session(1)
+        window._memory_tab._run_memory_stress()
+        window._igpu_tab.start()
+        assert not started and told == ["LACT is being installed."] * 5
+    finally:
+        start_guard.hold("x", "")
+    assert all(b.isEnabled() for b in buttons) and window._start_btn.toolTip() == mw.START_TIP
+
+
+def test_an_update_that_was_cut_off_is_shown(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(window._update_dialog, "open", lambda: opened.append(1))
+    window._update_dialog.cut_off.emit(True)
+    assert opened and not window._news_btn.isHidden() and window._news_btn.text() == "Update not finished"
+
+
+def test_a_quit_that_is_called_off_keeps_the_update_window(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(window._update_dialog, "open", lambda: opened.append(1))
+    monkeypatch.setattr(window, "quit_app", lambda: None)  # unsaved edits: keep editing
+    window._quit_after_update()
+    assert opened == [1]

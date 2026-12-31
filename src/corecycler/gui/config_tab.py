@@ -52,6 +52,13 @@ TEST_MODE_INFO: dict[str, str] = {
     ),
 }
 
+LOAD_ONE, LOAD_ALL = "One core at a time", "All cores at once"
+LOAD_TIP = (
+    "All cores at once puts the chosen backend on every physical core together, to test heat and power. "
+    "An error then cannot always be traced to one core."
+)
+NOT_FOR_ALL_CORES = "Not used when all cores are loaded at once."
+
 
 class ConfigTab(QWidget):
     """Configuration panel for stress test settings."""
@@ -63,6 +70,7 @@ class ConfigTab(QWidget):
         self._setup_ui()
         # apply STANDARD defaults to widgets
         self._on_mode_change("STANDARD")
+        self._load_combo.currentIndexChanged.connect(self._on_load_changed)
 
     def _setup_ui(self) -> None:
         layout = page_layout(self)
@@ -139,7 +147,7 @@ class ConfigTab(QWidget):
         self._threads_spin.setRange(1, 2)
         self._threads_spin.setValue(1)
         self._threads_spin.valueChanged.connect(self._on_change)
-        backend_layout.addRow("Threads:", self._threads_spin)
+        backend_layout.addRow("Threads per core:", self._threads_spin)
 
         layout.addWidget(backend_group)
 
@@ -153,6 +161,15 @@ class ConfigTab(QWidget):
         self._time_spin.setSuffix(" seconds")
         self._time_spin.valueChanged.connect(self._on_change)
         timing_layout.addRow("Time per core:", self._time_spin)
+
+        self._duration_spin = QSpinBox()
+        self._duration_spin.setRange(10, 86400)
+        self._duration_spin.setValue(600)
+        self._duration_spin.setSuffix(" seconds")
+        self._duration_spin.setToolTip("How long all cores are loaded, unless you press Stop.")
+        timing_layout.addRow("Duration:", self._duration_spin)
+        timing_layout.setRowVisible(self._duration_spin, False)
+        self._timing_layout = timing_layout
 
         self._cycles_spin = QSpinBox()
         self._cycles_spin.setRange(1, 100)
@@ -279,10 +296,51 @@ class ConfigTab(QWidget):
         self.load_btn.setToolTip("Load stress test settings from a file.")
         row.addWidget(self.start_btn)
         row.addWidget(self.stop_btn)
+        self._load_combo = QComboBox()
+        self._load_combo.addItems([LOAD_ONE, LOAD_ALL])
+        self._load_combo.setToolTip(LOAD_TIP)
+        row.addWidget(self._load_combo)
         row.addStretch()
         row.addWidget(self.save_btn)
         row.addWidget(self.load_btn)
         return row
+
+    @property
+    def all_cores(self) -> bool:
+        return self._load_combo.currentText() == LOAD_ALL
+
+    @property
+    def all_core_seconds(self) -> int:
+        return self._duration_spin.value()
+
+    def set_running(self, on: bool) -> None:
+        """The kind of load cannot change under a running test."""
+        self._load_combo.setEnabled(not on)
+        self._load_combo.setToolTip("Stop the test first." if on else LOAD_TIP)
+
+    def _on_load_changed(self) -> None:
+        all_cores = self.all_cores
+        for widget in (
+            self._mode_combo,
+            self._cycles_spin,
+            self._variable_load,
+            self._idle_stability_spin,
+            self._idle_between_spin,
+            self._stop_on_error,
+            self._cores_input,
+            self._retest_failed_btn,
+        ):
+            if all_cores:
+                widget.setProperty("own_tip", widget.toolTip())
+                widget.setToolTip(NOT_FOR_ALL_CORES)
+            else:
+                widget.setToolTip(widget.property("own_tip") or "")
+            widget.setEnabled(not all_cores)
+        if not all_cores:
+            self._retest_failed_btn.setEnabled(bool(getattr(self, "_last_failed_cores", [])))
+        self._mode_desc.setVisible(not all_cores)  # the presets are about time per core
+        self._timing_layout.setRowVisible(self._time_spin, not all_cores)
+        self._timing_layout.setRowVisible(self._duration_spin, all_cores)
 
     def _on_mode_change(self, mode_name: str) -> None:
         """Apply a test mode preset."""

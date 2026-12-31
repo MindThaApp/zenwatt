@@ -304,18 +304,21 @@ class TestFollowingTheDesktop:
             style.follow(app)
             assert style.theme.scheme == style.scheme_for(app.styleHints().colorScheme(), app.palette())
 
-            app.setPalette(BREEZE_DARK)
+            with style._no_collection():
+                app.setPalette(BREEZE_DARK)
             app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
             assert style.theme.scheme == style.DARK
             assert BREEZE_DARK.color(QPalette.ColorRole.Base).name() == style.theme.BG_PANEL_DARK
 
-            app.setPalette(BREEZE_LIGHT)
+            with style._no_collection():
+                app.setPalette(BREEZE_LIGHT)
             app.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
             assert style.theme.scheme == style.LIGHT
             assert BREEZE_LIGHT.color(QPalette.ColorRole.Base).name() == style.theme.BG_PANEL_DARK
         finally:
             app.styleHints().colorSchemeChanged.disconnect()
-            app.setPalette(original)
+            with style._no_collection():
+                app.setPalette(original)
             probe.deleteLater()
             style.use_scheme(style.LIGHT, QPalette())
 
@@ -377,8 +380,9 @@ class TestSwitchingThemes:
             assert style.active_theme() == themes.SYSTEM
             assert "qlineargradient" not in app.styleSheet()
         finally:
-            app.setPalette(original)
-            app.setStyleSheet(sheet)
+            with style._no_collection():
+                app.setPalette(original)
+                app.setStyleSheet(sheet)
             style._state["name"] = themes.SYSTEM
 
 
@@ -399,8 +403,9 @@ class TestSwitchCost:
             assert label.styleSheet() == f"color: {style.theme.ACCENT};"
         finally:
             app.styleHints().colorSchemeChanged.disconnect()
-            app.setPalette(original)
-            app.setStyleSheet("")
+            with style._no_collection():
+                app.setPalette(original)
+                app.setStyleSheet("")
             style._state["name"] = themes.SYSTEM
             style.use_scheme(style.LIGHT, QPalette())
             label.deleteLater()
@@ -417,8 +422,9 @@ class TestSwitchCost:
             style.apply_theme(app, "space")
             assert calls == []
         finally:
-            app.setPalette(original)
-            app.setStyleSheet("")
+            with style._no_collection():
+                app.setPalette(original)
+                app.setStyleSheet("")
             style._state["name"] = themes.SYSTEM
             style.use_scheme(style.LIGHT, QPalette())
 

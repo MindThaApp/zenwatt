@@ -166,7 +166,7 @@ Then restart the PC once. A run as root does not need this.
 ### Fans
 
 The Fans tab uses the CoolerControl service. `install.sh fans` adds its package source, installs
-CoolerControl, checks for a missing motherboard fan sensor driver (`install.sh fan-driver`), and
+CoolerControl's service (without its desktop app, so without a menu entry), checks for a missing motherboard fan sensor driver (`install.sh fan-driver`), and
 automatically creates a ZenWatt access token when CoolerControl still uses its default password.
 If you set a custom CoolerControl password, click **Auto-connect** on the Fans tab with your password
 (or paste a write-access token manually). ZenWatt keeps the token in
@@ -176,6 +176,19 @@ If no fans show up, ZenWatt detects known boards (such as Gigabyte boards needin
 [it87](https://github.com/frankcrawford/it87) DKMS module, or ASUS/MSI/ASRock boards needing
 `nct6775`/`nct6683`) and offers an **Install fan driver** button right on the Fans tab (or run
 `./install.sh fan-driver`). Graphics card fans are on the Graphics card tab instead; set each fan in one place only.
+
+**Open CoolerControl** shows its own page, <http://127.0.0.1:11987>, in your browser. To have its desktop app
+too, click **Install desktop app** on the Fans tab or run `./install.sh fans-app`; the tab then opens that
+instead. A desktop app that is there already stays.
+
+### App menu entries of CoolerControl and LACT
+
+**Hide from app menu** and **Show in app menu** on the Fans and Graphics card tabs change only your own menu:
+ZenWatt puts a file with the same name as the program's menu entry in `~/.local/share/applications` (or in
+`$XDG_DATA_HOME/applications`). It starts with a line that says ZenWatt made it; a file of yours without that
+line is never changed or removed. `install.sh card` hides the entry of a LACT it installs, never of one that was
+there. `install.sh uninstall` and **Uninstall ZenWatt** show the entries again. If you remove the `.deb` in
+another way, delete those files yourself.
 
 ### Graphics card (LACT) and power limits (ZenSMU)
 
@@ -279,7 +292,7 @@ Each helper program does one class of work and has its own polkit action:
 | Program | Does | Password |
 |---|---|---|
 | `zenwatt-hw` | SMU commands from a fixed list (Curve Optimizer, PPT/TDC/EDC, scalar, boost limit) with range checks per CPU generation; reads the core-fuse SMN addresses only; zensmu writes within its safe limits; the OS power mode; the iGPU re-check target (`/run/corecycler/igpu-target`: a clock in range, `auto`, `pause` or `resume`, nothing else) | none for group `zenwatt`, in any session |
-| `zenwatt-extreme` | zensmu writes and boot profiles with `--allow-extreme`; boot Curve Optimizer values below -35 | administrator, every time (one apply asks once) |
+| `zenwatt-extreme` | one fixed command that reads all CPU figures (`zensmu status --json`); zensmu writes and boot profiles with `--allow-extreme`; boot Curve Optimizer values below -35 | administrator, every time (one apply asks once) |
 | `zenwatt-admin` | boot services, the zensmu boot profile, setup and undo | administrator (kept for a few minutes) |
 
 Group `zenwatt` gets write access (owner stays root) to `cpuN/cpufreq/scaling_max_freq`,

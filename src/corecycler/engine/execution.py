@@ -157,11 +157,13 @@ class ThermalWatch:
         self.tripped = False
         self._over_since: float | None = None
         self.last_temperature: float | None = None
+        self.lost = False  # a required sensor gave no reading
 
     def safe(self) -> bool:
         temp = self._read()
         self.last_temperature = temp
         if temp is None:
+            self.lost = self.lost or self.require_sensor
             return not self.require_sensor
         limit = self.max_temperature
         if temp >= limit:
